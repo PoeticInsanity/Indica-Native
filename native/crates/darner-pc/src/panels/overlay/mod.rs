@@ -11,7 +11,7 @@ mod look;
 mod small;
 mod specs;
 mod stats;
-mod temps;
+pub(super) mod temps;
 
 pub(super) fn pc() -> String {
     specs::line()

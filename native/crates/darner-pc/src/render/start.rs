@@ -122,6 +122,7 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     let wait = if std::env::var("DARNER_PC_RENDER_WAIT").is_ok_and(|v| v.trim() == "0") { Duration::ZERO } else { WAIT };
     let programs = Programs::new(pipelines, Box::new(device::described), wait).noted_in(drawn).with_raw_of(pack.clone());
     super::clock::start(&device);
+    crate::panels::card_in_the_log();
     {
         let (space, views) = (space.clone(), views.clone());
         super::crash::ask(Box::new(move |va| space.what_is(va).or_else(|| views.beside(va))));
