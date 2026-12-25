@@ -278,9 +278,13 @@ pub fn axis_keys(cfg: &Config, state: &str, action: &str) -> Option<[u16; 2]> {
 }
 
 /// Axes whose prompt names both keys (the stash's left / right, the claw vehicle's "MOVE ARM"
-/// up / down: VEH_ARTICULATED_ARM_MOVE_UD, once ID_132), rather than keeping the stick picture.
+/// up / down: VEH_ARTICULATED_ARM_MOVE_UD, once ID_132; the right stick sideways in stores), rather
+/// than keeping the stick picture. (Not the right stick's up / down: the radio's rail asks for it.)
 pub fn is_paired_axis(action: &str) -> bool {
-    matches!(action, "GAME_MENU_LEFT_AXIS_X" | "VEH_ARTICULATED_ARM_MOVE_UD")
+    matches!(
+        action,
+        "GAME_MENU_LEFT_AXIS_X" | "VEH_ARTICULATED_ARM_MOVE_UD" | "SCRIPT_RIGHT_AXIS_X" | "FRONTEND_RIGHT_AXIS_X" | "GAME_MENU_RIGHT_AXIS_X"
+    )
 }
 
 /// The shop's previous / next tab keys: [menu]'s previous-tab key (Q) and the [native] key of
@@ -457,6 +461,20 @@ mod tests {
         );
         assert_eq!(axis_keys(&custom, "foot", AXIS), Some([0x4A, 0x4C]));
         assert_eq!(axis_keys(&custom, "menu", AXIS), None);
+    }
+
+    #[test]
+    fn the_right_sticks_prompts_in_stores_show_both_keys() {
+        let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        for axis in ["SCRIPT_RIGHT_AXIS_X", "FRONTEND_RIGHT_AXIS_X", "GAME_MENU_RIGHT_AXIS_X"] {
+            assert!(is_paired_axis(axis));
+            assert_eq!(axis_keys(&c, "foot", axis), Some([0x4A, 0x4C]), "{axis}");
+            // The game's own menus read none of what the keys send.
+            assert_eq!(axis_keys(&c, "menu", axis), None);
+        }
+        assert_eq!(axis_keys(&c, "foot", "SCRIPT_RIGHT_AXIS_Y"), Some([0x49, 0x4B]));
+        // The radio's rail keeps its wheel.
+        assert!(!is_paired_axis("GAME_MENU_RIGHT_AXIS_Y"));
     }
 
     #[test]

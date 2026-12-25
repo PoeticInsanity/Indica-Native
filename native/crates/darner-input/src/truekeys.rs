@@ -57,8 +57,16 @@ fn first(beside: Option<String>, before: Option<(f32, bool)>) -> String {
 fn begin(game: &Path) -> std::io::Result<()> {
     let Some(file) = file() else { return Ok(()) };
     if file.exists() {
-        if let Some(text) = boosting(&text_of(&file)?) {
+        let theirs = text_of(&file)?;
+        let boosts = boosting(&theirs);
+        if boosts.is_some() {
             tracing::info!(file = %file.display(), "keyboard and mouse: the key for nitro has the horn's action with it now, without which it did nothing");
+        }
+        let turns = turning(boosts.as_ref().unwrap_or(&theirs));
+        if turns.is_some() {
+            tracing::info!(file = %file.display(), "keyboard and mouse: I J K L are the right stick in stores and on screens now");
+        }
+        if let Some(text) = turns.or(boosts) {
             crate::mnk::save_atomic(&file, &text)?;
         }
         return Ok(());
@@ -108,6 +116,36 @@ fn boosting(text: &str) -> Option<String> {
         new.push("G = VEH_HORN".into());
     }
     lines.splice(at + 1..at + 1, new);
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    Some(lines.join(end) + end)
+}
+
+/// A file made before the usual one had them, with its keys for the right stick on foot. `None`: one of the four is the player's for something else, or
+/// the file has a key for that stick already.
+fn turning(text: &str) -> Option<String> {
+    const STICK: [&str; 3] = ["SCRIPT_RIGHT_AXIS_", "FRONTEND_RIGHT_AXIS_", "GAME_MENU_RIGHT_AXIS_"];
+    const KEYS: [&str; 4] = ["I", "J", "K", "L"];
+    let mut foot = None;
+    for (n, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if let Some(name) = line.strip_prefix('[') {
+            if name.split([']', ':']).next().unwrap_or("").trim().eq_ignore_ascii_case("foot") {
+                foot = Some(n);
+            }
+            continue;
+        }
+        let Some((its, what)) = line.split_once('=') else { continue };
+        // (`key:J` as well, and a setting that is a key.)
+        let named = its.split(|c: char| !c.is_ascii_alphanumeric()).chain(what.split_whitespace().map(|w| w.rsplit(':').next().unwrap_or(w)));
+        if named.into_iter().any(|w| KEYS.iter().any(|k| w.eq_ignore_ascii_case(k))) || STICK.iter().any(|s| what.contains(s)) || what.contains("pad:RS_") {
+            return None;
+        }
+    }
+    let at = foot? + 1;
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let mut new = vec!["# The right stick in stores and on screens, put in by Darner. (To have none: J = with nothing behind it.)".to_owned()];
+    new.extend(USUAL.lines().filter(|line| line.contains(STICK[0])).map(str::to_owned));
+    lines.splice(at..at, new);
     let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
     Some(lines.join(end) + end)
 }
@@ -290,6 +328,25 @@ mod tests {
         // His own key for it.
         let own = boosting("[native]\nN = PHONE VEH_CAR_BOOST\n[vehicle]\nA = @STEER_LEFT\n").unwrap();
         assert!(own.starts_with("[native]\nN = PHONE VEH_CAR_BOOST\n[vehicle]\n# Nitro") && own.ends_with("\nN = VEH_CAR_BOOST VEH_HORN\nA = @STEER_LEFT\n"), "{own}");
+    }
+
+    #[test]
+    fn a_file_from_before_gets_keys_for_the_right_stick() {
+        let before: String = with(USUAL, "sensitivity", "2.50").lines().filter(|l| !l.contains("SCRIPT_RIGHT_AXIS_")).map(|l| format!("{l}\r\n")).collect();
+        let after = turning(&before).expect("they are put in");
+        let new: Vec<_> = after.lines().filter(|l| !before.lines().any(|b| b == *l)).collect();
+        assert_eq!(new.iter().skip(1).map(|l| &l[..4]).collect::<Vec<_>>(), ["J = ", "L = ", "I = ", "K = "], "{new:?}");
+        assert_eq!((after.lines().count(), value(&after, "sensitivity")), (before.lines().count() + 5, Some("2.50")));
+        assert!(after.lines().skip_while(|l| *l != "[foot]").nth(2).unwrap().starts_with("J = SCRIPT_RIGHT_AXIS_X*-1 ") && !after.replace("\r\n", "").contains('\n'));
+        // Once, and not in the usual one.
+        assert_eq!((turning(&after), turning(USUAL)), (None, None));
+        // Who has something on one of the keys, or a key for the stick, is left alone.
+        for own in ["[common]\nj = PHONE\n", "[foot]\nJ =\n", "[options]\npressure_key = K\n", "[foot]\nX = tap:key:L\n", "[foot]\nLShift+I = PHONE\n", "[foot]\nN = SCRIPT_RIGHT_AXIS_X\n", "[foot]\nN = pad:RS_LEFT\n"] {
+            assert_eq!(turning(&format!("[foot]\nW = MOVE_UP_ONLY\n{own}")), None, "{own}");
+        }
+        assert_eq!(turning("[vehicle]\nW = VEH_ACCELERATE\n"), None);
+        // (Its other sections' names for the wheel's stick are none of this.)
+        assert!(turning("[foot : common]\nW = tap:HUD_QUICK_SELECT_RIGHT_AXIS_Y # J\n").is_some());
     }
 
     #[test]
