@@ -36,6 +36,18 @@ fn hidden([width, height]: [u32; 2]) -> Option<usize> {
         .map(|w| w.0 as usize)
 }
 
+#[test]
+fn streamlines_pictures_wait_for_the_refresh_if_the_player_wants_no_tears() {
+    // Tears are fine: nobody waits, but for the player's own row.
+    assert_eq!((interval(true, true, 0, false), interval(true, true, 1, false), interval(true, true, 3, false)), (0, 1, 1));
+    // They are not.
+    assert_eq!((interval(true, true, 0, true), interval(true, true, 2, true)), (1, 1));
+    // A thread of ours sees to the time, or Streamline cannot wait.
+    assert_eq!((interval(true, false, 0, true), interval(true, false, 1, true)), (0, 0));
+    // No pictures between: the window's buffers see to the tears.
+    assert_eq!((interval(false, false, 0, true), interval(false, true, 2, false)), (0, 2));
+}
+
 /// A texture of the engine's object `object` with these texels of four bytes.
 fn texture(gpu: &Gpu, all: &Textures, object: usize, [width, height]: [u32; 2], format: u32, texel: impl Fn(u32, u32) -> u32) -> Arc<Tex> {
     let tex = all.of(object, &[3, 0, 0, 0, width, 0, height, 1 | 1 << 16, format, 1, 0, 0, 5, 0]).unwrap();

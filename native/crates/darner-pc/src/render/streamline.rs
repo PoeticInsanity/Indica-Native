@@ -733,6 +733,8 @@ struct State {
     generated: u32,
     /// The most it says it makes on this card (nought: not asked yet), or took.
     most: u32,
+    /// It says that its pictures can wait for the screen's refresh.
+    can_wait: bool,
     /// It has memory of the card's.
     retained: bool,
     /// The frame before, if it was generated from.
@@ -756,6 +758,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     on: false,
     generated: 0,
     most: 0,
+    can_wait: false,
     retained: false,
     earlier: None,
     had: Had { plain: false, field: None, bars: false },
@@ -969,7 +972,8 @@ impl State {
             // SAFETY: a structure to fill.
             let code = unsafe { (f.get_state)(&abi::ViewportHandle::new(0), &mut said, std::ptr::null()) };
             self.most = if code == abi::RESULT_OK { said.num_frames_to_generate_max.clamp(1, generate::MOST) } else { 1 };
-            tracing::info!("Streamline: it makes up to {} pictures to a frame here ({})", self.most, abi::result_name(code));
+            self.can_wait = code == abi::RESULT_OK && said.is_vsync_support_available == abi::TRUE;
+            tracing::info!("Streamline: it makes up to {} pictures to a frame here, which {} wait for the screen's refresh ({})", self.most, if self.can_wait { "can" } else { "cannot" }, abi::result_name(code));
             tries(|t| t.pictures += 1);
         }
         let count = count.min(self.most);
@@ -1011,6 +1015,12 @@ unsafe extern "C" fn present_failed(error: *const i32) {
 /// It generates at this present, and sees to the times.
 pub(super) fn on() -> bool {
     live() && held(&STATE).on
+}
+
+/// It generates at this present, and its pictures can wait for the screen's refresh.
+pub(super) fn can_wait() -> bool {
+    let state = held(&STATE);
+    live() && state.on && state.can_wait
 }
 
 /// How many it is to put between two frames now.
