@@ -348,6 +348,13 @@ fn ask_in_box(lines: &[String]) -> Option<bool> {
     box_answer(message_box(&text, MB_YESNO | MB_ICONQUESTION))
 }
 
+/// A question with Yes and No, wherever this was started from. Yes where no box can be shown.
+#[cfg(windows)]
+pub(crate) fn yes_in_box(text: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_YESNO};
+    box_answer(message_box(text, MB_YESNO | MB_ICONWARNING)).unwrap_or(true)
+}
+
 /// Says how a fetch asked in a box went.
 #[cfg(windows)]
 fn box_says(text: &str, failed: bool) {
@@ -358,6 +365,11 @@ fn box_says(text: &str, failed: bool) {
 #[cfg(not(windows))]
 fn ask_in_box(_lines: &[String]) -> Option<bool> {
     None
+}
+
+#[cfg(not(windows))]
+pub(crate) fn yes_in_box(_text: &str) -> bool {
+    true
 }
 
 #[cfg(not(windows))]

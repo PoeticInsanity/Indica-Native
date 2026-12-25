@@ -12,9 +12,11 @@
 //! - `darner.exe`, the game's program, is made by `darner-native.exe` at every start that finds another version of it;
 //! - what this card's driver makes of the pipelines goes into the cache folder before the first play ([`prepare`]).
 //!
+//! Files the game itself lacks are named before all that, and the player decides ([`files`]).
 //! Where any of this cannot be, the game does not start, and the player is told why.
 
 mod card;
+mod files;
 mod label;
 mod making;
 mod parts;
@@ -132,7 +134,10 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
     let named = |what: &str| log.map(|log| log.with_file_name(format!("{}-{what}.log", log.file_stem().unwrap_or_default().to_string_lossy())));
     let job = prepare::Job { program: program.clone(), threads, log: named("native-pipelines"), card, cache: config.cache_dir.clone() };
     if !runs(&program) {
-        // (Before the long work, so that nobody has to wait for the question.)
+        // (Before the long work, so that nobody has to wait for the question; so is the next.)
+        if !files::go_on(game, folder) {
+            return Ok(());
+        }
         if let Some(data) = crate::title::settings_file(game).as_deref().and_then(Path::parent)
             && !crate::profile_pick::before_play(data)
         {
