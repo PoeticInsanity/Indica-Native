@@ -3548,7 +3548,8 @@ fn view(s: &State) -> View {
                 let streamline = crate::panels::f1::base::gpu::slfg::live();
                 let now = if streamline { "Streamline" } else { t("look.fg_backend.darner") };
                 notes.push(crate::panels::f1::base::core::i18n::format("look.fg_backend.now", &[&now]));
-                if !streamline && crate::panels::f1::base::gpu::mfg::external_loaded() && o.values[at].0 == "darner" {
+                // (Also while Streamline still runs: it is the pick that takes the pictures away at the next start.)
+                if o.values[at].0 == "darner" && crate::render::mfg::needs_streamline() {
                     notes.push(t("look.fg_backend.unlocker").to_owned());
                 }
                 notes.push(crate::render::streamline::status());

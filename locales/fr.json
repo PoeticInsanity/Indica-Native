@@ -264,7 +264,7 @@
         "look.export_save.value": "Exporter",
         "look.fg_backend.darner": "darner (rythme propre)",
         "look.fg_backend.now": "Actif en ce moment : {0}.",
-        "look.fg_backend.unlocker": "Une DLL MFG Unlocker est chargée : avec le rythme propre à darner, elle refuse les images générées par DLSS. Choisissez automatique ou Streamline (les fichiers de Streamline sont nécessaires).",
+        "look.fg_backend.unlocker": "MFG Unlocker ne fonctionne qu’avec Streamline. Avec le rythme propre à darner, il n’est pas chargé, et une RTX 20 ou 30 ne génère aucune image DLSS. Choisissez automatique ou Streamline (les fichiers de Streamline sont nécessaires).",
         "look.folder.failed": "Impossible d’enregistrer les dossiers.",
         "look.folder.fixed": "Fixé par {0} dans Windows : le choix du menu n’est pas utilisé.",
         "look.folder.free": "{0} ({1} Go libres)",

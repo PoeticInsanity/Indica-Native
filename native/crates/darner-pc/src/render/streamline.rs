@@ -469,7 +469,7 @@ pub(super) fn before_device(card: &DXGI_ADAPTER_DESC1, name: &str) {
         wish: wish(std::env::var("DARNER_FG_BACKEND").ok().as_deref()),
         nvidia: card.VendorId == NVIDIA,
         card: kind,
-        unlocker: mfg::enabled() || std::env::var_os("DARNER_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty()),
+        unlocker: mfg::others_asked(),
         others: others.is_some(),
         wine: crate::panels::on_wine(),
         generates: generate::asked_of_streamline() > 0,

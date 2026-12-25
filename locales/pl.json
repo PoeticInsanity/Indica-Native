@@ -260,7 +260,7 @@
         "look.export_save.value": "Eksportuj",
         "look.fg_backend.darner": "darner (własny)",
         "look.fg_backend.now": "Teraz działa: {0}.",
-        "look.fg_backend.unlocker": "Wczytano bibliotekę DLL MFG Unlocker: na własnej ścieżce darner odrzuca ona klatki generowane przez DLSS. Wybierz tryb automatyczny lub Streamline (potrzebne są pliki Streamline).",
+        "look.fg_backend.unlocker": "MFG Unlocker działa tylko przez Streamline. Przy własnym tempie darner nie jest wczytywany, a RTX 20 lub 30 nie generuje klatek DLSS. Wybierz tryb automatyczny lub Streamline (potrzebne są pliki Streamline).",
         "look.folder.failed": "Nie udało się zapisać folderów.",
         "look.folder.fixed": "Ustawione przez {0} w Windows: wybór w menu nie jest używany.",
         "look.folder.free": "{0} ({1} GB wolne)",

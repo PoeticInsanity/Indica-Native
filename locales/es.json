@@ -262,7 +262,7 @@
         "look.export_save.value": "Exportar",
         "look.fg_backend.darner": "darner (reparto propio)",
         "look.fg_backend.now": "En uso ahora: {0}.",
-        "look.fg_backend.unlocker": "Hay una DLL de MFG Unlocker cargada: con el reparto propio de darner rechaza los fotogramas generados por DLSS. Elige automático o Streamline (hacen falta los archivos de Streamline).",
+        "look.fg_backend.unlocker": "MFG Unlocker solo funciona a través de Streamline. Con el reparto propio de darner no se carga, y una RTX 20 o 30 no genera fotogramas DLSS. Elige automático o Streamline (hacen falta los archivos de Streamline).",
         "look.folder.failed": "No se pudieron guardar las carpetas.",
         "look.folder.fixed": "Fijado por {0} en Windows: no se usa la opción del menú.",
         "look.folder.free": "{0} ({1} GB libres)",

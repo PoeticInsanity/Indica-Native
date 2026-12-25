@@ -258,7 +258,7 @@
     "look.export_save.value": "Экспорт",
     "look.fg_backend.darner": "darner (свой pacing)",
     "look.fg_backend.now": "Сейчас работает: {0}.",
-    "look.fg_backend.unlocker": "Загружена DLL MFG Unlocker: на собственном пути darner она отклоняет кадры, созданные DLSS. Выберите автоматический режим или Streamline (нужны файлы Streamline).",
+    "look.fg_backend.unlocker": "MFG Unlocker работает только через Streamline. С собственным темпом darner он не загружается, и RTX 20 или 30 не создаёт кадры DLSS. Выберите автоматический режим или Streamline (нужны файлы Streamline).",
     "look.folder.failed": "Не удалось сохранить папки.",
     "look.folder.fixed": "Задано через {0} в Windows: выбор в меню не используется.",
     "look.folder.free": "{0} (свободно {1} ГБ)",

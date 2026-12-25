@@ -261,7 +261,7 @@
         "look.export_save.value": "Dışa aktar",
         "look.fg_backend.darner": "darner (kendi ritmi)",
         "look.fg_backend.now": "Şu anda çalışan: {0}.",
-        "look.fg_backend.unlocker": "Bir MFG Unlocker DLL’i yüklü: darner’ın kendi yolunda DLSS’in ürettiği kareleri reddeder. Otomatik veya Streamline seçin (Streamline dosyaları gerekir).",
+        "look.fg_backend.unlocker": "MFG Unlocker yalnızca Streamline üzerinden çalışır. darner’ın kendi zamanlamasında yüklenmez ve RTX 20 veya 30 DLSS karesi üretmez. Otomatik veya Streamline seçin (Streamline dosyaları gerekir).",
         "look.folder.failed": "Klasörler kaydedilemedi.",
         "look.folder.fixed": "Windows'ta {0} ile belirlendi: menüdeki seçim kullanılmaz.",
         "look.folder.free": "{0} ({1} GB boş)",

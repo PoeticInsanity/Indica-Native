@@ -110,10 +110,6 @@ pub(crate) mod gpu {
         pub(crate) use crate::render::streamline::live;
     }
 
-    pub(crate) mod mfg {
-        pub(crate) use crate::mods::unlocker_loaded as external_loaded;
-    }
-
     pub(crate) mod sharpen {
         pub(crate) fn set_sharpener(_: &str) {}
     }

@@ -261,7 +261,7 @@
         "look.export_save.value": "Export",
         "look.fg_backend.darner": "darner (own pacing)",
         "look.fg_backend.now": "Running now: {0}.",
-        "look.fg_backend.unlocker": "An MFG Unlocker DLL is loaded: on darner's own path it refuses DLSS's generated frames. Pick auto or Streamline (Streamline's files are needed).",
+        "look.fg_backend.unlocker": "The MFG Unlocker works through Streamline only. With darner's own pacing it is left out, and an RTX 20 or 30 makes no DLSS frames. Pick auto or Streamline (Streamline's files are needed).",
         "look.folder.failed": "Could not save the folders.",
         "look.folder.fixed": "Set by {0} in Windows: the menu’s choice is not used.",
         "look.folder.free": "{0} ({1} GB free)",

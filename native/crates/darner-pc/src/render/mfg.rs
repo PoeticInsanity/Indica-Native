@@ -3,6 +3,7 @@
 //! changed. Where the check is not found exactly once and in the shape known, nothing is touched and the card keeps what its driver says.
 #![allow(clippy::undocumented_unsafe_blocks)]
 
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 /// NVIDIA GPU architecture class used for MFG unlocker policy.
@@ -64,6 +65,17 @@ fn parse_enabled(value: Option<&str>) -> bool {
 /// Whether the player asks for it. (The other row, "Force 3x", asks for this one too.)
 pub(super) fn enabled() -> bool {
     parse_enabled(std::env::var("DARNER_MFG_UNLOCKER").ok().as_deref()) || forced()
+}
+
+/// Whether the player asks for the other maker's library, by the row or by naming its file.
+pub(super) fn others_asked() -> bool {
+    enabled() || std::env::var_os("DARNER_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty())
+}
+
+/// An RTX 20 or 30 whose player has that library and asks for it: it comes in with Streamline alone, so with our own pacing the card gets nothing from DLSS.
+pub(crate) fn needs_streamline() -> bool {
+    static THERE: LazyLock<bool> = LazyLock::new(|| crate::mods::unlocker().is_some());
+    arch() == Arch::AmpereTuring && others_asked() && *THERE
 }
 
 /// Whether 2x is to be made 3x where the card can.
@@ -618,10 +630,16 @@ pub(super) fn is_left_off() -> bool {
     arch() == Arch::Ada && !enabled()
 }
 
+/// The other maker's library is there and was not loaded this time.
+const LEFT_OUT: &str = "Not in use now: on an RTX 20 or 30 this mod works through Streamline only. Set Frame generation pacing to auto or Streamline, have frame generation and the upscaler on, and start the game again.";
+
 /// What became of it, for the menu's row.
 pub(crate) fn status() -> &'static str {
     if arch() == Arch::AmpereTuring && crate::mods::unlocker_loaded() {
         return "On: the mod for the RTX 20 and 30 is loaded. DLSS's upscaler may refuse to start beside it.";
+    }
+    if needs_streamline() {
+        return LEFT_OUT;
     }
     status_with(arch(), enabled(), GATE_PATCHED.load(Ordering::Acquire), GATE_MISSING.load(Ordering::Acquire) || GATE_REJECTED.load(Ordering::Acquire))
 }
