@@ -370,7 +370,18 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 &["+sensitivity", "+native_mouse", "+invert_y", "+lmb_melee", "+menu_mouse", "+wheel_invert",
                     "+mouse_linear_look", "+wheel_sensitivity", "+map_drag_invert", "+map_drag_sensitivity", "+map_key_speed"],
             ),
-            ("look.section.camera", &["first_person", "+view_notice", "+vehicle_auto_center"]),
+            (
+                "look.section.camera",
+                &[
+                    "first_person",
+                    "+view_notice",
+                    "first_person_fov",
+                    "first_person_vehicle_fov",
+                    "third_person_fov",
+                    "third_person_vehicle_fov",
+                    "+vehicle_auto_center",
+                ],
+            ),
             ("look.section.vehicle", &["*keyboard_driving", "+wheel_hold"]),
             ("look.section.binding_options", &["+bindings_only"]),
             (

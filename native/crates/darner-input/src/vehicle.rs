@@ -129,6 +129,8 @@ pub enum Seat {
 }
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
+/// The image for [`in_vehicle`], kept whatever `bindings.ini` says (a pad alone has none).
+static WORLD: AtomicUsize = AtomicUsize::new(0);
 static AC_AFTER: AtomicUsize = AtomicUsize::new(0);
 static AC_HOOKED: AtomicBool = AtomicBool::new(false);
 static KEYBOARD_DRIVING: AtomicBool = AtomicBool::new(false);
@@ -230,6 +232,7 @@ pub fn set_keyboard_driving(on: bool) {
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet.
 pub(super) unsafe fn install(base: usize) {
+    WORLD.store(base, Ordering::Release);
     IMAGE.store(base, Ordering::Release);
     let Some(cfg) = crate::mnk::vehicle_settings() else {
         return;
@@ -999,6 +1002,14 @@ pub(crate) unsafe fn has_gears(base: usize) -> bool {
 
 fn gears_of(veh_type: Option<u32>) -> bool {
     veh_type.is_none_or(|t| t > 31 || ((VEH_TYPE_AIRCRAFT_MASK | VEH_TYPE_BOAT_MASK | VEH_TYPE_BICYCLE_MASK) >> t) & 1 == 0)
+}
+
+/// Whether the local player is in a vehicle, in any seat (`darner-pc` `engine::view_angle`, for the angle of the view in a vehicle). Unlike
+/// [`seat`] it does not need `bindings.ini` nor gameplay input: false only without a player or out of a vehicle.
+pub fn in_vehicle() -> bool {
+    let base = WORLD.load(Ordering::Acquire);
+    // SAFETY: the 1.0.2.1 image; the same pointer-checked reads as [`seat`], which runs off the script thread too.
+    base != 0 && unsafe { players_vehicle(base) }.is_some()
 }
 
 /// A component of the vehicle `handle` by the vehicles' table (`table`: its stride, map and pools), and its size.
