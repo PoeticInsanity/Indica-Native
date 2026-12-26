@@ -1364,6 +1364,39 @@ pub(super) fn restart() -> bool {
     restart_then(None)
 }
 
+/// Whether Intel's files are on their way ([`fetch_xess_and_restart`]).
+static FETCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn fetches_xess() -> bool {
+    FETCHING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Has Intel's files for XeSS fetched behind the game and starts it again once they are there. Without them it goes on, and the player is told.
+/// False if there is nobody to do it.
+pub(super) fn fetch_xess_and_restart() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if FETCHING.swap(true, Relaxed) {
+        return true;
+    }
+    let work = || {
+        let said = crate::render::xess::fetch();
+        match &said {
+            Ok(()) => tracing::info!("settings       menu: Intel's files for XeSS were fetched"),
+            Err(why) => tracing::warn!("settings       menu: Intel's files for XeSS were not fetched: {why}"),
+        }
+        FETCHING.store(false, Relaxed);
+        if said.is_err() || !restart() {
+            let key = if said.is_err() { "look.fetch_xess.failed" } else { "look.save_restart.failed" };
+            crate::panels::lasting_notice("XeSS", crate::panels::f1::base::core::i18n::text(key));
+        }
+    };
+    let begun = std::thread::Builder::new().name("fetches XeSS".into()).spawn(work).is_ok();
+    if !begun {
+        FETCHING.store(false, Relaxed);
+    }
+    begun
+}
+
 /// F1's PRELOAD SHADERS (Darner's Tools action): keeps the list of the
 /// title's pipelines, ends this run and starts darner again with
 /// [`crate::render::ANEW`] for that start alone, which looks for every shader

@@ -4,7 +4,7 @@ Made from Darner's source (`settings/look.rs`, `extra.rs`, `menu.rs`, `neural.rs
 
 The last column is the plan from before the menu was merged. Which rows are dim now, and what they say, is in `crates/darner-pc/src/panels/f1/base/ready.rs` (`not_ready`).
 
-Without Expert, tabs are joined: Picture (with Screen effects, Lighting, Shadows, Frame generation, Memory), Display (with Stats panel), Advanced (with Tools), and rows for experts are hidden; the search finds all. (FRAME GEN TYPE is hidden only as long as nobody chose there, MFG UNLOCKER only on cards it is not for: it shows on an RTX 20, 30 and 40.) It takes words from an input method too, in the language shown or in English.
+Without Expert, tabs are joined: Picture (with Screen effects, Lighting, Shadows, Frame generation, Memory), Display (with Stats panel), Advanced (with Tools), and rows for experts are hidden; the search finds all. (MFG UNLOCKER is hidden only on cards it is not for: it shows on an RTX 20, 30 and 40.) It takes words from an input method too, in the language shown or in English.
 
 Rows in this list by state (QUICK counts twice): nat-ext 2, nat-f3 16, nat-hud 5, nat-keys 15, nat-menu 45, nat-nr 9, nothing to do 4, nobody 95, works 145.
 
@@ -311,7 +311,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | Row | Setting key | Native program |
 | --- | --- | --- |
 | Frame generation | `frame_generation` | works: DLSS up to 6x where the card makes so many, FSR 2x |
-| FRAME GEN TYPE | `frame_generator` | works: `dlss`, `fsr` and `xess` (with Intel's files: `darner get-xess`) |
+| FRAME GEN TYPE | `frame_generator` | works: `dlss`, `fsr` and `xess`. With XeSS picked and Intel's files not there, a row below it fetches them behind the game (`darner get-xess`) and restarts it |
 | Stay under the screen's rate | `stay_under_screen` | works; not in Classic |
 | Frame generation pacing | menu `fg_backend` | works from the next start on (`begin::rows`): `DARNER_FG_BACKEND`, `render/streamline.rs`; with `fsr` always our own. Where Windows' GPU scheduling is off, which Streamline needs, this row says so, and the one above if there is no frame generation then |
 | FSR 4 INT8 MODEL | menu `fsr4_int8` | works |

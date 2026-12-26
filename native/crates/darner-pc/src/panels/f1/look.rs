@@ -312,7 +312,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.frames",
         &[
-            ("look.section.generation", &["frame_generation", "frame_generator", "stay_under_screen", "+fg_backend", "+fsr4_int8", "+cutscene_gate", "+movie_gate"]),
+            ("look.section.generation", &["frame_generation", "frame_generator", "*fetch_xess", "stay_under_screen", "+fg_backend", "+fsr4_int8", "+cutscene_gate", "+movie_gate"]),
             ("look.section.compat", &["+mfg_unlocker", "+force_mfg_rtx40"]),
         ],
     ),
@@ -1081,6 +1081,10 @@ fn tabs(s: &State) -> Vec<Tab> {
                             if k == "*text" {
                                 return Some(Item::Text);
                             }
+                            if k == "*fetch_xess" {
+                                let picked = opt_of(s, "frame_generator").and_then(value_of) == Some(5.0);
+                                return (picked && crate::render::xess::to_fetch()).then_some(Item::Restart("look.fetch_xess"));
+                            }
                             if k == "*heap" {
                                 return Some(Item::Heap);
                             }
@@ -1223,7 +1227,7 @@ fn tabs(s: &State) -> Vec<Tab> {
             if !matches!(page.name,"look.tab.picture"|"look.tab.advanced"|"DLSS 5") {continue}
             for section in &mut page.sections {
                 section.items.retain(|i|match *i {
-                    Item::Opt(o)=>simple(s.opts[o].def.key,s.opts[o].wanted.is_some())&&!unused(s,&s.opts[o]),
+                    Item::Opt(o)=>simple(s.opts[o].def.key)&&!unused(s,&s.opts[o]),
                     Item::Start(n)=>matches!(super::extra::STARTS[n].key,
                         "picture_preset"|"aspect_ratio"|"ultrawide"|"ultrawide_scale"|"ray_tracing"|"ray_reconstruction"|"sharpener"|"shadow_lift"
                         // The menu's own layout: never only in Expert, or a column with its
@@ -1780,11 +1784,20 @@ fn run_action(s: &mut State, item: Item, armed: bool) {
         Item::Import => s.menu.note = Some(super::share::start_import(s)),
         Item::ExportControls => s.menu.note = Some(super::share::export_controls(s)),
         Item::ImportControls => s.menu.note = Some(super::share::start_import_controls(s)),
+        Item::Restart("look.fetch_xess") if super::extra::fetches_xess() => s.menu.note = Some(t("look.fetch_xess.running").to_owned()),
         Item::Restart(key) if !armed => s.menu.note = Some(t(&format!("{key}.again")).to_owned()),
         Item::Restart(key) => {
             let done = match key {
                 "look.preload" => super::extra::restart_to_preload(),
                 "look.clear_shaders" => super::extra::restart_to_clear_shaders(),
+                "look.fetch_xess" => {
+                    super::tools::save_now(s);
+                    let begun = super::extra::fetch_xess_and_restart();
+                    if begun {
+                        s.menu.note = Some(t("look.fetch_xess.running").to_owned());
+                    }
+                    begun
+                }
                 "look.save_restart" => {
                     super::tools::save_now(s);
                     super::extra::restart()
@@ -4078,17 +4091,13 @@ fn upscaler_on(s: &State) -> bool {
     opt_of(s, "upscaler").and_then(value_of).is_none_or(|v| v != 0.0)
 }
 
-/// Whether the simple view has the option. Who generates frames is only there once the player chose someone: with one that makes none on this card
-/// the row beside it says so, and this is where to change it.
-pub(super) fn simple(key: &str, chosen: bool) -> bool {
-    match key {
-        "frame_generator" => chosen,
-        _ => matches!(
-            key,
-            "resolution" | "frame_rate" | "frame_generation" | "reflex" | "upscaler" | "upscaler_mode" | "upscaler_sharpening" | "texture_detail"
-                | "motion_blur" | "exposure" | "color_temperature" | "gamma" | "reflection_quality" | "scaling_mode"
-        ),
-    }
+/// Whether the simple view has the option.
+pub(super) fn simple(key: &str) -> bool {
+    matches!(
+        key,
+        "resolution" | "frame_rate" | "frame_generation" | "frame_generator" | "reflex"
+            | "upscaler" | "upscaler_mode" | "upscaler_sharpening" | "texture_detail" | "motion_blur" | "exposure" | "color_temperature" | "gamma" | "reflection_quality" | "scaling_mode"
+    )
 }
 
 /// Whether the option does nothing as the others stand.

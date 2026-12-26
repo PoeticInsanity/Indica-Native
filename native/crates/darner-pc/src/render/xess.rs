@@ -157,6 +157,47 @@ fn folder() -> &'static Result<PathBuf, String> {
     })
 }
 
+/// `darner.exe`, which can fetch them: it leaves word where it is ("..|..", as for `rr/made.rs`), and else is in the folder above this program's.
+fn fetcher() -> Option<PathBuf> {
+    let said = std::env::var("DARNER_NATIVE_RAW_BY").ok().and_then(|by| Some(PathBuf::from(by.split('|').next()?)));
+    let above = || Some(std::env::current_exe().ok()?.parent()?.parent()?.join("darner.exe"));
+    said.filter(|exe| exe.is_file()).or_else(|| above().filter(|exe| exe.is_file()))
+}
+
+/// Whether the player lacks Intel's files and they can be fetched for them from the menu.
+pub(crate) fn to_fetch() -> bool {
+    folder().is_err() && fetcher().is_some()
+}
+
+/// Has them fetched, which takes as long as the download does. The game knows of them from its next start on.
+pub(crate) fn fetch() -> Result<(), String> {
+    fetched_by(&fetcher().ok_or("darner.exe was not found")?, std::time::Duration::from_secs(900))?;
+    files::first(&files::places_of_intels(files::home().as_deref())).map(|_| ()).map_err(|looked| format!("they are not there: {looked}"))
+}
+
+fn fetched_by(exe: &Path, patience: std::time::Duration) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let none = Stdio::null;
+    let mut other = Command::new(exe);
+    other.arg("get-xess").stdin(none()).stdout(none()).stderr(none()).creation_flags(CREATE_NO_WINDOW);
+    let mut other = other.spawn().map_err(|e| format!("starting {}: {e}", exe.display()))?;
+    let since = std::time::Instant::now();
+    loop {
+        match other.try_wait().map_err(|e| e.to_string())? {
+            Some(ended) if ended.success() => return Ok(()),
+            Some(ended) => return Err(format!("`darner get-xess` ended with {ended}")),
+            None if since.elapsed() >= patience => {
+                let _ = other.kill();
+                let _ = other.wait();
+                return Err(format!("not done within {} s", patience.as_secs()));
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+}
+
 /// Says whether it can be had. Nothing of Intel's is loaded before it is chosen.
 pub(super) fn install() {
     generate::offered(Generator::Xess, folder().clone().map(|_| MOST));
