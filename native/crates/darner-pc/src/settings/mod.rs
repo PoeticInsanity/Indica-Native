@@ -517,7 +517,11 @@ pub(crate) fn shown() -> Vec<Shown> {
     let there = |o: &&Opt| !(o.def.ini_only() || idle(o.def) || output.is_some_and(|size| in_vain(o.def.target, size)));
     let all = guard.iter().flat_map(|s| &s.opts).filter(there).map(|o| Shown {
         def: o.def,
-        usual: o.def.target.layer_default().map(str::to_owned).or_else(|| o.own.map(|v| o.text(v))).unwrap_or_default(),
+        usual: match o.def.key {
+            "scaling_mode" => crate::scale::unsaid(o.def.choices.iter().map(|c| c.text)).unwrap_or_default().to_owned(),
+            "sync_interval" => crate::render::refresh::unsaid().to_string(),
+            _ => o.def.target.layer_default().map(str::to_owned).or_else(|| o.own.map(|v| o.text(v))).unwrap_or_default(),
+        },
         pick: o.pick,
         fixed: o.env.map(|v| (o.text(v), o.def.env.unwrap_or_default())),
     });

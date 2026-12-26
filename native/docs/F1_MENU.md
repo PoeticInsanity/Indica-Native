@@ -48,7 +48,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | Black bars in cutscenes | menu `cutscene_bars` | works |
 | Upscaler | `upscaler` | works |
 | DLSS/FSR4 | `upscaler_mode` | works |
-| Render scale (title's) | `scaling_mode` | works, from the next start (`scale.rs`); only under the game's own upscaler |
+| Render scale (title's) | `scaling_mode` | works, from the next start (`scale.rs`); only under the game's own upscaler. Not chosen, the game draws two thirds of the output, and the row says so: every pixel is "1/1" chosen by hand |
 | Frame rate cap | `frame_rate` | works |
 | NVIDIA Reflex | `reflex` | works |
 | NVIDIA Frame Warp | `frame_warp` | nat-hud |
@@ -368,7 +368,7 @@ and for the RTX 20 and 30 `mods.rs`, which loads the other maker's file only whe
 | HDR (TURN ON WINDOWS HDR) | menu `hdr` | works |
 | HDR PAPER WHITE | menu `hdr_paper_white` | nat-menu (`DARNER_HDR_PAPER_WHITE` at the start, then at once: `render/hdr.rs` `set_white`); the interface only |
 | HDR PEAK BRIGHTNESS | menu `hdr_max_nits` | nat-menu (the native program reads `DARNER_HDR_MAX_NITS` at its start; the row has to hand it over) |
-| Sync interval | `sync_interval` | works |
+| Sync interval | `sync_interval` | works. Not chosen, no present waits for the screen, and the row says 0 |
 | TEARING (NO VSYNC) | menu `tearing` | nat-menu (the native program reads `DARNER_NO_TEARING` at its start; the row has to hand it over) |
 | FRAME PACING | menu `pace` | works |
 

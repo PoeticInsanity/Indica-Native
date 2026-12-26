@@ -28,11 +28,16 @@ pub(crate) fn set_interval(refreshes: Option<u32>) {
 
 /// How many refreshes a present waits for (0: none).
 pub(super) fn interval() -> u32 {
-    static ALWAYS: OnceLock<bool> = OnceLock::new();
     match INTERVAL.load(Relaxed) {
-        0 => u32::from(*ALWAYS.get_or_init(|| super::screen::on("DARNER_VSYNC"))),
+        0 => unsaid(),
         n => n,
     }
+}
+
+/// The same while the settings say nothing. (The title's own number for it, which waits at its console's screen, is not read here.)
+pub(crate) fn unsaid() -> u32 {
+    static ALWAYS: OnceLock<bool> = OnceLock::new();
+    u32::from(*ALWAYS.get_or_init(|| super::screen::on("DARNER_VSYNC")))
 }
 
 /// How even it is to be, and has been.
