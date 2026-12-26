@@ -296,7 +296,7 @@ fn watch(mut game: std::process::Child, log: Option<&Path>, folder: &Path) -> Re
                 return Ok(());
             }
             let said = said(log, folder);
-            let why = said.as_ref().and_then(|(_, text)| cannot(text)).unwrap_or_else(|| ended.to_string());
+            let why = said.as_ref().and_then(|(_, text)| cannot(text)).unwrap_or_else(|| in_words(ended.code()).map_or_else(|| ended.to_string(), str::to_owned));
             let its = match said {
                 Some((at, _)) => format!(" (its log: {})", at.display()),
                 None if log.is_some() => match label::says(&folder.join(PROGRAM)) {
@@ -313,6 +313,12 @@ fn watch(mut game: std::process::Child, log: Option<&Path>, folder: &Path) -> Re
         std::thread::sleep(Duration::from_millis(200));
     }
     Ok(())
+}
+
+/// What an exit code of the game's stands for, where the number alone helps nobody: the one it ends with once the card is lost.
+fn in_words(code: Option<i32>) -> Option<&'static str> {
+    const REMOVED: i32 = 0x887A_0005_u32 as i32;
+    (code == Some(REMOVED)).then_some("the graphics card or its driver stopped answering. Restart the PC, then start the game again")
 }
 
 /// What the program has said so far, and where: in the log it was given, else in the one beside it.
@@ -544,6 +550,11 @@ mod tests {
         let why = watch(ends("1"), Some(&log), &at.0).unwrap_err().to_string();
         assert!(why.starts_with("the game ended while starting: a crash at darner.exe+0x12 (its log: "), "{why}");
         assert!(watch(ends("3"), None, &at.0).unwrap_err().to_string().contains('3'));
+        // The card was lost: in words, not as a number.
+        std::fs::write(&log, "INFO one\nERROR darner_pc::system::ending: host GPU device removed: a present\n").unwrap();
+        let why = watch(ends(&(0x887A_0005_u32 as i32).to_string()), Some(&log), &at.0).unwrap_err().to_string();
+        assert!(why.contains("Restart the PC") && why.contains("its log: ") && !why.contains("0x887"), "{why}");
+        assert_eq!([None, Some(1), Some(0)].map(in_words), [None; 3]);
         // Without that log: the one beside the program, or that there is none.
         let none = at.0.join("none.log");
         let why = watch(ends("1"), Some(&none), &at.0).unwrap_err().to_string();
