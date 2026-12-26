@@ -87,7 +87,7 @@ pub(super) fn make_more(task: &Task) -> Result<()> {
     let card = task.card.parse().map_err(|()| anyhow!("no kind of card to make programs for: `{}`", task.card))?;
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(1).max(1);
     let containers: Vec<_> = others(&task.made.join(OTHERS)).into_iter().map(|one| (darner_pack::hash(&one), one)).collect();
-    let went = darner_pack::make(&containers, card, None, task.work, task.out, threads, &|_| Ok(()), task.tell).map_err(|why| anyhow!(why))?;
+    let went = darner_pack::make_others(&containers, card, task.work, task.out, threads, &|_| Ok(()), task.tell).map_err(|why| anyhow!(why))?;
     for m in &went.missing {
         println!("native         program {:016x} is left out: {}", m.hash, m.why);
     }

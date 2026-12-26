@@ -726,6 +726,24 @@ pub fn make<C: AsRef<[u8]> + Sync>(
     make_of(containers, card, &taken, refused, work, out, threads, check, tell, &|hash, container| program(hash, container, behind.contains(&hash)))
 }
 
+/// [`make`] of programs that did not come with the game's own: what a pixel program of these stands behind cannot be told from them alone (a mod
+/// that changes how something looks brings that program and leaves the mesh program in front of it), so each is made as for behind a mesh program.
+pub fn make_others<C: AsRef<[u8]> + Sync>(
+    containers: &[(u64, C)],
+    card: Card,
+    work: &Path,
+    out: &Path,
+    threads: usize,
+    check: Check<'_>,
+    tell: &dyn Fn(u64, u64),
+) -> Result<Went, String> {
+    let refused: &[u64] = if card.nvidia { &REFUSED } else { &[] };
+    let pixel = |container: &[u8]| guarded(|| native(container)).is_ok_and(|native| native.stage == HwStage::Ps);
+    make_of(containers, card, &|_| None, refused, work, out, threads, check, tell, &|hash, container| {
+        program(hash, container, card.nvidia && pixel(container))
+    })
+}
+
 /// [`make`] of the raw forms ([`raw_program`]), each under the program's own hash: a pack to stand beside the other.
 pub fn make_raw<C: AsRef<[u8]> + Sync>(
     containers: &[(u64, C)],
