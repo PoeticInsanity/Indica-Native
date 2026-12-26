@@ -175,8 +175,13 @@ more at each (7 to 10 a program); `AGREED` in `darner-pack` names the five build
 nothing of this. In the records of lost NVIDIA cards one of the five is by far the most frequent, but that the list was written just then has not been
 shown.
 
-**What a new version costs.** `make` takes the pack of the version before (`--before`), and only what has changed is converted; NVIDIA's cards alone have
-version 4, so no other player's pack is made again.
+**The light grid at sizes that are no multiple of 32 (version 5 for NVIDIA, 4 for the others).** The renderer asks a grid of tiles of 32 by 32 pixels which
+lights reach glass and other see-through things. The outline of a light was placed by the picture's true size, and a tile's edges by the count of whole
+tiles, so the two were apart by up to a tile toward the right and lower edge: at 1704 by 960 (2560 by 1440 with DLSS Quality) by three quarters of one
+in width. A light missing from a tile it reaches is a dark triangle there. The edges go by the true size now (`by_hash/code.rs`, "Light grid").
+
+**What a new version costs.** `make` takes the pack of the version before (`--before`), and only what has changed is converted. Version 4 of the last
+release was for NVIDIA's cards alone; the next one (5 there, 4 elsewhere) changes some sixty programs for everybody.
 
 ## Programs a driver refuses (NVIDIA, version 4)
 

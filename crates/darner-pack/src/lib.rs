@@ -258,9 +258,12 @@ const TILES: [u64; 34] = [
     0xf133_e35e_fed2_a48a, 0xfa0b_d10a_35bf_ef3c, 0xfb51_5ca9_5d69_4c18, 0xffd9_788b_a9fe_c033,
 ];
 
+/// The program that writes the light grid, by the view's true size now (the converter's own rules: `by_hash/code.rs`, "Light grid").
+const GRID: u64 = 0x5ad3_a82b_1c3c_c63a;
+
 /// Whether the converter makes program `hash` otherwise than for the pack of the version before.
 fn anew(hash: u64) -> bool {
-    COUNTS.contains(&hash) || TILES.contains(&hash) || AGREED.contains(&hash)
+    COUNTS.contains(&hash) || TILES.contains(&hash) || AGREED.contains(&hash) || hash == GRID
 }
 
 /// Runs `f` with the rules for program `hash` alone.

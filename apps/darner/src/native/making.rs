@@ -54,8 +54,9 @@ pub(super) const STEPS: [Step; 1] = [
     // table's constants at rows the driver does not know, in the pixel programs behind mesh programs, and twenty-seven compute programs, one for
     // the squares without stains, the others for reads outside a group's memory. The programs for AMD's cards changed with the word for the kind of
     // card, which got a second half: with another word everything is made again, and nothing is taken from the file before. 4 there and 5 on
-    // NVIDIA's: the twenty-nine compute programs that count in a buffer they also read by its format, and the thirty-four that write and read the
-    // lists of lighting tiles; every other is taken from the file before.)
+    // NVIDIA's: the twenty-nine compute programs that count in a buffer they also read by its format, the thirty-four that write and read the
+    // lists of lighting tiles, the pixel program that writes the light grid, and the shadow mask builders, which go by one answer for both halves of
+    // a console wave; every other is taken from the file before.)
     Step { file: "render.pack", tag: b"HUSTLER2", version: 4, nvidia: 5, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
 ];
 
