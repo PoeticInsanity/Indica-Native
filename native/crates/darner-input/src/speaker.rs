@@ -1187,7 +1187,7 @@ mod phone {
                 None => {
                     self.voices.retain(|_, v| now - v.seen < GONE);
                     let sound = if slot(selector) {
-                        self.slots[(selector - SLOTS.start()) as usize] = false;
+                        self.slots[(selector - SLOTS.start()) as usize] = self.phones(selector);
                         let sounds: Vec<usize> = self.lines.iter().map(|line| line.sound).collect();
                         (!sounds.is_empty()).then(|| named(&sounds)).flatten()
                     } else {
@@ -1222,11 +1222,19 @@ mod phone {
                 self.last = Some((voice, selector, by_phone));
                 by_phone
             };
-            self.slots[(selector - SLOTS.start()) as usize] = by_phone;
             if let Some(v) = self.voices.get_mut(&voice) {
                 v.known = Some(by_phone);
             }
+            self.slots[(selector - SLOTS.start()) as usize] = by_phone || self.phones(selector);
             by_phone
+        }
+
+        /// Whether a voice over the phone is still heard on that bus. A bus can
+        /// get another line's voice meanwhile, the police radio's above all,
+        /// which is silent there: the title turns up the one beside it. The call
+        /// goes on where it was. (Voices that are over were dropped before.)
+        fn phones(&self, selector: u32) -> bool {
+            self.voices.values().any(|v| v.selector == selector && v.known == Some(true))
         }
     }
 }
@@ -1605,6 +1613,37 @@ mod tests {
         // Talk face to face leaves the next line alone.
         phone.line(0x5000, false, at(60_000));
         assert_eq!(play(&mut phone, &[(15, 107)], 61_000, 62_000), [false]);
+    }
+
+    /// The radio begins on the bus the other end is speaking on: the call stays
+    /// on the pad, and the bus is free of it once that voice is over.
+    #[test]
+    fn a_call_stays_where_it_is_when_the_radio_begins_on_its_bus() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut phone = phone::Phone::new();
+        phone.line(0x1000, true, at(0));
+        phone.line(0x2000, true, at(0));
+        for ms in (1000..3000).step_by(15) {
+            phone.voice(5, 108, at(ms), |_| None);
+            if ms >= 1600 {
+                phone.voice(6, 21, at(ms), |_| None);
+                assert!(!phone.voice(7, 108, at(ms), |_| None), "the radio's");
+            }
+            assert!(ms < 1015 || phone.slots[1], "{ms}");
+        }
+        // The call's voice is over, and the radio has the bus to itself.
+        for ms in (3300..3600).step_by(15) {
+            phone.voice(8, 15, at(ms), |_| None);
+            phone.voice(9, 108, at(ms), |_| None);
+        }
+        assert!(!phone.slots[1]);
+        // The radio took no line: the call's next one is still the call's.
+        for ms in (4000..4100).step_by(15) {
+            phone.voice(10, 109, at(ms), |_| None);
+        }
+        assert!(phone.slots[2]);
     }
 
     #[test]
