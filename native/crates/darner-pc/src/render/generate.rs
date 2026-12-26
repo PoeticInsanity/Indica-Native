@@ -138,7 +138,17 @@ pub(crate) fn status() -> String {
     {
         return does;
     }
-    told(&stands(), REFUSED.load(Relaxed), super::mfg::is_left_off())
+    let (stands, refused) = (stands(), REFUSED.load(Relaxed));
+    let aside = if stands.1 == Generator::Dlss && missing(&stands, refused) { super::streamline::stood_aside() } else { None };
+    with_aside(told(&stands, refused, super::mfg::is_left_off()), aside)
+}
+
+/// `aside`: why Streamline, which the player chose, is not there. What Darner's own way says of the card is not all there is to know then.
+fn with_aside(said: String, aside: Option<String>) -> String {
+    match aside {
+        Some(why) => format!("{said}. Streamline was chosen, but is not used in this start: {why}"),
+        None => said,
+    }
 }
 
 /// The player asks for pictures and gets none, for a reason that does not pass by itself ([`status`] says which).

@@ -97,7 +97,7 @@ fn stays_out(s: &Start) -> Option<&'static str> {
         (auto && s.card == Arch::Ada && s.unlocker, "more than 2x on an RTX 40 does not work through Streamline"),
         (auto && s.warp, "Frame Warp is on, which goes with Streamline only where that is chosen by name"),
         // (By name too: it would end the next start at the same place.)
-        (s.unfinished, "the last start with Streamline ended early. Pick Streamline here again to try it once more"),
+        (s.unfinished, "the last start with Streamline ended early. Pick Streamline again under Frame generation pacing to try it once more"),
     ]
     .into_iter()
     .find_map(|(is, why)| is.then_some(why))
@@ -201,6 +201,8 @@ const RETIRED: u8 = 4;
 static PHASE: AtomicU8 = AtomicU8::new(OUT);
 /// Why it is not Streamline that makes the pictures.
 static WHY: Mutex<String> = Mutex::new(String::new());
+/// The player chose it by name, for this start.
+static NAMED: AtomicBool = AtomicBool::new(false);
 
 fn phase() -> u8 {
     PHASE.load(Acquire)
@@ -270,6 +272,12 @@ pub(crate) fn status() -> String {
     }
     let why = held(&WHY);
     if why.is_empty() { AUTO.into() } else { format!("Darner's own, because: {why}. {AUTO}") }
+}
+
+/// Why it does nothing in this start though the player chose it by name.
+pub(super) fn stood_aside() -> Option<String> {
+    let why = held(&WHY);
+    (NAMED.load(Relaxed) && !live() && !why.is_empty()).then(|| why.clone())
 }
 
 /// What it does now, for the row "Frame generation"; none: it is not the one who does it.
@@ -488,6 +496,7 @@ pub(super) fn before_device(card: &DXGI_ADAPTER_DESC1, name: &str) {
         warp: super::warp::meant(),
         unfinished: held(&TRIES).as_ref().is_some_and(|t| t.1.too_many()),
     };
+    NAMED.store(start.wish == Wish::Streamline, Relaxed);
     if let Some(why) = stays_out(&start) {
         return out(why);
     }

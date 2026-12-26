@@ -68,7 +68,7 @@ fn chosen_by_name_it_is_tried_wherever_it_could_be() {
     assert!(stays_out(&Start { generates: false, ..named }).is_some());
     assert!(stays_out(&Start { upscaled: false, ..named }).is_some());
     // It ended the last start: not again and again.
-    assert!(stays_out(&Start { unfinished: true, ..named }).is_some_and(|why| why.contains("Pick Streamline here again")));
+    assert!(stays_out(&Start { unfinished: true, ..named }).is_some_and(|why| why.contains("Pick Streamline again")));
 }
 
 #[test]
