@@ -74,7 +74,11 @@ fn begin(game: &Path) -> std::io::Result<()> {
         if leans.is_some() {
             tracing::info!(file = %file.display(), "keyboard and mouse: Num8 and Num5 lean on motorbikes and bicycles now");
         }
-        if let Some(text) = leans.or(turns).or(boosts) {
+        let answers = answering(leans.as_ref().or(turns.as_ref()).or(boosts.as_ref()).unwrap_or(&theirs));
+        if answers.is_some() {
+            tracing::info!(file = %file.display(), "keyboard and mouse: G answers at the wheel too now, not only with the horn");
+        }
+        if let Some(text) = answers.or(leans).or(turns).or(boosts) {
             crate::mnk::save_atomic(&file, &text)?;
         }
         return Ok(());
@@ -215,6 +219,28 @@ fn leaning(text: &str) -> Option<String> {
             let its = KEYS.iter().find(|(key, stick, _)| vehicle && bare.split_once('=').is_some_and(|(k, what)| k.trim().eq_ignore_ascii_case(key) && what.trim().eq_ignore_ascii_case(stick)));
             changed |= its.is_some();
             its.map_or_else(|| line.to_owned(), |(key, _, group)| format!("{key} = {group}"))
+        })
+        .collect();
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    changed.then(|| lines.join(end) + end)
+}
+
+/// A file made before the usual one had it, with the pad's A for prompts at the wheel on G: they showed G, which was the horn alone.
+/// `None`: G is something else there.
+fn answering(text: &str) -> Option<String> {
+    let mut section = "";
+    let mut changed = false;
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let bare = line.split('#').next().unwrap_or("").trim();
+            if let Some(name) = bare.strip_prefix('[') {
+                section = name.split([']', ':']).next().unwrap_or("").trim();
+            }
+            let horn = section.eq_ignore_ascii_case("vehicle")
+                && bare.split_once('=').is_some_and(|(key, what)| key.trim().eq_ignore_ascii_case("G") && what.trim().eq_ignore_ascii_case("VEH_HORN"));
+            changed |= horn;
+            if horn { "G = VEH_HORN INTERACT_LOCKON_POS INTERACT_POS".to_owned() } else { line.to_owned() }
         })
         .collect();
     let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
@@ -397,7 +423,7 @@ mod tests {
         // The usual one as it was, with a player's own change in it.
         let before: String = with(USUAL, "sensitivity", "2.50")
             .lines()
-            .filter(|l| *l != "B = VEH_CAR_BOOST VEH_HORN" && *l != "G = VEH_HORN")
+            .filter(|l| *l != "B = VEH_CAR_BOOST VEH_HORN" && *l != "G = VEH_HORN INTERACT_LOCKON_POS INTERACT_POS")
             .map(|l| format!("{l}\r\n"))
             .collect::<String>()
             .replace("H = VEH_HEADLIGHT_NEXT", "G = VEH_HORN\r\nH = VEH_HEADLIGHT_NEXT");
@@ -436,6 +462,20 @@ mod tests {
         assert_eq!(turning("[vehicle]\nW = VEH_ACCELERATE\n"), None);
         // (Its other sections' names for the wheel's stick are none of this.)
         assert!(turning("[foot : common]\nW = tap:HUD_QUICK_SELECT_RIGHT_AXIS_Y # J\n").is_some());
+    }
+
+    #[test]
+    fn a_file_from_before_answers_at_the_wheel() {
+        let own = with(USUAL, "sensitivity", "2.50");
+        let before = own.replace("G = VEH_HORN INTERACT_LOCKON_POS INTERACT_POS", "G = VEH_HORN");
+        assert_ne!(before, own);
+        assert_eq!(answering(&before), Some(own.clone()));
+        // Once, not in the usual one, and only the horn's own line at the wheel.
+        assert_eq!((answering(&own), answering(USUAL)), (None, None));
+        assert_eq!(answering("[native]\nG = VEH_HORN\n[vehicle]\nG = VEH_HORN PHONE\nN = VEH_HORN\n[foot]\nG = VEH_HORN\n"), None);
+        // With the nitro key put in just before.
+        let new = answering(&boosting("[native]\nG = VEH_HORN\nB = VEH_CAR_BOOST\n[vehicle]\nA = @STEER_LEFT\n").unwrap()).unwrap();
+        assert!(new.contains("\nG = VEH_HORN INTERACT_LOCKON_POS INTERACT_POS\n"), "{new}");
     }
 
     #[test]

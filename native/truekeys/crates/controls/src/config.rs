@@ -1453,6 +1453,13 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
             let t = c.lookup(&c.chain(state, false), e).expect("E in a vehicle");
             assert!(t.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk")), "{state}");
         }
+        // G answers what asks for the pad's A at the wheel, and H what asks for its X.
+        for state in ["car", "motorbike", "boat"] {
+            for (key, action) in [("G", "INTERACT_POS"), ("G", "VEH_HORN"), ("H", "INTERACT_NEG")] {
+                let t = c.lookup(&c.chain(state, false), key_code(key).unwrap()).expect("bound in a vehicle");
+                assert!(t.iter().any(|t| matches!(&t.what, What::Action(n, ..) if n == action)), "{state}: {key} {action}");
+            }
+        }
         for state in ["heli", "plane"] {
             let has_talk = c.lookup(&c.chain(state, false), e).is_some_and(|t| t.iter().any(|t| matches!(&t.what, What::Layer(n) if n == "talk")));
             assert!(!has_talk, "{state}: no talk layer");
