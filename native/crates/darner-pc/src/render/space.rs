@@ -1648,6 +1648,11 @@ impl Space {
         found
     }
 
+    /// Which second address an address below [`SHORT`] is, if it is one: its granule, counted from the beginning of their stretch.
+    pub(crate) fn second_at(&self, short: u64) -> Option<usize> {
+        (self.second_from != 0 && (self.second_from..SHORT).contains(&short)).then(|| ((short - self.second_from) / GRANULE) as usize)
+    }
+
     /// As after hours of play: every second address is given to somebody.
     #[cfg(test)]
     pub(super) fn none_left(&self) {
