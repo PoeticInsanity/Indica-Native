@@ -241,6 +241,12 @@ const COUNTS: [u64; 29] = [
     0xd1cd_aec0_1e13_4e40, 0xdbdb_f362_9872_7135, 0xe4a6_014f_583d_79c2, 0xe6ac_855a_4cdd_b16d, 0xeb9a_057a_81d1_8c42,
 ];
 
+/// Programs in which the two halves of a console wave go by one answer where they load for themselves what a branch asks and wait for each other
+/// behind it (`emit::with_agreed_branches`): the shadow mask builders, which go through the list of lights. The title's processor writes one of two
+/// such lists while the card may still read the other, and a half that found another number there than its other half left that waiting for good.
+const AGREED: [u64; 5] =
+    [0x0a5e_cfee_6b79_e13b, 0x12b0_005a_30bc_18a9, 0x2889_c213_28c6_9e58, 0x888a_f37a_584a_cf98, 0xbc76_c37f_9fa3_672b];
+
 /// The programs that write and read the lists of lighting tiles, whose word has room for wider pictures now (the converter's own rules:
 /// `by_hash/code.rs`, "Lighting tiles"). All or none: a list of the one kind means nothing to a program of the other.
 const TILES: [u64; 34] = [
@@ -254,12 +260,14 @@ const TILES: [u64; 34] = [
 
 /// Whether the converter makes program `hash` otherwise than for the pack of the version before.
 fn anew(hash: u64) -> bool {
-    COUNTS.contains(&hash) || TILES.contains(&hash)
+    COUNTS.contains(&hash) || TILES.contains(&hash) || AGREED.contains(&hash)
 }
 
 /// Runs `f` with the rules for program `hash` alone.
 fn by_program<R>(hash: u64, f: impl FnOnce() -> R) -> R {
-    emit::with_idle_lds_reads(IDLE_READS.contains(&hash), || emit::with_typed_counts(COUNTS.contains(&hash), f))
+    emit::with_idle_lds_reads(IDLE_READS.contains(&hash), || {
+        emit::with_typed_counts(COUNTS.contains(&hash), || emit::with_agreed_branches(AGREED.contains(&hash), f))
+    })
 }
 
 /// Whether program `hash` has a raw form: for Ray Reconstruction, which wants every ray of a frame as it is, the reflections' rays get numbers of

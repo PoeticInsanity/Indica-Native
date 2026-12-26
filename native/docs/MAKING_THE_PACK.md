@@ -167,6 +167,14 @@ anywhere. The converter's own list (`by_hash/idle_lds_reads.rs`) sends such lane
 programs that were missing there. One of them, the hair's shadows with "Ray-traced local shadows" raised, is where a card stopped for good. That this
 read was the cause has not been shown.
 
+**One answer for both halves (version 5).** The console loads a number once for its wave of 64. Here each half loads it for itself, and if somebody
+writes that memory in between, the two halves have two numbers. Where a branch asks for the number and the halves wait for each other behind it, one of
+them then waits for good, and the card with it. The shadow mask builders are such programs: they walk the list of lights, which the game's processor
+writes, into one of two places by turns. `emit::with_agreed_branches` has the lower half's answer count for both at these branches, for one exchange
+more at each (7 to 10 a program); `AGREED` in `darner-pack` names the five builders. Cards with one wave of 64 do not cut a group in two and have
+nothing of this. In the records of lost NVIDIA cards one of the five is by far the most frequent, but that the list was written just then has not been
+shown.
+
 **What a new version costs.** `make` takes the pack of the version before (`--before`), and only what has changed is converted; NVIDIA's cards alone have
 version 4, so no other player's pack is made again.
 

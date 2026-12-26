@@ -1828,6 +1828,33 @@ mod gpu {
         lower::TEST_MEETINGS.get()
     }
 
+    /// Both halves of a console wave go by one answer where they load for themselves what a branch asks and meet behind it: the lower half's, for
+    /// one more exchange. Not where the branch asks what the root signature gives, which no one writes meanwhile, or where no meeting follows.
+    #[test]
+    fn a_branch_on_what_was_loaded_with_a_meeting_behind_it_is_the_lower_halfs() {
+        let load = s_buffer_load_at(0x08, 22, 8, 125);
+        let equal = |a: u32, b: u32| 0xBF00_0000 | 0x06 << 16 | b << 8 | a; // s_cmp_eq_u32
+        let over = |inner: &[u32]| [&[0xBF80_0000 | 0x05 << 16 | inner.len() as u32][..], inner].concat(); // s_cbranch_scc1
+        let asked = |on: bool, body: &[u32]| lower::with_agreed_branches(on, || exchanges(body, false));
+
+        let loaded = [&load[..], &[equal(22, 128)], &over(&MASK_AS_A_NUMBER)].concat();
+        let given = [&load[..], &[equal(0, 128)], &over(&MASK_AS_A_NUMBER)].concat();
+        let alone = [&load[..], &[equal(22, 128)], &over(&[s_mov_b32(23, 129)])].concat();
+        // as many rounds as the number says, with a meeting in each
+        let mut rounds = [&load[..], &[s_mov_b32(26, 128)], &MASK_AS_A_NUMBER].concat();
+        rounds.push(0x8000_0000 | 0x02 << 23 | 26 << 16 | 129 << 8 | 26); // s_add_i32 s26, s26, 1
+        rounds.push(equal(26, 22));
+        rounds.push(0xBF80_0000 | 0x04 << 16 | -(MASK_AS_A_NUMBER.len() as i32 + 3) as u32 & 0xFFFF); // s_cbranch_scc0
+
+        // (Two barriers for an exchange. With the rule the program is made twice, the second time with one more.)
+        for (what, body, one_more) in [("loaded", &loaded, true), ("given", &given, false), ("alone", &alone, false), ("rounds", &rounds, true)] {
+            let usual = asked(false, body);
+            assert!(usual > 0, "{what}: the halves do not meet");
+            assert_eq!(asked(true, body), if one_more { usual + usual + 2 } else { usual }, "{what}, {usual} without the rule");
+            assert_eq!(asked(false, body), usual, "{what}: it stayed on");
+        }
+    }
+
     /// The lanes whose `v4` is their `v5`, both words of the mask in one, in `v0`.
     const MASK_AS_A_NUMBER: [u32; 4] = [
         0x7C00_0000 | 0xC2 << 17 | 5 << 9 | (256 + 4), // v_cmp_eq_u32 vcc, v4, v5
