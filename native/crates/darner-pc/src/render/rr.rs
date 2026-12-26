@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
+use super::clock;
 use super::engine::Pipe;
 use super::layouts::Bound;
 use super::passes::{Is, Pass, Seen, plain, texture, turn};
@@ -682,6 +683,7 @@ pub(super) fn guides(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, f
         Some((&found.depth.resource, DXGI_FORMAT(depth as i32))),
     ];
     let writes = [0, 1, 2, 3].map(|i| (&guides[i], FORMATS[i]));
+    clock::part("guides");
     guides.iter().for_each(|g| turn(list, g, Is::Home, Is::Written));
     pass.run(device, list, &words(render, &found.view, far.is_some(), found.raw), &reads, &writes, render.map(|s| s.div_ceil(8)));
     if let Some(sea) = &found.water {

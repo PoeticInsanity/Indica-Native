@@ -7,6 +7,7 @@
 //! A list takes a timestamp of the card's wherever the kind of its work changes, and one at its end. When the card is through with it
 //! ([`super::submit`] knows), the time between two of them is added to what the work was. Nothing waits for a timestamp. Work of two kinds that
 //! overlaps on the card counts for the later one, and a queue's time holds whatever the other queue's work took from it.
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -16,9 +17,9 @@ use windows::Win32::Graphics::Direct3D12::*;
 use super::recorder::Open;
 use crate::d3d::err;
 
-/// Timestamps of a list at most: what comes behind the last but one counts for the kind before. (With 64, long lists of dispatches gave their second half
-/// to one program, and the structures for rays had no line.)
-const MARKS: usize = 512;
+/// Timestamps of a list at most: what comes behind the last but one counts for the kind before. (The longest lists change their kind of work 890 times.
+/// With 512, the light and the reflections of such a list counted for whichever program was the 511th.)
+const MARKS: usize = 2048;
 /// Lists that have some, by their number.
 const LISTS: usize = 2048;
 /// Kinds a report names, on the graphics queue and on the compute queue.
@@ -29,8 +30,8 @@ const NAMED: [usize; 2] = [36, 14];
 const EVERY: u64 = 3600;
 const LOOKED_AT: u64 = 8;
 const LATER: u64 = 12;
-/// The same three for that.
-const MARKS_THEN: usize = 256;
+/// The same three for that. (Room for the longest lists here too: 4 MiB with the lists' number.)
+const MARKS_THEN: usize = 1024;
 const LISTS_THEN: usize = 512;
 const NAMED_THEN: [usize; 2] = [16, 6];
 
@@ -40,6 +41,7 @@ pub(crate) const COPIES: u64 = 2;
 pub(crate) const CLEARS: u64 = 3;
 pub(crate) const ASIDE: u64 = 4;
 pub(crate) const STRUCTURES: u64 = 5;
+pub(crate) const ROWS: u64 = 6;
 
 pub(crate) struct Clock {
     heap: ID3D12QueryHeap,
@@ -200,6 +202,29 @@ unsafe impl Sync for Clock {}
 static CLOCK: OnceLock<Option<Clock>> = OnceLock::new();
 /// What is recorded now gets timestamps.
 static ON: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static OWN: RefCell<Option<(&'static Clock, Open)>> = const { RefCell::new(None) };
+}
+
+/// Runs `f`, which records a list of our own into `open`: what it does counts by its parts ([`part`]).
+pub(crate) fn parts(clock: Option<&'static Clock>, open: &mut Open, f: impl FnOnce()) {
+    let Some(clock) = clock else { return f() };
+    let lent = Open { list: open.list.clone(), number: open.number, name: open.name, marks: std::mem::take(&mut open.marks), crumbs: Vec::new() };
+    OWN.set(Some((clock, lent)));
+    f();
+    open.marks = OWN.take().map_or_else(Vec::new, |(_, lent)| lent.marks);
+}
+
+/// What this thread records from here on into a list of our own is this part of it. (Anywhere else it says nothing.)
+pub(crate) fn part(name: &'static str) {
+    OWN.with_borrow_mut(|own| {
+        if let Some((clock, open)) = own {
+            let kind = name.bytes().fold(0xcbf2_9ce4_8422_2325, |sum: u64, b| (sum ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+            clock.mark(open, kind, || format!("our own: {name}"));
+        }
+    });
+}
 
 fn variable() -> Option<u32> {
     static WANTED: OnceLock<Option<u32>> = OnceLock::new();
@@ -417,5 +442,42 @@ mod tests {
         }
         took.iter_mut().for_each(|t| t.sort_by(f64::total_cmp));
         println!("4000 copies: {:.3} ms, with a timestamp before each {:.3} ms", took[0][10], took[1][10]);
+    }
+
+    #[test]
+    fn a_list_as_long_as_the_longest_has_a_time_for_every_kind() {
+        let Some(gpu) = Gpu::get() else { return };
+        let clock = Clock::new(&gpu.device, (MARKS, 8, NAMED)).expect("a clock");
+        let mut marks = Vec::new();
+        gpu.run(|list| {
+            let mut open = Open { list: list.cast().unwrap(), number: 1, name: 0, marks: Vec::new(), crumbs: Vec::new() };
+            (0..900).for_each(|kind| clock.mark(&mut open, kind, || "one of many".into()));
+            clock.close(&mut open);
+            marks = open.marks;
+        });
+        clock.landed(0, 1, &marks);
+        assert_eq!((marks.len(), lock(&clock.sums).kinds.len()), (900, 900));
+        assert!(gpu.complaints().is_empty(), "{:?}", gpu.complaints());
+    }
+
+    #[test]
+    fn a_list_of_our_own_says_what_its_parts_are() {
+        let Some(gpu) = Gpu::get() else { return };
+        let clock: &'static Clock = Box::leak(Box::new(Clock::new(&gpu.device, (MARKS, 8, NAMED)).expect("a clock")));
+        let mut marks = Vec::new();
+        gpu.run(|list| {
+            let mut open = Open { list: list.cast().unwrap(), number: 5, name: 0, marks: Vec::new(), crumbs: Vec::new() };
+            clock.mark(&mut open, ASIDE, || "lists of our own".into());
+            parts(Some(clock), &mut open, || ["one", "another", "another"].into_iter().for_each(part));
+            part("nobody's");
+            parts(None, &mut open, || part("without a clock"));
+            clock.close(&mut open);
+            marks = open.marks;
+        });
+        let names = lock(&clock.names);
+        assert_eq!(marks.iter().map(|m| names[m].as_str()).collect::<Vec<_>>(), ["lists of our own", "our own: one", "our own: another"]);
+        assert_eq!(names.len(), 3);
+        drop(names);
+        assert!(gpu.complaints().is_empty(), "{:?}", gpu.complaints());
     }
 }

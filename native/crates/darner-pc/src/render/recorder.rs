@@ -907,7 +907,10 @@ impl Recorder {
         self.mark(clock::ASIDE, || "lists of our own".into());
         let list = self.list();
         self.tracker.emit(&list);
-        f(&list);
+        match &mut self.open {
+            Some(open) => clock::parts(clock::running(), open, || f(&list)),
+            None => f(&list),
+        }
         textures.iter().for_each(|t| self.tracker.after_visit(t, Range::whole(t)));
         self.tracker.memory();
         self.worked = true;
