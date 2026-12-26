@@ -1052,10 +1052,13 @@ the reason in the log; the other goes on only if none was named. A size a librar
 * With `frame_generator = fsr` at the start Streamline is not begun: the window would be its own. Changed to that while Streamline runs, it counts from the next start.
 * On a screen in HDR FSR is told that the picture is in PQ, up to 10000 nits.
 * `DARNER_FG_RECT=<top>,<bottom>` (pixels, or `%` of the height) has FSR make only what is between those rows, for a picture with bars.
+* FSR gets each frame's depth as the camera of the frame before saw it (`shaders/earlier_depth.hlsl`). It takes a place to have been as far away in the last frame as
+  in this one. The road that comes out from under a car driving on is nearer than the car by then, so for FSR it had been before the car, and the car's back was drawn on
+  it a second time. What stands still was where the two cameras say; what moved otherwise by its movement keeps its depth. Without a camera before it, it is the frame's own.
 * Frame Warp stands aside while FSR makes them.
 
-Tested for FSR: what the library is given, and, where `DARNER_FSR_PATH` names a folder with it, that AMD's library puts a square that moves in the middle of its way, and
-(`HUSTLER_DLSSG=fsr`) that a window nobody sees gets its pictures between ours. That was on an NVIDIA card, not in HDR. Nobody has yet seen the game run with it.
+Tested for FSR: what the library is given, and, where `DARNER_FSR_PATH` names a folder with it, that AMD's library puts a square that moves in the middle of its way and draws no
+second car on the road under one, and (`HUSTLER_DLSSG=fsr`) that a window nobody sees gets its pictures between ours. That was on an NVIDIA card, not in HDR.
 
 ## Frame Warp
 
@@ -1081,7 +1084,7 @@ first one, and with the figures how many there were and how it stands. Nobody ha
 
 ## Not done yet
 
-* Frame generation by XeSS. By FSR it is there, but nobody has yet seen the game run with it.
+* Frame generation by XeSS. By FSR it is there.
 * Frame generation through Streamline has not been seen in the game yet.
 * HDR and Reflex are there, but only their parts are tested: nobody has yet seen the game run with them.
 * What Darner tells Ray Reconstruction besides: smudges of glass, colours before what is seen through.

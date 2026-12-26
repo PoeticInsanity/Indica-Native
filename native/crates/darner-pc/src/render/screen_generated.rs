@@ -312,7 +312,8 @@ impl State {
             let field = field.as_ref().map(|f| &f.texture);
             let reads: Vec<_> = [&pictures.real, &inputs.copies.depth, &inputs.copies.vectors].into_iter().chain(field).collect();
             let writes: Vec<_> = pictures.generated.iter().collect();
-            let earlier = earlier.as_ref().unwrap_or(&view);
+            let before = earlier.as_ref();
+            let earlier = before.unwrap_or(&view);
             let (picture, into, inputs, view) = (&pictures.real, &pictures.generated[..], &inputs, &view);
             // SAFETY: as above; the feature is kept with the list too.
             unsafe {
@@ -327,7 +328,7 @@ impl State {
                     }
                     Library::Fsr(feature) => {
                         let swap_chain = self.chain.as_ref().map_or(std::ptr::null_mut(), |c| c.swap.as_raw());
-                        feature.record(&list, &fsrg::Work { swap_chain, picture, into, inputs, view, milliseconds, reset, bright })
+                        feature.record(&list, &fsrg::Work { swap_chain, picture, into, inputs, view, earlier: before, milliseconds, reset, bright })
                     }
                 }
             }
