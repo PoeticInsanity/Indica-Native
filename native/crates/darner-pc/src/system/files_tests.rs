@@ -24,6 +24,28 @@ impl Drop for Folder {
     }
 }
 
+/// A file whose copy in memory is another than what the drive has: `kept` is what reads get, `drive` what is there past Windows' memory.
+pub(in crate::system) fn went_bad(kept: &Path, drive: &Path) -> &'static File {
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let mut file = File::open(&wide(kept), &format!("g:\\{}", kept.file_name().unwrap().to_string_lossy())).unwrap();
+    file.path = wide(drive).into();
+    Box::leak(Box::new(file))
+}
+
+/// Any part of a file is had from the drive as it is from memory, and what is behind its end is not.
+#[test]
+fn the_drive_gives_the_same_bytes() {
+    let folder = Folder::new("drive");
+    let all = bytes(20_000, 3);
+    let file = folder.file("a.bin", &all).file();
+    for (at, n) in [(0, 20_000), (0, 1), (4096, 4096), (4095, 2), (5000, 9001), (19_999, 1)] {
+        assert_eq!(file.from_drive(at, n).unwrap(), all[at as usize..][..n], "{at} {n}");
+    }
+    for (at, n) in [(19_999, 2), (20_000, 1), (16_384, 4096), (40_960, 10)] {
+        assert!(file.from_drive(at, n).is_err(), "{at} {n}");
+    }
+}
+
 pub(in crate::system) fn open_at(path: &Path) -> &'static GameFile {
     let there: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let name = format!("g:\\{}", path.file_name().unwrap().to_string_lossy());

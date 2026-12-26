@@ -290,7 +290,8 @@ never asked for.
   and behind them while they unpack, the helpers behind everybody unless the read is urgent. Helpers take urgent reads too: the engine marks nearly all of its reads so.
 - **What fails** because the file cannot be read just then (a drive wakes up, a cable was touched, Windows has no memory for the read) is tried again
   for two seconds, and for ten if the drive has gone. A handle to a drive that went stays dead though the drive is back, so the file is opened anew
-  meanwhile, if it is still the same one. Bytes that make no sense are read once more. Then it is said with file and place, and its bytes are
+  meanwhile, if it is still the same one. Bytes that make no sense are read once more, and
+  then from the drive itself, past Windows' copy in memory, which may be what went bad. Then it is said with file and place, and its bytes are
   nought. Whoever waits goes on. If they make no sense or the file ends before them, and it is one of the game's archives, the player is told once which
   file is damaged (40 seconds over the picture): the engine may wait for what was in it for good, and only show black.
 - **A read into a texture** goes to the renderer's memory for it (`render::landing`), which hears when it is there (`render::landed`).

@@ -473,12 +473,45 @@ impl Reads {
                 }
             }
         }
-        said(read, &why);
-        if let (true, Source::File(file, _)) = (damaged, read.from) {
+        if let (true, Source::File(file, at)) = (damaged, read.from) {
+            match self.from_drive(read, out, room) {
+                Some(Ok(n)) => {
+                    room.tidy();
+                    out[n..].fill(0);
+                    self.counts.stored.fetch_add(u64::from(read.stored), Relaxed);
+                    self.counts.bytes.fetch_add(n as u64, Relaxed);
+                    static SAID: AtomicU64 = AtomicU64::new(0);
+                    if SAID.fetch_add(1, Relaxed) < 32 {
+                        tracing::warn!(
+                            "files: {} bytes of {} at {at:#x} are damaged in the PC's memory ({why}); on the drive they are as they should be, and were taken from there",
+                            read.stored,
+                            file.name
+                        );
+                    }
+                    return true;
+                }
+                Some(Err(Wrong::Damaged(_))) => why += "; the same from the drive itself",
+                Some(Err(Wrong::Gone(wrong))) => why = format!("{why}; from the drive itself: {wrong}"),
+                None => {}
+            }
             tell_of(&file.name);
         }
+        said(read, &why);
         out.fill(0);
         false
+    }
+
+    /// The same with the bytes the drive has, past Windows' copy in memory, which may be what is damaged. `None`: a mod changes what is read, and does
+    /// not know of such a read.
+    fn from_drive(&self, read: &Read, out: &mut [u8], room: &mut Room) -> Option<Result<usize, Wrong>> {
+        let Source::File(file, at) = read.from else { return None };
+        if file.each_by_itself() {
+            return None;
+        }
+        Some(match file.from_drive(at, read.stored as usize) {
+            Ok(bytes) => self.unpacked(&Read { from: Source::Memory(bytes.as_ptr() as usize), ..*read }, out, room),
+            Err(why) => Err(Wrong::Gone(why.to_string())),
+        })
     }
 
     /// Fills `out` from its beginning on, and says how far.

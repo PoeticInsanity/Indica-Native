@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_HANDLE_EOF, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, SetLastError};
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FindFirstFileW, GetFileAttributesW,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_NO_BUFFERING, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FindFirstFileW, GetFileAttributesW,
     GetFileInformationByHandle, INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, ReadFile, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::IO::OVERLAPPED;
@@ -117,7 +117,7 @@ impl Drop for Handle {
 impl File {
     /// `path` ends with a nought.
     pub(super) fn open(path: &[u16], name: &str) -> io::Result<File> {
-        let handle = Self::opened(path)?;
+        let handle = Self::opened(path, 0)?;
         // SAFETY: a structure of numbers.
         let mut about: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: the file's handle, and room for the answer.
@@ -134,12 +134,12 @@ impl File {
         })
     }
 
-    fn opened(path: &[u16]) -> io::Result<Handle> {
+    fn opened(path: &[u16], how: u32) -> io::Result<Handle> {
         assert_eq!(path.last(), Some(&0));
         let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         // SAFETY: a path with its end.
         let handle = unsafe {
-            CreateFileW(path.as_ptr(), GENERIC_READ, share, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut())
+            CreateFileW(path.as_ptr(), GENERIC_READ, share, std::ptr::null(), OPEN_EXISTING, how, std::ptr::null_mut())
         };
         if handle == INVALID_HANDLE_VALUE { Err(io::Error::last_os_error()) } else { Ok(Handle(handle)) }
     }
@@ -187,12 +187,38 @@ impl File {
         Ok(())
     }
 
+    /// `bytes` of them from `at` on as the drive has them, past what Windows keeps of the file in memory: a copy there that went bad stays bad however
+    /// often it is read.
+    pub(super) fn from_drive(&self, at: u64, bytes: usize) -> io::Result<Vec<u8>> {
+        /// (Such a read begins and ends with a sector of the drive, and so does its place in memory. No drive has larger ones.)
+        #[repr(C, align(4096))]
+        #[derive(Clone, Copy)]
+        struct Sector([u8; 4096]);
+        const SECTOR: usize = size_of::<Sector>();
+        let one = Self::opened(&self.path, FILE_FLAG_NO_BUFFERING)?;
+        let before = (at % SECTOR as u64) as usize;
+        let mut sectors = vec![Sector([0; SECTOR]); (before + bytes).div_ceil(SECTOR)];
+        let from = at - before as u64;
+        // SAFETY: a structure of numbers and nothing.
+        let mut place: OVERLAPPED = unsafe { std::mem::zeroed() };
+        place.Anonymous.Anonymous.Offset = from as u32;
+        place.Anonymous.Anonymous.OffsetHigh = (from >> 32) as u32;
+        let mut n = 0;
+        // SAFETY: our own handle and room for as many bytes; the read has ended when Windows answers.
+        if unsafe { ReadFile(one.0, sectors.as_mut_ptr().cast(), (sectors.len() * SECTOR) as u32, &mut n, &mut place) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the sectors, which are bytes.
+        let all = unsafe { std::slice::from_raw_parts(sectors.as_ptr().cast::<u8>(), n as usize) };
+        all.get(before..before + bytes).map(<[u8]>::to_vec).ok_or_else(|| io::ErrorKind::UnexpectedEof.into())
+    }
+
     fn some(&self, at: u64, out: &mut [u8]) -> io::Result<usize> {
         /// (Windows counts them with 32 bits.)
         const MOST: usize = 1 << 30;
         let free = || self.free.lock().unwrap_or_else(|e| e.into_inner());
         let one = free().pop();
-        let one = one.map_or_else(|| Self::opened(&self.path), Ok)?;
+        let one = one.map_or_else(|| Self::opened(&self.path, 0), Ok)?;
         // SAFETY: a structure of numbers and nothing.
         let mut place: OVERLAPPED = unsafe { std::mem::zeroed() };
         place.Anonymous.Anonymous.Offset = at as u32;
