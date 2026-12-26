@@ -986,6 +986,7 @@ extern "system" fn frame_ends() -> u64 {
         });
         s.r.frame();
         super::frames::ends(s.r.counts.draws.load(Relaxed));
+        super::many::OURS.frame(s.r.counts.dispatches.load(Relaxed));
         super::lead::ended();
         s.r.views.settle();
         // SAFETY: the engine's image, with its pool, and records it gave back.
@@ -998,8 +999,8 @@ extern "system" fn frame_ends() -> u64 {
         }
         // SAFETY: the engine's image, which is past the end of a frame.
         unsafe { s.left.look() };
-        if let Some(clock) = clock::running() {
-            clock.frame();
+        if let Some(line) = clock::frame() {
+            tracing::info!("PC renderer: {line}");
         }
         super::work::frame();
         s.forgotten();
@@ -1049,7 +1050,10 @@ impl State {
         for line in [crate::system::line(), crate::system::others(), crate::engine::order::line(), super::reflex::line(), super::lead::line(), super::tick::line(), super::warp::line(), super::streamline::line()].into_iter().flatten().chain(crate::engine::jobs::lines()) {
             tracing::info!("{line}");
         }
-        if let Some(clock) = clock::running() {
+        if let Some(line) = super::work::line() {
+            tracing::info!("PC renderer: {line}");
+        }
+        if let Some(clock) = clock::running().filter(|_| clock::wanted() > 0) {
             tracing::info!("PC renderer: {}", clock.line());
         }
         if let Some(c) = self.r.space.cached().filter(|c| c.watched()) {
