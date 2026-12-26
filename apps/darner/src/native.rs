@@ -459,6 +459,7 @@ pub(crate) fn helper() -> Option<i32> {
         ("native-card", []) => {
             card::say_where_it_crashes();
             crate::agility::choose();
+            card::windows_own_libraries();
             // (As the native program does before its device, or a card would be sent away here that has them there.)
             crate::agility::ask_for_upload_heaps();
             println!("{}", card::look());

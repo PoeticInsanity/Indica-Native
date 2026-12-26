@@ -137,19 +137,26 @@ fn read(said: &str) -> Option<Result<String>> {
     })
 }
 
-/// Takes Windows' own `winmm.dll` before anybody asks for one by its name. A driver does while it is asked here, and lets go of it again: another
-/// program's beside `darner.exe` (an unlocker of frame generation) would be taken for it, and go while a thread of its own still runs in it. This
-/// process has no use for that one; the game's gets it as before.
-fn windows_own_winmm() {
+/// Libraries of Windows' that mods, unlockers of frame generation and upscalers bring under the same name, to be loaded in their place.
+const OFTEN_REPLACED: [&str; 12] = [
+    "winmm.dll", "version.dll", "dxgi.dll", "d3d12.dll", "d3d11.dll", "dbghelp.dll", "winhttp.dll", "wininet.dll", "dinput8.dll", "dsound.dll", "xinput1_4.dll",
+    "nvapi64.dll",
+];
+
+/// Takes Windows' own of [`OFTEN_REPLACED`] before anybody asks for one by its name. A driver does while it is asked here, and may let go of it again:
+/// another program's beside `darner.exe` would be taken for it, and go while a thread of its own still runs in it, or change what the card says. This
+/// process has no use for those; the game's gets them as before. (Behind `agility::choose`: `d3d12.dll` reads the version it says when it is loaded.)
+pub(super) fn windows_own_libraries() {
     use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-    let name: Vec<u16> = "winmm.dll".encode_utf16().chain([0]).collect();
-    // SAFETY: a name that ends in nought; one of Windows' own libraries, which stays until the process ends.
-    unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    for name in OFTEN_REPLACED {
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: a name that ends in nought; Windows' own libraries, which stay until the process ends. (One that is not there: nothing happens.)
+        unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    }
 }
 
 /// The answer, as the line [`ask`] reads.
 pub(super) fn look() -> String {
-    windows_own_winmm();
     match find() {
         Ok(card) => format!("{CAN}{card}"),
         Err(why) => format!("{CANNOT}{why}"),
@@ -288,6 +295,26 @@ mod tests {
         assert_eq!((kind("Card 1, driver 32.0, programs for amd-64-rdna2"), kind("Card 1")), ("amd-64-rdna2", ""));
         // (Whatever this PC has: an answer, not a crash.)
         assert!(read(&look()).is_some());
+    }
+
+    #[test]
+    fn a_library_asked_for_by_name_is_windows_own() {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+        windows_own_libraries();
+        let there = OFTEN_REPLACED.iter().filter(|name| {
+            let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            let mut path = [0u16; 512];
+            // SAFETY: a name that ends in nought; the library stays, and the buffer has as many units as is said.
+            let len = unsafe {
+                let module = GetModuleHandleW(wide.as_ptr());
+                if module.is_null() { 0 } else { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) }
+            };
+            let path = String::from_utf16_lossy(&path[..len as usize]).to_ascii_lowercase();
+            assert!(len == 0 || path.ends_with(&format!(r"\system32\{name}")), "{path}");
+            len > 0
+        });
+        // (NVIDIA's is not on every PC.)
+        assert!(there.count() + 1 >= OFTEN_REPLACED.len());
     }
 
     #[test]
