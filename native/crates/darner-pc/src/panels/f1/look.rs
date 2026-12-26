@@ -255,7 +255,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.presets", &["+picture_preset"]),
             (
                 "look.section.output",
-                &["resolution", "*console", "+aspect_ratio", "+supersampling", "+stretch", "+pause_bars", "+cutscene_bars", "upscaler", "upscaler_mode", "scaling_mode", "frame_rate", "reflex", "frame_warp", "frame_warp_reach", "+adapter"],
+                &["resolution", "*console", "+aspect_ratio", "+ultrawide", "+ultrawide_scale", "+supersampling", "+stretch", "+pause_bars", "+cutscene_bars", "upscaler", "upscaler_mode", "scaling_mode", "frame_rate", "reflex", "frame_warp", "frame_warp_reach", "+adapter"],
             ),
             ("look.section.upscaler", &["+dlss_preset", "upscaler_sharpening", "+sharpener"]),
             ("look.section.detail", &["+mip_bias", "+aniso", "taa", "draw_distance"]),
@@ -1093,6 +1093,9 @@ fn tabs(s: &State) -> Vec<Tab> {
                                 return Some(Item::PadMap);
                             }
                             if let Some(key) = k.strip_prefix('+') {
+                                if key == "ultrawide_scale" && !crate::engine::budget::wide() {
+                                    return None;
+                                }
                                 return super::extra::start(key).map(Item::Start);
                             }
                             if k == "*console" {
@@ -1102,6 +1105,10 @@ fn tabs(s: &State) -> Vec<Tab> {
                             // leaves the untested group).
                             let o = find(k).filter(|&o| matches!(s.opts[o].def.page, Page::Picture | Page::Untested))?;
                             placed[o] = true;
+                            // The native wide plane replaces the two corner-only radar controls.
+                            if matches!(k, "hud_placement" | "hud_scale") && crate::engine::budget::wide() {
+                                return None;
+                            }
                             // Frame Warp only where the card offers it (NGX ready).
                             if (k == "frame_warp" || k == "frame_warp_reach") && !crate::panels::f1::base::gpu::dlss::framewarp::offered() {
                                 return None;
@@ -1214,7 +1221,7 @@ fn tabs(s: &State) -> Vec<Tab> {
                 section.items.retain(|i|match *i {
                     Item::Opt(o)=>simple(s.opts[o].def.key,s.opts[o].wanted.is_some())&&!unused(s,&s.opts[o]),
                     Item::Start(n)=>matches!(super::extra::STARTS[n].key,
-                        "picture_preset"|"aspect_ratio"|"ray_tracing"|"ray_reconstruction"|"sharpener"|"shadow_lift"
+                        "picture_preset"|"aspect_ratio"|"ultrawide"|"ultrawide_scale"|"ray_tracing"|"ray_reconstruction"|"sharpener"|"shadow_lift"
                         // The menu's own layout: never only in Expert, or a column with its
                         // switch out of reach leaves no way back (anth_iv, 12-17).
                         |"menu_layout"|"menu_graphs"),

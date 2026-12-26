@@ -772,8 +772,7 @@ unsafe fn rate(block: Block) -> Option<u32> {
     unsafe { block.has(def.target) }.map(|v| v as u32)
 }
 
-/// The engine can draw its interface into a picture of its own over the other one. It is to have one of 3840x2160 unless the picture is as large
-/// itself: the memory for both is measured for that ([`engine::budget`]).
+/// Keep the interface dimensions in agreement with the back buffer allocation.
 ///
 /// # Safety
 /// As for [`applying`].
@@ -787,8 +786,9 @@ unsafe fn interface(block: Block, output: (u32, u32)) {
             block.put(OWN, Kind::Bool, 0.0);
         } else {
             block.put(OWN, Kind::Bool, 1.0);
-            block.put(WIDTH, Kind::U32, 3840.0);
-            block.put(HEIGHT, Kind::U32, 2160.0);
+            let (w, h) = engine::budget::interface_size(output.0, output.1);
+            block.put(WIDTH, Kind::U32, f64::from(w));
+            block.put(HEIGHT, Kind::U32, f64::from(h));
         }
     }
 }
@@ -985,6 +985,9 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         if let Some((shape::Shape { output: (w, h), smaller }, why)) = chosen {
             engine::budget::fit(base, w, h)?;
             engine::shapes::fit(base, w, h)?;
+            if engine::budget::wide() {
+                engine::wide_interface::install(base)?;
+            }
             crate::render::canvas::set_smaller(smaller);
             if let Some((sw, sh)) = smaller {
                 tracing::info!("settings: supersampling: the engine makes {w}x{h}, the window is for {sw}x{sh}");
@@ -1210,6 +1213,8 @@ mod tests {
             assert_eq!(applying(&mut s, b), None);
             near(b.get(lod.0, lod.1), 0.5);
             assert_eq!(b.get(height_at, Kind::U32), 1080.0);
+            super::interface(b, (5120, 1440));
+            assert_eq!([0x638, 0x63C, 0x640].map(|at| b.get(at, if at == 0x638 { Kind::Bool } else { Kind::U32 })), [1.0, 7680.0, 2160.0]);
             // As large as the interface's picture: it needs none.
             let mut s = State { path: PathBuf::new(), unread: None, turned_off: None, opts: opts(""), output: None, changed: Vec::new(), applied_lod: None };
             b.put(width_at, Kind::U32, 3840.0);

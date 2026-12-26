@@ -118,6 +118,9 @@ Darner is free software under the **GNU General Public License, version 3 or lat
   number, its parameter names and the order of its two cameras follow reflex2-framewarp-reshade
   by chasmlol (`github.com/chasmlol/reflex2-framewarp-reshade`, MIT, Copyright (c) 2026
   chasmlol). No code was copied; Darner's pass is its own.
+- **The interface of wide pictures** (native `darner-pc`: `engine/wide_interface.rs`): that the title's interface goes by 16:9 at two
+  places, and which, was found by outcome's VI-Ultrawide. No code was copied. The interface's picture, its size and its
+  rows in F1 are LooN's patch for Darner.
 
 Darner's own contributors are in the git history.
 

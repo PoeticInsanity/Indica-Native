@@ -684,6 +684,18 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: Some("DARNER_ASPECT"),
     },
+    Start {
+        key: "ultrawide",
+        store: Store::Menu,
+        values: &[("auto", "menu.choice.auto"), ("enabled", "look.value.uw_enabled"), ("disabled", "look.value.uw_disabled")],
+        first: None,
+    },
+    Start {
+        key: "ultrawide_scale",
+        store: Store::Menu,
+        values: &[("100", "100%"), ("80", "80%"), ("120", "120%")],
+        first: None,
+    },
     // Supersampling (`crate::panels::f1::base::core::supersample`): the title's output at the Resolution times the
     // factor, filtered down to the window at the present.
     Start {

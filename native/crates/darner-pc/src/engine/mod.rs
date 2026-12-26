@@ -32,6 +32,7 @@ pub mod threads;
 pub mod view_angle;
 mod weather;
 mod weathers;
+pub mod wide_interface;
 
 pub use small::leave_out_levels;
 

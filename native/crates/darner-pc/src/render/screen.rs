@@ -1235,6 +1235,12 @@ impl Pass {
                 [desc.Width as u32, desc.Height]
             });
             let places = wanted.places(size, own);
+            if shown && laid.over.is_some() && crate::engine::budget::wide() {
+                static FIRST_OVERLAY: std::sync::Once = std::sync::Once::new();
+                FIRST_OVERLAY.call_once(|| {
+                    tracing::info!("Ultrawide: actual output {}x{} interface {}x{} fit={}", size[0], size[1], own[0], own[1], places[0]);
+                });
+            }
             if shown {
                 darner_input::interface_at(canvas.interface(places[0]));
             }

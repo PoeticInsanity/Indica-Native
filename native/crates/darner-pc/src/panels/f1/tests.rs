@@ -255,6 +255,17 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     let notice = extra::start("view_notice").unwrap();
     assert!(base::ready::not_ready(state().as_ref().unwrap(), look::Item::Start(notice)).is_none());
     let menus = || std::fs::read_to_string(folder.join("menu_style.ini")).unwrap();
+    for (key, picks) in [("ultrawide", ["enabled", "disabled"]), ("ultrawide_scale", ["80", "120"])] {
+        let i = extra::start(key).unwrap();
+        assert!(base::ready::start(key));
+        for (j, value) in picks.into_iter().enumerate() {
+            extra::set(state().as_mut().unwrap(), i, j + 1);
+            assert_eq!(menu_value(&file, key).as_deref(), Some(value));
+        }
+        extra::set(state().as_mut().unwrap(), i, 0);
+        assert_eq!(menu_value(&file, key), None);
+        assert_eq!(menu_value(&file, "language").as_deref(), Some("en"));
+    }
     base::begin::rows(&file);
     assert_eq!(words(), [Some("First person"), Some("Third person")]);
     extra::set(state().as_mut().unwrap(), notice, 1);
