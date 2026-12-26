@@ -92,6 +92,9 @@ const MEM_TOP_DOWN: u32 = 0x10_0000;
 const LOWEST: u64 = 256 << 20;
 /// How much of them we ask for, the first that is to be had.
 const SECOND: [u64; 5] = [1 << 30, 768 << 20, 512 << 20, 256 << 20, 128 << 20];
+/// So many granules of them, or an eighth where there are few, are never second addresses: memory of ours lies there that is taken late
+/// ([`Space::near`]), above all the copies of the constants that got none ([`super::kept`]). In a long game the others do run out.
+const ASIDE: u32 = (64 << 20) / GRANULE as u32;
 
 /// Memory of the card's alone, for buffers where the processor cannot write it in place.
 const UNSEEN: D3D12_HEAP_PROPERTIES = D3D12_HEAP_PROPERTIES {
@@ -169,10 +172,12 @@ struct Second {
     from: u64,
     granules: u32,
     used: u32,
+    /// How many at the end are for memory of ours alone ([`ASIDE`]).
+    aside: u32,
     /// The first of them for some granules in a row (the first one's number and how many).
     of: HashMap<(u64, u32), u32>,
-    /// All of them that show a granule.
-    at: HashMap<u64, Vec<u32>>,
+    /// All of them that show a granule, each with the granules in a row it was given for.
+    at: HashMap<u64, Vec<(u32, (u64, u32))>>,
     /// Free again, by how many in a row.
     free: HashMap<u32, Vec<u32>>,
 }
@@ -513,7 +518,8 @@ fn low_addresses() -> Option<Second> {
         if at != 0 {
             // (Reservations begin on granules.)
             let granules = (bytes / GRANULE) as u32;
-            return Some(Second { from: at, granules, used: 0, of: HashMap::new(), at: HashMap::new(), free: HashMap::new() });
+            let aside = ASIDE.min(granules / 8);
+            return Some(Second { from: at, granules, used: 0, aside, of: HashMap::new(), at: HashMap::new(), free: HashMap::new() });
         }
     }
     None
@@ -536,18 +542,16 @@ impl Second {
     /// The memory behind a granule is gone: so are the second addresses with it. How many granules of them.
     fn forget(&mut self, granule: u64) -> u64 {
         let mut gone = 0;
-        while let Some(&n) = self.at.get(&granule).and_then(|all| all.last()) {
-            let Some((&(first, count), &from)) = self.of.iter().find(|((first, count), from)| {
-                (**from..**from + count).contains(&n) && (*first..first + u64::from(*count)).contains(&granule)
-            }) else {
+        while let Some(&(_, row)) = self.at.get(&granule).and_then(|all| all.last()) {
+            let Some(from) = self.of.remove(&row) else {
                 self.at.remove(&granule);
                 break;
             };
-            self.of.remove(&(first, count));
+            let (first, count) = row;
             self.free.entry(count).or_default().push(from);
-            for (k, g) in (first..first + u64::from(count)).enumerate() {
+            for g in first..first + u64::from(count) {
                 if let Some(all) = self.at.get_mut(&g) {
-                    all.retain(|&m| m != from + k as u32);
+                    all.retain(|&(_, other)| other != row);
                     if all.is_empty() {
                         self.at.remove(&g);
                     }
@@ -1435,7 +1439,7 @@ impl Space {
                 }
                 runs.add(g / PER, 0, (g % PER) as u32, b.places[&g]);
                 if let Some(second) = &b.second {
-                    for &n in second.at.get(&g).into_iter().flatten() {
+                    for &(n, _) in second.at.get(&g).into_iter().flatten() {
                         runs.add(second.from / STEP, 0, (second.from % STEP / GRANULE) as u32 + n, b.places[&g]);
                     }
                 }
@@ -1644,6 +1648,14 @@ impl Space {
         found
     }
 
+    /// As after hours of play: every second address is given to somebody.
+    #[cfg(test)]
+    pub(super) fn none_left(&self) {
+        let mut b = self.lock();
+        let second = b.second.as_mut().expect("low addresses");
+        second.used = second.granules - second.aside;
+    }
+
     fn second(&self, address: u64, len: u64) -> Option<u64> {
         if !Self::holds(address, len) || self.shown(address).is_some() {
             return None;
@@ -1671,7 +1683,7 @@ impl Space {
         }
         let n = match second.free.get_mut(&count).and_then(Vec::pop) {
             Some(n) => n,
-            None if second.used + count <= second.granules => {
+            None if second.used + count + second.aside <= second.granules => {
                 second.used += count;
                 second.used - count
             }
@@ -1679,7 +1691,7 @@ impl Space {
         };
         let mut runs = Vec::new();
         for (k, g) in (first..first + u64::from(count)).enumerate() {
-            second.at.entry(g).or_default().push(n + k as u32);
+            second.at.entry(g).or_default().push((n + k as u32, (first, count)));
             // (Without memory yet: it is shown here too as soon as it has some.)
             if let Some(&(heap, tile)) = b.places.get(&g) {
                 runs.push(Run { window, earlier: 0, to: ((from % STEP) / GRANULE) as u32 + n + k as u32, heap, from: tile, tiles: 1 });
@@ -1960,6 +1972,30 @@ mod tests {
         // SAFETY: the reservation above, with nothing in it.
         unsafe { VirtualFree(at as *mut _, 0, MEM_RELEASE) }.unwrap();
         assert!(who_has(LOWEST, SHORT).contains("MiB of 1791 are free"), "{}", who_has(LOWEST, SHORT));
+    }
+
+    #[test]
+    fn a_granule_that_goes_takes_every_row_along_it_is_in() {
+        let Some(gpu) = Gpu::get() else { return };
+        let space = Space::new(&gpu.device).expect("the space");
+        let (g, end) = (6u64 << 30, (6u64 << 30) + GRANULE);
+        // Alone, with the one before it, with the one after it, and that one alone.
+        let rows = [(g, 64), (g - 32, 64), (end - 32, 64), (end, 64)];
+        for (address, _) in rows {
+            space.hold(address & !(GRANULE - 1), GRANULE).expect("held");
+        }
+        let short = rows.map(|(address, len)| space.short(address, len).expect("a short address"));
+        assert_eq!(space.counts.second.load(Relaxed), 6);
+        // (Two of them begin in it.)
+        space.let_go(g, GRANULE);
+        space.let_go(g, GRANULE);
+        (0..FRAMES + 1).for_each(|_| space.frame());
+        let b = space.lock();
+        let second = b.second.as_ref().unwrap();
+        assert_eq!((space.counts.second.load(Relaxed), second.of.len(), second.at.len()), (1, 1, 1));
+        assert_eq!((second.free[&1].len(), second.free[&2].len()), (1, 2));
+        drop(b);
+        assert_eq!(space.short(end, 64), Some(short[3]), "the other one keeps its own");
     }
 
     #[test]
