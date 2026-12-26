@@ -908,7 +908,7 @@
         "look.start.ray_reconstruction.label": "Ray Reconstruction (DLSS)",
         "look.start.rr_preset.about": "O modelo que o Ray Reconstruction usa: automático (a NVIDIA escolhe) ou os presets transformer D ou E. Só com o Ray Reconstruction ligado. Vale a partir da próxima inicialização.",
         "look.start.rr_preset.label": "Preset do Ray Reconstruction",
-        "look.start.rr_raw.about": "Ligado: o Ray Reconstruction recebe cada raio de reflexo de um quadro sem suavização, cada um com seus próprios números aleatórios, e uma imagem sem valores quebrados. Custa FPS. Só com o Ray Reconstruction ligado e na versão nativa. Padrão desligado. Vale a partir da próxima inicialização, que demora alguns segundos a mais uma vez.",
+        "look.start.rr_raw.about": "Ligado: o Ray Reconstruction recebe cada raio de reflexo de um quadro sem suavização, cada um com seus próprios números aleatórios, e uma imagem sem valores quebrados. Custa FPS. Só com o Ray Reconstruction ligado e na versão nativa. Padrão desligado. Vale a partir da próxima inicialização, que demora alguns segundos a mais uma vez. Mantém todos os raios, então a qualidade dos reflexos já não muda quantos são.",
         "look.start.water_filter.about": "Ligado: o que a água reflete é montado a partir dos raios de luz em volta de cada ponto, seguindo as próprias ondas, em vez da simples mistura de quadros anteriores do jogo. Serve para reduzir o granulado na água em movimento. Só com ray tracing, e não faz nada enquanto o Ray Reconstruction cria as imagens. Desligado por padrão. Vale na hora.",
         "look.start.water_filter.label": "Filtro de reflexos da água",
         "look.start.rr_raw.label": "Reflexos brutos (Beer RR)",
