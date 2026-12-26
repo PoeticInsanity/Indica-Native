@@ -284,6 +284,25 @@ The sun's ray traced shadows (`RTShadowTrace32*`, twenty programs of `shaders/re
 leaf's texture at a hit, as the lamps' pass does. They come with the pack, not from here: the lists of lighting tiles they read have another word since
 then, and a copy with the old one would undo that. `renewed/leaves.rs` runs the test itself on this PC's card.
 
+### Leaves at night
+
+The program that gathers the indirect light over the frames (`34fb51b8a0312e82`) takes a point's light from the four texels of the frame before that it
+came from, by depth, kind and direction. The title's own shows this frame's few rays as they are where none fits, and keeps a light for one frame only where
+that of the nearest probe is unsteady: the program that gathers the probes leaves a number from 0 to 15 for it with each point. Leaves in the wind have both
+all the time. At night, by the light of a few lamps, they flicker (issue 1216).
+
+Ours (`shaders/replace/light_nearby.hlsli`; after a description of what another port, larp-more-better, does there, written anew) changes the diffuse light alone:
+
+* leaves (the stencil's kind 3) keep a light that fits for 8 frames whatever that number says;
+* where none of the four fits, the light of the frame before from a texel or two further on, by the same tests, counting for 8 frames at most (4 where the point
+  mirrors: its reflections go by the same number and have no light from nearby). For leaves a direction up to a right angle off will do;
+* where that finds nothing either, the mean of this frame's light round the point, of its kind and at its depth.
+
+`renewed/nearby.rs` runs it on this PC's card with a made-up picture, and, given a player's pack, beside the title's own program: where a light is found and it is not
+on leaves, all eleven things written are the same. At 2560x1440 a run took 0.77 ms where the translated program took 0.85; with a fifth of the points without a
+light 1.16, with none at all 1.21, against 0.85 for both. NVIDIA's cards had the translated program in their pack until version 5; it has a form with its views
+at registers now (`.compute.tabled`). Nobody has yet looked at leaves with it in the game.
+
 ### Textures nobody writes
 
 The engine gives up few of the textures it draws into: what the map, a photograph or a lamp in some room once needed keeps its memory. In long sessions of

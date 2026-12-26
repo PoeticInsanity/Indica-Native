@@ -109,6 +109,8 @@ fn on(radv: bool, hash: u64, stage: Stage, code: &[u8]) -> Option<&'static [u8]>
 #[cfg(test)]
 mod leaves;
 #[cfg(test)]
+mod nearby;
+#[cfg(test)]
 mod rounds;
 #[cfg(test)]
 mod skin;
