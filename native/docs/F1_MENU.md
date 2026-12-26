@@ -124,7 +124,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | Imposter quality | `imposter_quality` | works |
 | High-detail vehicles | `vehicle_hd_count` | works |
 | Map multisampling | `map_msaa` | works |
-| Variable-rate shading | `vrs_enabled` | works |
+| Variable-rate shading | `vrs_enabled` | does nothing: the renderer leaves the console's shading rate out, and the row says so |
 | Time-of-day quality | `timecycle_quality` | works |
 
 ## DLSS 5
@@ -189,8 +189,8 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 
 | Row | Setting key | Native program |
 | --- | --- | --- |
-| Volumetrics quality | `volumetrics_quality` | works |
-| Water quality | `water_quality` | works |
+| Volumetrics quality | `volumetrics_quality` | does nothing by itself: the engine keeps 4 ("custom") there and goes by the two rows its text names; it spreads a preset only where it makes its first settings |
+| Water quality | `water_quality` | does nothing by itself, for the same reason |
 | Volumetric lighting quality | `volumetrics_lighting_quality` | works |
 | Volumetric ray marching quality | `volumetrics_raymarch_quality` | works; not in Classic |
 | Volumetric full resolution | `volumetrics_raymarch_resolution_unclamped` | works |
