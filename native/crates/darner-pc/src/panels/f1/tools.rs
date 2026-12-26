@@ -398,6 +398,21 @@ fn stamp() -> String {
     crate::panels::f1::base::save_share::stamp()
 }
 
+/// The text for what went wrong with a file: what Windows refused or had no room for is said as that, as nothing is wrong with the save or the
+/// logs then. `missing` where there was nothing to take, `otherwise` for all else.
+fn why_failed(e: &std::io::Error, missing: &'static str, otherwise: &'static str) -> &'static str {
+    use std::io::ErrorKind::{NotFound, PermissionDenied, ReadOnlyFilesystem, StorageFull};
+    /// `ERROR_SHARING_VIOLATION`, `ERROR_LOCK_VIOLATION`: another program has it.
+    const IN_USE: [i32; 2] = [32, 33];
+    match e.kind() {
+        PermissionDenied | ReadOnlyFilesystem => "look.file_refused",
+        _ if e.raw_os_error().is_some_and(|code| IN_USE.contains(&code)) => "look.file_refused",
+        StorageFull => "look.drive_full",
+        NotFound => missing,
+        _ => otherwise,
+    }
+}
+
 /// EXPORT SAVE: the game's save into a new zip in `Saves`.
 pub(super) fn export_save(s: &mut State) {
     match crate::player::export_save() {
@@ -408,7 +423,7 @@ pub(super) fn export_save(s: &mut State) {
         }
         Err(e) => {
             tracing::info!("settings       menu: save not exported ({e})");
-            say(s, t(if e.kind() == std::io::ErrorKind::NotFound { "look.export_save.no_save" } else { "look.export_save.failed" }));
+            say(s, t(why_failed(&e, "look.export_save.no_save", "look.export_save.failed")));
         }
     }
 }
@@ -441,7 +456,7 @@ fn import_save(s: &mut State, name: &str) {
     };
     if let Err(e) = crate::panels::f1::base::save_share::stage(&data, &share, name) {
         tracing::info!("settings       menu: save import of {name} not staged ({e})");
-        say(s, t(if e.kind() == std::io::ErrorKind::NotFound { "look.import_save.no_save_in_zip" } else { "look.import_save.invalid" }));
+        say(s, t(why_failed(&e, "look.import_save.no_save_in_zip", "look.import_save.invalid")));
         return;
     }
     tracing::info!("settings       menu: save import of {name} staged; put in place at the next start");
@@ -529,7 +544,7 @@ pub(super) fn zip_logs(s: &mut State) {
             }
             Err(e) => {
                 tracing::info!("settings       menu: logs not zipped ({e})");
-                "look.zip_logs.failed"
+                why_failed(e, "look.zip_logs.failed", "look.zip_logs.failed")
             }
         };
         *ZIP_DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(note);
@@ -839,4 +854,37 @@ pub fn fit_resolution_to_monitor(settings: &Path, series_s: bool, monitor: Optio
 fn write_menu_values(settings: &Path, values: &std::collections::BTreeMap<String, String>) -> std::io::Result<()> {
     let text: String = values.iter().map(|(k, x)| format!("{k} = {x}\n")).collect();
     super::save(&super::menu_path(settings), &text)
+}
+
+#[cfg(test)]
+mod why_tests {
+    use super::why_failed;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn a_file_windows_refuses_is_no_damaged_save() {
+        let say = |e: Error| why_failed(&e, "missing", "damaged");
+        // Access denied, in use, locked, write-protected.
+        for code in [5, 32, 33, 19] {
+            assert_eq!(say(Error::from_raw_os_error(code)), "look.file_refused", "{code}");
+        }
+        // The drive is full, by both of Windows' names for it.
+        for code in [112, 39] {
+            assert_eq!(say(Error::from_raw_os_error(code)), "look.drive_full", "{code}");
+        }
+        assert_eq!(say(Error::from_raw_os_error(2)), "missing");
+        assert_eq!(say(Error::new(ErrorKind::InvalidData, "no zip")), "damaged");
+    }
+
+    /// As it is on a player's PC: a file another program holds open alone.
+    #[test]
+    fn a_file_held_by_another_program_is_said_as_that() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let at = std::env::temp_dir().join(format!("darner-held-{}", std::process::id()));
+        let held = std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(&at).unwrap();
+        let refused = std::fs::read(&at).unwrap_err();
+        drop(held);
+        std::fs::remove_file(&at).unwrap();
+        assert_eq!(why_failed(&refused, "missing", "damaged"), "look.file_refused");
+    }
 }
