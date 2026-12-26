@@ -790,7 +790,7 @@
         "look.start.light_estimate.label": "Lichtschätzung",
         "look.start.map_drag_invert.about": "Zieht die Karte mit der Maus in die andere Richtung.",
         "look.start.map_drag_invert.label": "Kartenziehen umkehren",
-        "look.start.map_key_speed.about": "Wie weit die Tasten den Stick auf der Karte und in Menüs drücken, damit WASD die Auswahl langsamer bewegt. 1 ist volles Tempo wie im Spiel. Zu Fuß bleiben die Tasten unverändert. Gilt sofort.",
+        "look.start.map_key_speed.about": "Wie weit die Tasten den Stick auf der Karte drücken, damit WASD sie langsamer bewegt. 1 ist volles Tempo wie im Spiel. In Menüs und zu Fuß bleiben die Tasten unverändert. Gilt sofort.",
         "look.start.lmb_melee.label": "Linksklick ohne Waffe",
         "look.start.lmb_melee.about": "Zu Fuß und ohne Waffe ersetzt B oder X den normalen Linksklick-Trigger. X + RT sendet beides. Erfordert Spielversion b99f876b.",
         "look.start.map_key_speed.label": "Kartentasten-Tempo",

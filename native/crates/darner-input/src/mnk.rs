@@ -2522,7 +2522,7 @@ fn eval_pad(
     }
 }
 
-/// How far keys push the sticks while a menu or the map is up, as the bits of 0.1 to 1. 0: `DARNER_KEY_STICK_MENU` was not looked at yet.
+/// How far keys push the sticks while the map is up, as the bits of 0.1 to 1. 0: `DARNER_KEY_STICK_MENU` was not looked at yet.
 static KEY_STICK_MENU: AtomicU32 = AtomicU32::new(0);
 
 fn key_stick_menu() -> f32 {
@@ -2542,7 +2542,11 @@ fn menu_push(said: Option<&str>) -> f32 {
     said.and_then(|s| s.trim().parse::<f32>().ok()).filter(|f| f.is_finite()).map_or(0.5, |f| f.clamp(0.1, 1.0))
 }
 
-fn slowed_in_menus(pad: &mut PadState, times: f32) {
+/// Only the map's keys are slowed. A menu moves its selection by one for a push that is far enough, and half a push is not: WASD did nothing there.
+fn slowed_on_map(pad: &mut PadState, ui: UiMode, times: f32) {
+    if ui != UiMode::Map {
+        return;
+    }
     for stick in [&mut pad.left_x, &mut pad.left_y, &mut pad.right_x, &mut pad.right_y] {
         *stick *= times;
     }
@@ -2849,9 +2853,7 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
     pad = took.over(pad);
     pad.buttons |= phone_pad.buttons | radio_buttons;
     pad.right_trigger = pad.right_trigger.max(phone_pad.right_trigger);
-    if ui != UiMode::None || crate::mouselook::menu_or_paused().is_some() {
-        slowed_in_menus(&mut pad, key_stick_menu());
-    }
+    slowed_on_map(&mut pad, ui, key_stick_menu());
     Some(m.triggers.finish(pad, on_foot && !unlocked))
 }
 
@@ -3225,6 +3227,12 @@ mod tests {
     #[test]
     fn keys_push_the_sticks_half_in_menus() {
         assert_eq!([None, Some(""), Some("1"), Some("9"), Some("0")].map(menu_push), [0.5, 0.5, 1.0, 1.0, 0.1]);
+        let pushed = |ui| {
+            let mut pad = PadState { left_y: -1.0, right_x: 1.0, ..Default::default() };
+            slowed_on_map(&mut pad, ui, 0.5);
+            [pad.left_y, pad.right_x]
+        };
+        assert_eq!([UiMode::Map, UiMode::Menu, UiMode::None].map(pushed), [[-0.5, 0.5], [-1.0, 1.0], [-1.0, 1.0]]);
     }
 
     #[test]

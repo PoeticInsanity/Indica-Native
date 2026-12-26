@@ -787,7 +787,7 @@
         "look.start.light_estimate.label": "Stima della luce",
         "look.start.map_drag_invert.about": "Trascina la mappa nell'altro verso con il mouse.",
         "look.start.map_drag_invert.label": "Inverti trascinamento mappa",
-        "look.start.map_key_speed.about": "Quanto i tasti spingono la levetta sulla mappa e nei menu, così WASD muove la selezione più lentamente. 1 è la velocità piena, come nel gioco. A piedi i tasti non cambiano. Ha effetto subito.",
+        "look.start.map_key_speed.about": "Quanto i tasti spingono la levetta sulla mappa, così WASD la muove più lentamente. 1 è la velocità piena, come nel gioco. Nei menu e a piedi i tasti non cambiano. Ha effetto subito.",
         "look.start.lmb_melee.label": "Clic sinistro senza arma",
         "look.start.lmb_melee.about": "A piedi e senza arma, B o X sostituisce il grilletto del clic sinistro. X + RT invia entrambi. Richiede la versione di gioco b99f876b.",
         "look.start.map_key_speed.label": "Velocità dei tasti sulla mappa",

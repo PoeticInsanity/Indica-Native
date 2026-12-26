@@ -788,7 +788,7 @@
         "look.start.light_estimate.label": "Estimación de luz",
         "look.start.map_drag_invert.about": "Arrastra el mapa en el otro sentido con el ratón.",
         "look.start.map_drag_invert.label": "Invertir arrastre del mapa",
-        "look.start.map_key_speed.about": "Cuánto empujan las teclas el stick en el mapa y en los menús, para que WASD mueva la selección más despacio. 1 es la velocidad completa, como en el juego. A pie las teclas no cambian. Se aplica al momento.",
+        "look.start.map_key_speed.about": "Cuánto empujan las teclas el stick en el mapa, para que WASD lo mueva más despacio. 1 es la velocidad completa, como en el juego. En los menús y a pie las teclas no cambian. Se aplica al momento.",
         "look.start.lmb_melee.label": "Clic izquierdo sin arma",
         "look.start.lmb_melee.about": "A pie y sin arma, B o X sustituye al gatillo del clic izquierdo. X + RT envía ambos. Requiere la versión b99f876b del juego.",
         "look.start.map_key_speed.label": "Velocidad de teclas en el mapa",

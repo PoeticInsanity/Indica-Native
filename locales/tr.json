@@ -787,7 +787,7 @@
         "look.start.light_estimate.label": "Işık tahmini",
         "look.start.map_drag_invert.about": "Haritayı fareyle ters yönde sürükler.",
         "look.start.map_drag_invert.label": "Harita sürüklemeyi ters çevir",
-        "look.start.map_key_speed.about": "Tuşların haritada ve menülerde çubuğu ne kadar ittiği; böylece WASD seçimi daha yavaş taşır. 1 oyundaki gibi tam hızdır. Yürürken tuşlar değişmez. Hemen uygulanır.",
+        "look.start.map_key_speed.about": "Tuşların haritada çubuğu ne kadar ittiği; böylece WASD haritayı daha yavaş kaydırır. 1 oyundaki gibi tam hızdır. Menülerde ve yürürken tuşlar değişmez. Hemen uygulanır.",
         "look.start.lmb_melee.label": "Silahsızken sol tıklama",
         "look.start.lmb_melee.about": "Yaya ve silahsızken B veya X, sol tıklamanın normal tetiğinin yerini alır. X + RT ikisini birden gönderir. Oyun sürümü b99f876b gerekir.",
         "look.start.map_key_speed.label": "Haritada tuş hızı",

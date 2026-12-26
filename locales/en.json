@@ -823,7 +823,7 @@
         "look.start.light_estimate.label": "Light estimate",
         "look.start.map_drag_invert.about": "Drags the map the other way with the mouse.",
         "look.start.map_drag_invert.label": "Invert map drag",
-        "look.start.map_key_speed.about": "How far the keys push the stick on the map and in menus, so WASD moves the selection slower. 1 is full speed, as the game has it. On foot the keys are not changed. Applies at once.",
+        "look.start.map_key_speed.about": "How far the keys push the stick on the map, so WASD moves over it slower. 1 is full speed, as the game has it. In menus and on foot the keys are not changed. Applies at once.",
         "look.start.lmb_melee.label": "Unarmed left click",
         "look.start.lmb_melee.about": "On foot and unarmed, B or X replaces the normal left-click trigger. X + RT sends both. Requires game build b99f876b.",
         "look.start.map_key_speed.label": "Map key speed",

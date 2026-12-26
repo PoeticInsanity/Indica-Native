@@ -786,7 +786,7 @@
         "look.start.light_estimate.label": "Náhradní osvětlení",
         "look.start.map_drag_invert.about": "Při tažení myší se mapa posouvá opačným směrem.",
         "look.start.map_drag_invert.label": "Obrátit tažení mapy",
-        "look.start.map_key_speed.about": "Určuje výchylku páčky při ovládání mapy a nabídek klávesami WASD. S nižší hodnotou se výběr posouvá pomaleji. Hodnota 1 odpovídá plné rychlosti ve hře. Ovládání pěšky se nemění. Projeví se ihned.",
+        "look.start.map_key_speed.about": "Určuje výchylku páčky při ovládání mapy klávesami WASD. S nižší hodnotou se mapa posouvá pomaleji. Hodnota 1 odpovídá plné rychlosti ve hře. Ovládání nabídek a chůze se nemění. Projeví se ihned.",
         "look.start.lmb_melee.label": "Útok beze zbraně levým tlačítkem",
         "look.start.lmb_melee.about": "Když jste pěšky a beze zbraně, levé tlačítko myši odešle B nebo X místo běžného RT. Volba X + RT odešle obojí. Vyžaduje verzi hry b99f876b.",
         "look.start.map_key_speed.label": "Rychlost ovládání mapy klávesami",

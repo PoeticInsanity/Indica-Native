@@ -790,7 +790,7 @@
         "look.start.light_estimate.label": "Estimation de lumière",
         "look.start.map_drag_invert.about": "Fait glisser la carte dans l'autre sens à la souris.",
         "look.start.map_drag_invert.label": "Inverser le glisser de la carte",
-        "look.start.map_key_speed.about": "La force avec laquelle les touches poussent le stick sur la carte et dans les menus, pour que ZQSD déplace la sélection plus lentement. 1 est la pleine vitesse, comme dans le jeu. À pied les touches ne changent pas. Appliqué tout de suite.",
+        "look.start.map_key_speed.about": "La force avec laquelle les touches poussent le stick sur la carte, pour que ZQSD la déplace plus lentement. 1 est la pleine vitesse, comme dans le jeu. Dans les menus et à pied les touches ne changent pas. Appliqué tout de suite.",
         "look.start.lmb_melee.label": "Clic gauche sans arme",
         "look.start.lmb_melee.about": "À pied et sans arme, B ou X remplace la gâchette du clic gauche. X + RT envoie les deux. Nécessite la version b99f876b du jeu.",
         "look.start.map_key_speed.label": "Vitesse des touches sur la carte",

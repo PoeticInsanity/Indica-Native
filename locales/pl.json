@@ -786,7 +786,7 @@
         "look.start.light_estimate.label": "Szacowanie światła",
         "look.start.map_drag_invert.about": "Przeciąga mapę myszą w drugą stronę.",
         "look.start.map_drag_invert.label": "Odwróć przeciąganie mapy",
-        "look.start.map_key_speed.about": "Jak mocno klawisze wychylają gałkę na mapie i w menu, by WASD przesuwało wybór wolniej. 1 to pełna szybkość, jak w grze. Pieszo klawisze się nie zmieniają. Działa od razu.",
+        "look.start.map_key_speed.about": "Jak mocno klawisze wychylają gałkę na mapie, by WASD przesuwało ją wolniej. 1 to pełna szybkość, jak w grze. W menu i pieszo klawisze się nie zmieniają. Działa od razu.",
         "look.start.lmb_melee.label": "Lewy przycisk bez broni",
         "look.start.lmb_melee.about": "Pieszo i bez broni B lub X zastępuje spust pod lewym przyciskiem myszy. X + RT wysyła oba sygnały. Wymaga wersji gry b99f876b.",
         "look.start.map_key_speed.label": "Szybkość klawiszy na mapie",

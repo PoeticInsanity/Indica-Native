@@ -789,7 +789,7 @@
         "look.start.light_estimate.label": "光照估算",
         "look.start.map_drag_invert.about": "用滑鼠反向拖曳地圖。",
         "look.start.map_drag_invert.label": "反轉地圖拖曳",
-        "look.start.map_key_speed.about": "設定地圖和選單中按鍵推動搖桿的幅度，讓 WASD 移動選項更慢。1 為遊戲原速。步行時按鍵不受影響。立即生效。",
+        "look.start.map_key_speed.about": "設定地圖中按鍵推動搖桿的幅度，讓 WASD 移動地圖更慢。1 為遊戲原速。選單中和步行時按鍵不受影響。立即生效。",
         "look.start.lmb_melee.label": "徒手時滑鼠左鍵",
         "look.start.lmb_melee.about": "步行且未持武器時，B 或 X 取代滑鼠左鍵原本的扳機輸入。X + RT 會同時送出兩種輸入。需要遊戲版本 b99f876b。",
         "look.start.map_key_speed.label": "地圖按鍵移動速度",
