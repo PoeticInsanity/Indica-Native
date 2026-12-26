@@ -192,6 +192,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | Volumetrics quality | `volumetrics_quality` | works |
 | Water quality | `water_quality` | works |
 | Volumetric lighting quality | `volumetrics_lighting_quality` | works |
+| Volumetric ray marching quality | `volumetrics_raymarch_quality` | works; not in Classic |
 | Volumetric full resolution | `volumetrics_raymarch_resolution_unclamped` | works |
 | Water lighting quality | `water_lighting_quality` | works |
 | Water reflection width | `water_reflection_res_x` | works |

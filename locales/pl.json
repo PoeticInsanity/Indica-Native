@@ -1436,6 +1436,8 @@
         "setting.vehicle_texture_limit.label": "Limit tekstur pojazdów",
         "setting.volumetrics_lighting_quality.about": "Jakość oświetlenia efektów wolumetrycznych.",
         "setting.volumetrics_lighting_quality.label": "Oświetlenie wolumetryczne",
+        "setting.volumetrics_raymarch_quality.about": "Jak gęsto próbkowane są mgła i snopy światła wzdłuż każdego promienia.",
+        "setting.volumetrics_raymarch_quality.label": "Jakość ray marchingu wolumetrii",
         "setting.volumetrics_raymarch_resolution_unclamped.about": "Ray marching efektów wolumetrycznych w nieograniczonej rozdzielczości.",
         "setting.volumetrics_raymarch_resolution_unclamped.label": "Wolumetria, pełna rozdzielczość",
         "setting.vrs_enabled.about": "Cieniowanie o zmiennej częstotliwości (VRS).",
