@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Interface;
 
+use super::clock;
 use super::fsr;
 use super::passes::{Is, plain, turn};
 use super::recorder::Recorder;
@@ -653,6 +654,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             map.i32(c"Reset", i32::from(reset || fresh));
             map.u32(c"DLSS.Render.Subrect.Dimensions.Width", render[0]);
             map.u32(c"DLSS.Render.Subrect.Dimensions.Height", render[1]);
+            clock::part(if found.is_some() { "Ray Reconstruction" } else { "DLSS" });
             // SAFETY: an open list of ours; the feature and the textures stay for as long as the card needs them.
             let said = unsafe { (ngx.evaluate)(list.as_raw(), f.handle as *const c_void, map.0, std::ptr::null()) };
             if well(said) { Ok(()) } else { Err(format!("the library refuses a picture ({said:#x})")) }
@@ -731,12 +733,14 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             asked.last = done.is_ok().then_some(false);
             done
         })();
+        clock::part("sharpening");
         match &between {
             Some(between) if done.is_ok() => sharpen::record(&renderer.device, list, between, &out, output, hdr),
             Some(between) => turn(list, between, Is::Written, Is::Home),
             None => {}
         }
         turn(list, &out.resource, Is::Written, Is::Home);
+        clock::part("copies for pictures in between");
         if done.is_ok() {
             inputs = super::generate::copied(list, &depth, &vectors, said);
         }

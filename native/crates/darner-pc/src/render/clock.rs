@@ -4,6 +4,7 @@
 //! A list takes a timestamp of the card's wherever the kind of its work changes, and one at its end. When the card is through with it
 //! ([`super::submit`] knows), the time between two of them is added to what the work was. Nothing waits for a timestamp. Work of two kinds that
 //! overlaps on the card counts for the later one, and a queue's time holds whatever the other queue's work took from it.
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -174,6 +175,27 @@ unsafe impl Sync for Clock {}
 
 static CLOCK: OnceLock<Option<Clock>> = OnceLock::new();
 
+thread_local! {
+    static OWN: RefCell<Option<(&'static Clock, Open)>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn parts(clock: Option<&'static Clock>, open: &mut Open, f: impl FnOnce()) {
+    let Some(clock) = clock else { return f() };
+    let lent = Open { list: open.list.clone(), number: open.number, name: open.name, marks: std::mem::take(&mut open.marks), crumbs: Vec::new() };
+    OWN.set(Some((clock, lent)));
+    f();
+    open.marks = OWN.take().map_or_else(Vec::new, |(_, lent)| lent.marks);
+}
+
+pub(crate) fn part(name: &'static str) {
+    OWN.with_borrow_mut(|own| {
+        if let Some((clock, open)) = own {
+            let kind = name.bytes().fold(0xcbf2_9ce4_8422_2325, |sum: u64, b| (sum ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+            clock.mark(open, kind, || format!("our own: {name}"));
+        }
+    });
+}
+
 /// 0: no clock is wanted.
 pub(crate) fn wanted() -> u32 {
     static WANTED: OnceLock<u32> = OnceLock::new();
@@ -248,5 +270,26 @@ mod tests {
         assert!(clock.line().contains("over 0 frames") && lock(&clock.sums).kinds.is_empty());
         let said = gpu.complaints();
         assert!(said.is_empty(), "{}", said.join(" | "));
+    }
+
+    #[test]
+    fn a_list_of_our_own_says_what_its_parts_are() {
+        let Some(gpu) = Gpu::get() else { return };
+        let clock: &'static Clock = Box::leak(Box::new(Clock::new(&gpu.device).expect("a clock")));
+        let mut marks = Vec::new();
+        gpu.run(|list| {
+            let mut open = Open { list: list.cast().unwrap(), number: 5, name: 0, marks: Vec::new(), crumbs: Vec::new() };
+            clock.mark(&mut open, ASIDE, || "lists of our own".into());
+            parts(Some(clock), &mut open, || ["one", "another", "another"].into_iter().for_each(part));
+            part("nobody's");
+            parts(None, &mut open, || part("without a clock"));
+            clock.close(&mut open);
+            marks = open.marks;
+        });
+        let names = lock(&clock.names);
+        assert_eq!(marks.iter().map(|m| names[m].as_str()).collect::<Vec<_>>(), ["lists of our own", "our own: one", "our own: another"]);
+        assert_eq!(names.len(), 3);
+        drop(names);
+        assert!(gpu.complaints().is_empty(), "{:?}", gpu.complaints());
     }
 }
