@@ -22,7 +22,9 @@ mod ranges;
 mod record_guard;
 mod record_room;
 mod reflection_tiles;
+mod requests;
 pub mod shapes;
+mod shared_shader;
 mod small;
 mod tables;
 mod textures;
@@ -94,6 +96,8 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         rain_range::install(base, hooks)?;
         reflection_tiles::install(base, hooks)?;
         weathers::install(base)?;
+        requests::install(base)?;
+        shared_shader::install(base)?;
     }
     cutscene_bars::install(base);
     // SAFETY: by contract.
