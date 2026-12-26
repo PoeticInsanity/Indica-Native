@@ -17,6 +17,7 @@ pub mod first_person;
 mod instance_list;
 pub(crate) mod jobs;
 pub mod map_cursor;
+pub(crate) mod object_room;
 pub(crate) mod order;
 pub mod rain;
 mod rain_range;
@@ -103,6 +104,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         weathers::install(base)?;
         requests::install(base)?;
         uploads::install(base)?;
+        object_room::install(base)?;
         shared_shader::install(base)?;
     }
     cutscene_bars::install(base);
