@@ -70,7 +70,11 @@ fn begin(game: &Path) -> std::io::Result<()> {
         if turns.is_some() {
             tracing::info!(file = %file.display(), "keyboard and mouse: I J K L are the right stick in stores and on screens now");
         }
-        if let Some(text) = turns.or(boosts) {
+        let leans = leaning(turns.as_ref().or(boosts.as_ref()).unwrap_or(&theirs));
+        if leans.is_some() {
+            tracing::info!(file = %file.display(), "keyboard and mouse: Num8 and Num5 lean on motorbikes and bicycles now");
+        }
+        if let Some(text) = leans.or(turns).or(boosts) {
             crate::mnk::save_atomic(&file, &text)?;
         }
         return Ok(());
@@ -189,6 +193,32 @@ fn turning(text: &str) -> Option<String> {
     lines.splice(at..at, new);
     let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
     Some(lines.join(end) + end)
+}
+
+/// A file made before the usual one had it, with the lean's own actions on the keys that pressed the pad's stick for it, which does not lean.
+/// `None`: those keys are the player's for something else, or the file has no such actions.
+fn leaning(text: &str) -> Option<String> {
+    const KEYS: [(&str, &str, &str); 2] = [("Num8", "pad:LS_UP", "@LEAN_FORWARD"), ("Num5", "pad:LS_DOWN", "@LEAN_BACK")];
+    if !KEYS.iter().all(|(_, _, group)| text.lines().any(|line| named(line, group).is_some())) {
+        return None;
+    }
+    let mut section = "";
+    let mut changed = false;
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let bare = line.split('#').next().unwrap_or("").trim();
+            if let Some(name) = bare.strip_prefix('[') {
+                section = name.split([']', ':']).next().unwrap_or("").trim();
+            }
+            let vehicle = ["vehicle", "motorbike", "bicycle"].iter().any(|s| section.eq_ignore_ascii_case(s));
+            let its = KEYS.iter().find(|(key, stick, _)| vehicle && bare.split_once('=').is_some_and(|(k, what)| k.trim().eq_ignore_ascii_case(key) && what.trim().eq_ignore_ascii_case(stick)));
+            changed |= its.is_some();
+            its.map_or_else(|| line.to_owned(), |(key, _, group)| format!("{key} = {group}"))
+        })
+        .collect();
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    changed.then(|| lines.join(end) + end)
 }
 
 /// Whether a key of the file's section `[native]` has an action.
@@ -406,6 +436,21 @@ mod tests {
         assert_eq!(turning("[vehicle]\nW = VEH_ACCELERATE\n"), None);
         // (Its other sections' names for the wheel's stick are none of this.)
         assert!(turning("[foot : common]\nW = tap:HUD_QUICK_SELECT_RIGHT_AXIS_Y # J\n").is_some());
+    }
+
+    #[test]
+    fn a_file_from_before_leans_with_the_actions_for_it() {
+        let own = with(USUAL, "sensitivity", "2.50").replace("\r\n", "\n");
+        let before = own.replace("Num8 = @LEAN_FORWARD", "Num8 = pad:LS_UP").replace("Num5 = @LEAN_BACK", "Num5 = pad:LS_DOWN   # back");
+        assert_ne!(before, own);
+        assert_eq!(leaning(&before.replace('\n', "\r\n")), Some(own.replace('\n', "\r\n")));
+        // Once, not in the usual one, and only what was the usual one's.
+        assert_eq!((leaning(&own), leaning(USUAL)), (None, None));
+        let groups = "[groups]\n@LEAN_FORWARD = A\n@LEAN_BACK = B\n";
+        assert_eq!(leaning(&format!("{groups}[vehicle]\nNum8 = PHONE\nX = pad:LS_UP\n[foot]\nNum8 = pad:LS_UP\n")), None);
+        assert_eq!(leaning("[vehicle]\nNum8 = pad:LS_UP\n"), None);
+        let new = leaning(&format!("{groups}[motorbike : vehicle]\nnum8 = PAD:LS_UP\n")).unwrap();
+        assert!(new.ends_with("[motorbike : vehicle]\nNum8 = @LEAN_FORWARD\n"), "{new}");
     }
 
     #[test]

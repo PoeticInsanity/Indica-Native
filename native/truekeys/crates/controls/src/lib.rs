@@ -3299,9 +3299,6 @@ mod game {
                 None => unbound.push(id),
             }
         }
-        // Write-side test: also write these actions into the game's real row 0 (value, sources,
-        // a history entry on change, the "has value" flag), and check next tick whether the game
-        // kept what was written.
         // NATIVE: actions pressed through the game's own per-action input entry
         // (0x1441CBF80, the function the input update calls per action): a packet with the
         // action's index (+0x18), scheme (+0x1A) and one (source, value) pair (+0x2C count, +0x30
@@ -3341,10 +3338,7 @@ mod game {
                     }
                     // Source in row form: the live binding entry's source << 8 | 1 (RB 0x300b ->
                     // 0x00300b01, as a real press writes it).
-                    let m = ((action + 0x10) as *const usize).read_unaligned();
-                    let list = if m > 0x10000 { ((m + 0x10) as *const usize).read_unaligned() } else { 0 };
-                    let entry = if list > 0x10000 { ((list + 8) as *const usize).read_unaligned() } else { 0 };
-                    let src = if entry > 0x10000 { ((entry as *const u32).read_unaligned() << 8) | 1 } else { 0x00F0_00FF };
+                    let src = hooks::binding_source(action).unwrap_or(0x00F0_00FF);
                     #[repr(C, align(16))]
                     struct Packet([u8; 0x60]);
                     let mut pk = Packet([0; 0x60]);
@@ -3362,6 +3356,9 @@ mod game {
                 }
             }
         }
+        // These are also written into the game's real row 0 (value, sources, a history entry on
+        // change, the "has value" flag): some of its code (a motorbike's lean) reads it there, past
+        // the read hooks. The next tick counts whether the game kept what was written.
         if !k.cfg.write_actions.is_empty() {
             let wanted: Vec<usize> = k.cfg.write_actions.iter().filter_map(|n| k.action_id(n)).collect();
             let frame_now = unsafe { camera::frame(base) };
@@ -3404,14 +3401,17 @@ mod game {
                 let Some(st) = (unsafe { hooks::action_state(base, id) }) else { continue };
                 let w = k.written.entry(id).or_insert((0.0, 0, 0));
                 let finished;
+                let src;
                 unsafe {
                     let st = st as *mut u8;
                     let rows = st.add(8).cast::<*mut u32>().read_unaligned();
                     if st.add(4).cast::<u32>().read_unaligned() == 0 || rows.is_null() {
                         continue;
                     }
-                    let src = match hooks::learn::SOURCES[id].load(Ordering::Relaxed) {
-                        0 => 0x00F0_00FF,
+                    // The source of a real press: a value from "none" (0x00F000FF) counts for nothing
+                    // with who reads the row itself. Without a press so far, the binding says it.
+                    src = match hooks::learn::SOURCES[id].load(Ordering::Relaxed) {
+                        0 => hooks::binding_source(st as usize - 0xD0).unwrap_or(0x00F0_00FF),
                         s => s,
                     };
                     let (old_src, old) = (rows.read_unaligned(), f32::from_bits(rows.add(1).read_unaligned()));
@@ -3456,9 +3456,8 @@ mod game {
                 if finished {
                     let (_, kept, lost) = k.written.remove(&id).unwrap();
                     let l = alloc::format!(
-                        "WRITE {}: the game kept the written value on {kept} ticks, overwrote it on {lost} (source {:08x})",
-                        k.name(id),
-                        hooks::learn::SOURCES[id].load(Ordering::Relaxed)
+                        "WRITE {}: the game kept the written value on {kept} ticks, overwrote it on {lost} (source {src:08x})",
+                        k.name(id)
                     );
                     k.log.line(&l);
                 }
