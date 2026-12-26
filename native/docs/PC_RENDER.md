@@ -48,7 +48,8 @@ for as well: without it the game runs with ray tracing off ("Light without rays"
 
 Where Windows or the driver has no such heaps, NVIDIA's driver may still make them through NVAPI (`cvv.rs`, setting `nvapi_cvv = on`, `DARNER_CVV=1`; from the
 next start). It is asked only if the setting is on, and is good enough if it shows the processor more than 256 MiB, which is what a card without resizable
-BAR shows. Those heaps then are what the renderer's memory for the processor is placed in.
+BAR shows. Those heaps then are what the renderer's memory for the processor is placed in. The log's `space:` line says how much of the
+card's memory the driver shows, and how much of that is free: a card can show less than it has.
 
 The device and the queue for graphics are made here, before anything asks for one, with the debug layer (`DARNER_D3D12_DEBUG=1`) or the record of
 what the card is at (`DARNER_D3D12_DRED=1`) in front of it if they are wanted.

@@ -1936,6 +1936,7 @@ impl Space {
             + "; "
             + &self.mapper.line()
             + &if self.copies { format!(", {} of their writes from other memory; {} MiB beside the card in place of its own", c.from_elsewhere.load(Relaxed), mib(&c.beside)) } else { String::new() }
+            + &cvv::left(&self.device).map_or_else(String::new, |(all, free)| format!("; NVIDIA's driver shows the processor {} MiB of the card's memory, {} of them free", all >> 20, free >> 20))
     }
 }
 
@@ -2721,8 +2722,14 @@ mod tests {
         assert!(!space.is_shown(held) && show(held, 8) == Ok(true) && space.is_shown(held));
         assert_eq!(space.counts.shows.load(Relaxed), 2, "a piece is opened once");
         drop(space);
-        // SAFETY: our own allocation, no longer used.
-        unsafe { VirtualFree(runs as *mut _, 0, MEM_RELEASE) }.expect("freed");
+        // (The driver may hold the pages for a moment longer than the heap over them is there: Windows does not take them back then.)
+        let freed = (0..200).find(|&n| {
+            std::thread::sleep(std::time::Duration::from_millis(u64::from(n > 0) * 10));
+            // SAFETY: our own allocation, no longer used.
+            unsafe { VirtualFree(runs as *mut _, 0, MEM_RELEASE) }.is_ok()
+        });
+        println!("freed at try {freed:?}");
+        assert!(freed.is_some(), "not freed");
     }
 
     /// The engine writes a buffer's views before it says that it made it, so the title's memory can be shown where a buffer of the card's alone is
