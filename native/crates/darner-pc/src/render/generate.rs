@@ -34,17 +34,14 @@ fn held<T>(lock: &'static Mutex<T>) -> MutexGuard<'static, T> {
 pub(super) enum Generator {
     Dlss,
     Fsr,
-    /// Another one the settings know and that is not here yet.
-    Later(&'static str),
 }
 
 impl Generator {
     /// Its place among those that are here.
-    fn place(self) -> Option<usize> {
+    fn place(self) -> usize {
         match self {
-            Generator::Dlss => Some(0),
-            Generator::Fsr => Some(1),
-            Generator::Later(_) => None,
+            Generator::Dlss => 0,
+            Generator::Fsr => 1,
         }
     }
 }
@@ -54,13 +51,12 @@ impl std::fmt::Display for Generator {
         f.write_str(match self {
             Generator::Dlss => "DLSS",
             Generator::Fsr => "FSR",
-            Generator::Later(name) => name,
         })
     }
 }
 
 static ASKED: AtomicU32 = AtomicU32::new(0);
-/// As the settings have it: 1 DLSS, 2 FSR, 3 XeSS, else whichever there is ([`chosen`]).
+/// As the settings have it: 1 DLSS, 2 FSR, else whichever there is ([`chosen`]).
 static WHO: AtomicU32 = AtomicU32::new(0);
 /// How many each makes at the most on this card, or why none.
 static OFFERED: [OnceLock<Result<u32, String>>; 2] = [const { OnceLock::new() }; 2];
@@ -84,7 +80,6 @@ fn chosen(who: u32, can: [bool; 2]) -> Generator {
     match who {
         1 => Generator::Dlss,
         2 => Generator::Fsr,
-        3 => Generator::Later("XeSS"),
         _ if !can[0] && can[1] => Generator::Fsr,
         _ => Generator::Dlss,
     }
@@ -111,17 +106,13 @@ pub(super) fn offered(who: Generator, most: Result<u32, String>) {
         Ok(most) => tracing::info!("frame generation: {who} makes up to {most} to a frame here"),
         Err(why) => tracing::info!("frame generation: none by {who} here: {why}"),
     }
-    if let Some(i) = who.place() {
-        let _ = OFFERED[i].set(most);
-    }
+    let _ = OFFERED[who.place()].set(most);
 }
 
 /// It failed too often. (If the player left it open who does it, the other one goes on where it can.)
 pub(super) fn give_up(who: Generator, why: String) {
     tracing::warn!("frame generation: {who}'s is given up until the next start: {why}");
-    if let Some(i) = who.place() {
-        let _ = GAVE_UP[i].set(why);
-    }
+    let _ = GAVE_UP[who.place()].set(why);
 }
 
 /// Whether the library refuses to begin with pictures like the ones there are now.
@@ -213,8 +204,7 @@ fn allowed(count: u32, who: Generator, number: u32, answers: &[Result<u32, Strin
     if count == 0 {
         return Ok(0);
     }
-    let Some(i) = who.place() else { return Err(format!("{who}'s is not in Native yet. Choose DLSS or FSR")) };
-    match (&answers[i], answers) {
+    match (&answers[who.place()], answers) {
         (Ok(most), _) => Ok(count.min(*most)),
         // (Nobody was named, and neither can.)
         (_, [Err(dlss), Err(fsr)]) if !(1..=2).contains(&number) => Err(format!("DLSS: {dlss}; FSR: {fsr}")),

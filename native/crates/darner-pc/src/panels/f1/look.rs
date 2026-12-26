@@ -4072,7 +4072,7 @@ fn upscaler_on(s: &State) -> bool {
     opt_of(s, "upscaler").and_then(value_of).is_none_or(|v| v != 0.0)
 }
 
-/// Whether the simple view has the option. Who generates frames is only there once the player chose someone: with one that makes none here (XeSS)
+/// Whether the simple view has the option. Who generates frames is only there once the player chose someone: with one that makes none on this card
 /// the row beside it says so, and this is where to change it.
 pub(super) fn simple(key: &str, chosen: bool) -> bool {
     match key {

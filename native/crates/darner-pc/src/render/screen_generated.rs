@@ -52,7 +52,6 @@ impl Feature {
         let library = match of.by {
             Generator::Dlss => Library::Dlss(dlssg::Feature::new(list, of.of)?),
             Generator::Fsr => Library::Fsr(fsrg::Generation::new(device, of.of, of.marks)?),
-            Generator::Later(name) => return Err(format!("{name}'s is not here")),
         };
         Ok(Feature { library, of })
     }

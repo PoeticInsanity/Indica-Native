@@ -666,11 +666,12 @@ pub fn anothers_key(key: &str) -> bool {
         || key.starts_with("macro_")
 }
 
-/// Values of options that only such a program has something for: here it is as if the option were at its default.
+/// Values of options that only such a program has something for: here it is as if the option were at its default. (`xess` was a choice of the
+/// version before this one. Who still had it saw frame generation switched on, and none was made.)
 pub fn anothers_value(key: &str, value: &str) -> bool {
     let of: &[&str] = match key {
-        "upscaler" => &["dittosr"],
-        "frame_generator" => &["mvfg", "ditto"],
+        "upscaler" => &["dittosr", "xess"],
+        "frame_generator" => &["mvfg", "ditto", "xess"],
         _ => &[],
     };
     of.iter().any(|v| v.eq_ignore_ascii_case(value))
@@ -758,9 +759,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "Game Default (TAAU) uses the game's upscaler. At 1920x1080 it renders at 1280x720. Select DLSS or FSR to change the render scale (XeSS is not in this program: it leaves the game's own).",
+        about: "Game Default (TAAU) uses the game's upscaler. At 1920x1080 it renders at 1280x720. Select DLSS or FSR to change the render scale.",
         target: Target::Upscaler,
-        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
+        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0)],
         when: When::Reset,
         env: Some("DARNER_UPSCALER"),
     },
@@ -969,9 +970,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker) or AMD FSR (2x on any card). XeSS is not in this program: it makes none.",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker) or AMD FSR (2x on any card).",
         target: Target::FrameGenerator,
-        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
+        choices: &[c("dlss", 1.0), c("fsr", 2.0)],
         when: When::Now,
         env: Some("DARNER_FRAME_GENERATOR"),
     },
