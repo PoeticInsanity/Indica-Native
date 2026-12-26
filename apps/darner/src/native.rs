@@ -43,6 +43,8 @@ const BEGINS: &str = "everything is in place; the game begins";
 const START: Duration = Duration::from_secs(90);
 /// Where the program's log is, in its folder, if it could not be made where we want it (`native/crates/darner-core/src/logging.rs`).
 const LOG_BESIDE: &str = "logs/native.log";
+/// How long converting what mods brought may take. (It is seconds.)
+const PATIENCE_FOR_MODS: Duration = Duration::from_secs(180);
 /// Behind it, or without a log, the program is watched for so long.
 const WATCHED: Duration = Duration::from_secs(10);
 
@@ -435,7 +437,15 @@ pub(crate) fn helper() -> Option<i32> {
         }
         ("native-make", [game, folder, build]) => making::all(game, folder, &build.to_string_lossy(), &making::STEPS).map(|()| 0),
         ("native-raw", [game, folder, build]) => making::raw(game, folder, &build.to_string_lossy()).map(|()| 0),
-        ("native-more", [game, folder, build]) => making::more(game, folder, &build.to_string_lossy()).map(|()| 0),
+        ("native-more", [game, folder, build]) => {
+            // (What a mod brings may be anything: the game does not wait for ever for it.)
+            std::thread::spawn(|| {
+                std::thread::sleep(PATIENCE_FOR_MODS);
+                println!("{}not done within {} s", preload_ui::FAILED, PATIENCE_FOR_MODS.as_secs());
+                std::process::exit(1);
+            });
+            making::more(game, folder, &build.to_string_lossy()).map(|()| 0)
+        }
         ("native-prepare", job) => prepare::Job::read(job).and_then(|job| job.before_play()),
         ("native-later", job) => prepare::Job::read(job).and_then(|job| job.behind_the_game()),
         _ => return None,
