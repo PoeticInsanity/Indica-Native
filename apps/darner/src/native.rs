@@ -136,7 +136,8 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
     let config = darner_core::Config::load()?;
     let named = |what: &str| log.map(|log| log.with_file_name(format!("{}-{what}.log", log.file_stem().unwrap_or_default().to_string_lossy())));
     let job = prepare::Job { program: program.clone(), threads, log: named("native-pipelines"), card, cache: config.cache_dir.clone() };
-    if !runs(&program) {
+    // (Closed a moment ago, it is still there for a little. All that is done before play would be left out.)
+    if gone(&program, CLOSING) {
         // (Before the long work, so that nobody has to wait for the question; so is the next.)
         if !files::go_on(game, folder) {
             return Ok(());
@@ -196,6 +197,10 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
         run.current_dir(folder)
             .env("DARNER_GAME_DIR", game.parent().context("the game's folder")?)
             .envs(folders([&config.data_dir, &config.cache_dir], darner_core::folders::outside));
+        // (It may start itself again with raw reflections turned on, and has them made by us then.)
+        if let Some(by) = std::env::current_exe().ok().and_then(|own| raw_by(&own, game, &made_for)) {
+            run.env(RAW_BY, by);
+        }
         let models = beside.join("dlss");
         if std::env::var_os("DARNER_DLSS_PATH").is_none() && models.is_dir() {
             run.env("DARNER_DLSS_PATH", models);
@@ -383,6 +388,14 @@ fn wants_raw(settings: Option<&Path>, asked: impl Fn(&str) -> Option<String>) ->
     [("ray_reconstruction", "DARNER_RR"), ("rr_raw", "DARNER_RR_RAW")].iter().all(|(key, var)| is_on(asked(var).as_deref(), kept(key).as_deref()))
 }
 
+/// How the native program has the raw forms made if it finds them missing (`render/rr/made.rs` there): this program, the game's and what they are made
+/// for, with a sign between them that no path has.
+const RAW_BY: &str = "DARNER_NATIVE_RAW_BY";
+
+fn raw_by(own: &Path, game: &Path, build: &str) -> Option<String> {
+    Some([own.to_str()?, game.to_str()?, build].join("|"))
+}
+
 /// Has the raw forms of the programs behind the reflections made.
 fn raw(game: &Path, folder: &Path, build: &str) -> Result<()> {
     println!("native         made from the game's files now: the programs for raw reflections");
@@ -418,6 +431,21 @@ fn unseen(what: &str, game: &Path, folder: &Path, build: &str) -> Result<()> {
 fn runs(program: &Path) -> bool {
     const SHARING_VIOLATION: i32 = 32;
     std::fs::OpenOptions::new().write(true).open(program).is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
+}
+
+/// How long a game that was closed may take to be gone.
+const CLOSING: Duration = Duration::from_secs(8);
+
+/// Whether the program is not running, or no longer after `most`.
+fn gone(program: &Path, most: Duration) -> bool {
+    let since = Instant::now();
+    while runs(program) {
+        if since.elapsed() >= most {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
 }
 
 /// What a start has done in a process of its own (`darner native-...`, not for players): its exit code. `None`: this process is something else.
@@ -501,6 +529,33 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_game_that_is_closing_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let at = Scratch::new("gone");
+        let program = at.0.join("darner.exe");
+        assert!(gone(&program, Duration::ZERO), "there is none yet");
+        std::fs::write(&program, b"MZ").unwrap();
+        assert!(gone(&program, Duration::ZERO));
+        // Held as Windows holds the file of a program that runs: nobody may write it.
+        let held = || std::fs::OpenOptions::new().read(true).share_mode(1).open(&program).unwrap();
+        let running = held();
+        assert!(!gone(&program, Duration::from_millis(250)));
+        drop(running);
+        let closing = held();
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(closing);
+        });
+        assert!(gone(&program, Duration::from_secs(20)));
+        ends.join().unwrap();
+    }
+
+    #[test]
+    fn the_native_program_is_told_who_makes_the_raw_forms() {
+        assert_eq!(raw_by(Path::new(r"C:\a b\darner.exe"), Path::new(r"D:\g\game.exe"), "0f nvidia-32").as_deref(), Some(r"C:\a b\darner.exe|D:\g\game.exe|0f nvidia-32"));
     }
 
     #[test]
