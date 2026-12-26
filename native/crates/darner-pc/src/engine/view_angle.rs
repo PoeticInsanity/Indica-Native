@@ -1,4 +1,4 @@
-//! Base FOV at the title's final camera handoff, build 1.0.2.1: one angle each through the
+//! Base FOV at the title's final camera handoff, build b99f876b: one angle each through the
 //! character's eyes and from behind, on foot and in a vehicle (`darner_game::settings::Fov`).
 //! The view is the title's actual mode (2 first person, 0 third person); in a vehicle is
 //! `darner_input::player_in_vehicle`, read only when the two angles of that view differ.

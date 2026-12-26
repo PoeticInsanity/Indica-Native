@@ -1700,7 +1700,7 @@ fn consider(best: &mut Option<(f32, Hover)>, area: f32, hover: Hover) {
 }
 
 /// Highlight background vtable present as a direct child of selectable Pause and
-/// Settings list rows on build `1.0.2.1` (Settings group headers and separators
+/// Settings list rows on build `b99f876b` (Settings group headers and separators
 /// omit it; focusing a header snaps list selection back to item 0).
 const ROW_HIGHLIGHT_VTABLE: u64 = 0x061a_0f90;
 

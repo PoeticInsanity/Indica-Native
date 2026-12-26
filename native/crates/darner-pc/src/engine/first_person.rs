@@ -21,10 +21,10 @@ const FIRST_PERSON: u32 = 2;
 const DEFAULT_TP_DIST: u32 = 2;
 const NATIVE_FP_PROMPT_HASH: u32 = 0x5596_A781;
 const FP_BLINK_LAYER: u32 = 0x11;
-// Build 1.0.2.1 prompt-manager fired list offsets (`title+0x42242BA`).
+// Build b99f876b prompt-manager fired list offsets (`title+0x42242BA`).
 const PROMPT_FIRED_COUNT_AT: usize = 0xE94;
 const PROMPT_FIRED_LIST_AT: usize = 0xE98;
-// Build 1.0.2.1 `camGameplayDirector` and metadata offsets (`title+0x420F3E0`).
+// Build b99f876b `camGameplayDirector` and metadata offsets (`title+0x420F3E0`).
 const GP_META_AT: usize = 0x270;
 const GP_META_FP_BLINK_AT: usize = 0x190;
 const GP_FP_ACTIVE_AT: usize = 0xBEC;

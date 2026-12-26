@@ -94,7 +94,7 @@ Match the **`+0x...`** offset after `dll` to the table below:
 - **Fix:** Check `<game folder>\data\ttdb\graphics\ttdb_graphics.ttpf`. Restore/recheck that file from a complete game package, and make sure `darner.exe` is in that complete game folder.
 
 ### `+0x247af2d` — Crashes Immediately at Startup (`System Init, Frame 0`) After Changing Resolution
-- **Exact Cause:** The title's UI render-target pool is sized for the console preset's native output (`3840x2160` on Series X, `1920x1080` on Series S), and it asserts at `+0x247af2d` when another output size does not fit. On the retail game build (1.0.2.1) darner sizes the pool (`+0x247AD4A` / `+0x247AD45`) for the resolution you pick, so this now only triggers on another game build.
+- **Exact Cause:** The title's UI render-target pool is sized for the console preset's native output (`3840x2160` on Series X, `1920x1080` on Series S), and it asserts at `+0x247af2d` when another output size does not fit. On the retail game build (b99f876b) darner sizes the pool (`+0x247AD4A` / `+0x247AD45`) for the resolution you pick, so this now only triggers on another game build.
 - **Fix:**
   1. Set **F1 > Picture > Resolution** back to the console default, or delete `resolution = ...` from `settings.ini`.
   2. You can also keep output resolution higher and lower **F1 > Picture > DLSS/FSR4** (`quality` / `balanced` / `performance`) to reduce internal rendering load.

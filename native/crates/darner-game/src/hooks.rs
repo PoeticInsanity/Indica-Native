@@ -1200,7 +1200,7 @@ pub struct FenceWait {
 }
 
 /// The title's spatial audio endpoint initializer (`title+0x1E7_F580` on
-/// 1.0.2.1), called from `aud_engine_init_devices_q` (`title+0x43A_EA20`)
+/// b99f876b), called from `aud_engine_init_devices_q` (`title+0x43A_EA20`)
 /// with the selected `IMMDevice*`. It runs `IMMDevice::Activate(IID_ISpatialAudioClient)`
 /// through `ActivateSpatialAudioStream` and returns 0 when any step fails,
 /// which leaves the title silent. When `*force_stereo` (`title+0x9AE_A534`,
@@ -2823,7 +2823,7 @@ mod tests {
     fn record_room_layout_and_pool_sites_hang_together() {
         let room = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
             .and_then(|h| h.record_room)
-            .expect("1.0.2.1 record room entry");
+            .expect("b99f876b record room entry");
         let [op, rel @ ..] = room.laid_out.bytes;
         assert_eq!(op, 0xE8);
         assert_eq!((room.laid_out.rva + 5).checked_add_signed(i32::from_le_bytes(rel) as isize), Some(0xCC_8170));
@@ -2882,14 +2882,14 @@ mod tests {
         }
         let l = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
             .and_then(|h| h.turn_limit)
-            .expect("1.0.2.1 turn_limit entry");
+            .expect("b99f876b turn_limit entry");
         assert_eq!(l.rva, 0x87_52D4);
         assert_eq!(l.old, [0x0F, 0x87, 0x26, 0x03, 0x00, 0x00]);
     }
 
     #[test]
     fn the_audio_mix_unlock_is_a_je_to_the_unlocking_exit() {
-        let p = retail().audio_mix_unlock.expect("1.0.2.1 audio_mix_unlock entry");
+        let p = retail().audio_mix_unlock.expect("b99f876b audio_mix_unlock entry");
         assert_eq!(p.rva, 0x526_7747);
         let target = |bytes: &[u8]| {
             assert_eq!(bytes.len(), 6);

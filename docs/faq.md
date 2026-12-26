@@ -86,7 +86,7 @@ Releases ship `darner.exe` alone. The `.cmd` files, `launch.ps1`, `options.ini`,
 ---
 
 ### 10. Can I disable lens flares or the vignette effect?
-Yes: **F1 > Screen effects** has **Vignette** and **Lens flare** switches (plus aim vignette, depth of field, heat haze and others). Lens flare needs the title's 1.0.2.1 executable; the vignette switch translates the shaders again once.
+Yes: **F1 > Screen effects** has **Vignette** and **Lens flare** switches (plus aim vignette, depth of field, heat haze and others). Lens flare needs the title's b99f876b executable; the vignette switch translates the shaders again once.
 
 ---
 
