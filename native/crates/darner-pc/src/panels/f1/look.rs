@@ -2138,6 +2138,14 @@ fn hover(s: &mut State, point: Option<(u32, u32)>) -> bool {
     }
     // A restart's "press again" stands only where it was said: a new focus drops it.
     match hit {
+        // (The rows are the list's: the tab's, which are under it, keep their place.)
+        Some(dmenu::Hit::Row { row, .. }) if super::tools::list_open() => {
+            let line = row_item(s, row);
+            if super::tools::list_point(line) == Some(true) {
+                s.menu.note = None;
+                changed = true;
+            }
+        }
         Some(dmenu::Hit::Row { row, .. }) => {
             changed |= s.menu.look.shortcut.take().is_some();
             let item = row_item(s, row);
@@ -2210,7 +2218,7 @@ pub(super) fn toggle_expert(s: &mut State) {
     click(s, dmenu::Hit::Expert);
 }
 
-fn click(s: &mut State, hit: dmenu::Hit) {
+pub(super) fn click(s: &mut State, hit: dmenu::Hit) {
     click_inner(s, hit);
     settle_footer(s);
 }
@@ -2268,6 +2276,7 @@ fn click_inner(s: &mut State, hit: dmenu::Hit) {
         dmenu::Hit::Answer(yes) => act_on(s, if yes { CONFIRM } else { BACK }),
         dmenu::Hit::Key(k) => text_key(s, k),
         dmenu::Hit::Tab(tab) => {
+            super::tools::close_list();
             // The tab that is open already: up from its page.
             if s.menu.look.tab == tab && let Some(name) = tabs(s).get(tab).map(|t| t.name) {
                 page_up(s, tab, name);
@@ -2275,6 +2284,13 @@ fn click_inner(s: &mut State, hit: dmenu::Hit) {
             s.menu.look.tab = tab;
             s.menu.look.choosing = None;
             s.menu.note = None;
+        }
+        // A line of a list (IMPORT SAVE and its like): as Enter on it.
+        dmenu::Hit::Row { row, .. } if super::tools::list_open() => {
+            let line = row_item(s, row);
+            if super::tools::list_point(line).is_some() {
+                act_on(s, CONFIRM);
+            }
         }
         dmenu::Hit::Row { row, back, tag } => {
             let item = row_item(s, row);

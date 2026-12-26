@@ -121,6 +121,43 @@ fn words_of_an_input_method_reach_the_search(panels: &mut crate::panels::Panels)
     speak("en");
 }
 
+/// (Part of the test below: the menu is open.)
+fn the_mouse_reaches_the_lines_of_a_list(output: [u32; 2]) {
+    use overlay::dmenu::{Hit, hit_at};
+    let note = || state().as_ref().unwrap().menu.note.clone();
+    let picked = || tools::list_view(state().as_ref().unwrap()).map(|list| list.picked);
+    // Where line `n` is: found in the picture, under a heading of its own.
+    let line = |n: usize| {
+        let pane = overlay::painted((output[0], output[1])).unwrap();
+        let points = (0..pane.size[1]).step_by(6).flat_map(|y| (0..pane.size[0]).step_by(40).map(move |x| (x, y)));
+        points.map(|(x, y)| (pane.at[0] + x, pane.at[1] + y)).filter_map(hit_at).find(|hit| matches!(hit, Hit::Row { row, .. } if *row == n + 1)).unwrap_or_else(|| panic!("line {n} is nowhere"))
+    };
+    let click = |n| {
+        let hit = line(n);
+        look::click(state().as_mut().unwrap(), hit);
+    };
+    let again = i18n::text("look.import_save.again");
+    tools::open_import_of(&["one.zip", "two.zip"]);
+    // The first click picks and asks; on another line it asks again.
+    click(1);
+    assert_eq!((picked(), note().as_deref()), (Some(1), Some(again)));
+    click(0);
+    assert_eq!((picked(), note().as_deref()), (Some(0), Some(again)));
+    // BACK, behind the saves.
+    click(2);
+    assert_eq!(picked(), None);
+    // Without a save the line that says so does nothing.
+    tools::open_import_of(&[]);
+    click(0);
+    assert_eq!(picked(), Some(1));
+    click(1);
+    assert_eq!(picked(), None);
+    // Another tab leaves the list.
+    tools::open_import_of(&["one.zip"]);
+    look::click(state().as_mut().unwrap(), Hit::Tab(0));
+    assert_eq!(picked(), None);
+}
+
 /// (The menu and its settings are there once in a program, so all of it is one test.)
 #[test]
 fn the_menu_opens_changes_what_it_shows_and_closes() {
@@ -151,6 +188,7 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     // A key that goes down and up at once counts once, however long nobody looks.
     let mut panels = crate::panels::Panels::default();
     words_of_an_input_method_reach_the_search(&mut panels);
+    the_mouse_reaches_the_lines_of_a_list(output);
     let mut key = |vk, down| panels.turn(Some(crate::panels::Event::Key { vk, down }), std::time::Instant::now());
     let page = || look::page_now(state().as_ref().unwrap());
     let before = page();

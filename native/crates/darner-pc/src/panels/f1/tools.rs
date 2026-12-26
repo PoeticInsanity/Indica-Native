@@ -171,6 +171,24 @@ impl AutoDone {
     }
 }
 
+impl List {
+    /// The pointer is on line `row`: that one is picked. Whether another was before; `None`: the line does nothing.
+    fn point(&mut self, row: usize) -> Option<bool> {
+        let (at, armed) = match self {
+            // (Without a save its line says so, and only BACK is one to pick.)
+            List::Import { names, at, armed } if row <= names.len().max(1) && !(names.is_empty() && row == 0) => (at, Some(armed)),
+            List::Auto(done) if row < done.len() => (&mut done.at, None),
+            List::Keybinds(page) => return page.point(row),
+            _ => return None,
+        };
+        let other = std::mem::replace(at, row) != row;
+        if other && let Some(armed) = armed {
+            *armed = false;
+        }
+        Some(other)
+    }
+}
+
 static LIST: Mutex<Option<List>> = Mutex::new(None);
 
 fn list() -> std::sync::MutexGuard<'static, Option<List>> {
@@ -180,6 +198,11 @@ fn list() -> std::sync::MutexGuard<'static, Option<List>> {
 /// Whether a list is shown.
 pub(super) fn list_open() -> bool {
     list().is_some()
+}
+
+/// [`List::point`] for the list that is shown.
+pub(super) fn list_point(row: usize) -> Option<bool> {
+    list().as_mut()?.point(row)
 }
 
 /// The list goes (F1 closed: UNDO lasts until then).
@@ -397,6 +420,12 @@ pub(super) fn open_import(s: &mut State) {
         return;
     };
     *list() = Some(List::Import { names: crate::panels::f1::base::save_share::exports(&share), at: 0, armed: false });
+}
+
+/// IMPORT SAVE's list with these saves.
+#[cfg(test)]
+pub(super) fn open_import_of(names: &[&str]) {
+    *list() = Some(List::Import { names: names.iter().map(|&name| name.to_owned()).collect(), at: 0, armed: false });
 }
 
 /// KEYBIND PRESETS: the list of the presets in `<Darner folder>\keybinds`.
