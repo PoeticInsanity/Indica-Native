@@ -1336,7 +1336,7 @@
         "setting.motion_blur_limit.label": "Limite del motion blur",
         "setting.motion_blur_scale.about": "Intensità del motion blur, un fattore sulla sua lunghezza (il valore predefinito del gioco è 1).",
         "setting.motion_blur_scale.label": "Scala del motion blur",
-        "setting.nvapi_cvv.about": "VRAM visibile dalla CPU tramite NVIDIA NVAPI (opzionale) per le GPU NVIDIA con Resizable BAR / BAR1 esteso (> 256 MiB) quando D3D12 GPU_UPLOAD non è disponibile (ad es. RTX 20 Turing o Windows 10 / RTX 30/40/50 precedenti alla 24H2). Disattivato per impostazione predefinita; ha effetto al prossimo avvio.",
+        "setting.nvapi_cvv.about": "Solo per schede NVIDIA con Resizable BAR attivo. Il processore scrive direttamente nella memoria della scheda tramite il driver NVIDIA dove Windows non lo offre: su Windows precedente a 11 24H2, o con una scheda che Windows esclude, come una RTX 20. Non fa nulla dove Windows lo offre già. Disattivato per impostazione predefinita; ha effetto dal prossimo avvio.",
         "setting.nvapi_cvv.label": "VRAM visibile dalla CPU NVAPI (CVV)",
         "setting.particle_quality.about": "Qualità delle particelle.",
         "setting.particle_quality.label": "Qualità delle particelle",

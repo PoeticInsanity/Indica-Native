@@ -1327,7 +1327,7 @@
         "setting.motion_blur_limit.label": "Limit rozmycia ruchu",
         "setting.motion_blur_scale.about": "Siła rozmycia ruchu jako mnożnik jego długości (domyślnie w grze 1).",
         "setting.motion_blur_scale.label": "Siła rozmycia ruchu",
-        "setting.nvapi_cvv.about": "Opcjonalna pamięć VRAM widoczna dla CPU przez NVIDIA NVAPI dla kart NVIDIA z Resizable BAR / rozszerzonym BAR1 (> 256 MiB), gdy D3D12 GPU_UPLOAD jest niedostępne (np. RTX 20 Turing lub RTX 30/40/50 na Windows 10 / Windows 11 sprzed 24H2). Domyślnie wyłączone; działa od następnego uruchomienia.",
+        "setting.nvapi_cvv.about": "Tylko dla kart NVIDIA z włączonym Resizable BAR. Procesor zapisuje bezpośrednio do pamięci karty przez sterownik NVIDIA tam, gdzie Windows tego nie oferuje: w systemie starszym niż Windows 11 24H2 lub przy karcie, którą Windows pomija, np. RTX 20. Nic nie zmienia tam, gdzie Windows już to oferuje. Domyślnie wyłączone; działa od następnego uruchomienia.",
         "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
         "setting.object_detail_distance.about": "Skala zasięgu szczegółów obiektów.",
         "setting.object_detail_distance.label": "Zasięg szczegółów obiektów",

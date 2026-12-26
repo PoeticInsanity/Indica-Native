@@ -1331,7 +1331,7 @@
         "setting.motion_blur_limit.label": "动态模糊上限",
         "setting.motion_blur_scale.about": "动态模糊强度，长度乘数（游戏默认 1）。",
         "setting.motion_blur_scale.label": "动态模糊强度",
-        "setting.nvapi_cvv.about": "针对开启了 Resizable BAR / 扩展 BAR1 (> 256 MiB) 但无法使用 D3D12 GPU_UPLOAD 的 NVIDIA 显卡（如 RTX 20 系，或 Win10 / 旧版 Win11 下的 RTX 30/40/50 系），可选启用 NVAPI CPU 可写显存 (CVV)。默认关闭，下次启动生效。",
+        "setting.nvapi_cvv.about": "仅适用于已开启 Resizable BAR 的 NVIDIA 显卡。在 Windows 不提供此功能时，让处理器通过 NVIDIA 驱动直接写入显存：Windows 版本早于 11 24H2，或 Windows 不支持的显卡（如 RTX 20）。如果 Windows 已提供，则没有任何作用。默认关闭，下次启动时生效。",
         "setting.nvapi_cvv.label": "NVAPI 显存直写 (CVV)",
         "setting.object_detail_distance.about": "物体细节的距离缩放。",
         "setting.object_detail_distance.label": "物体细节距离",

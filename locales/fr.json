@@ -1331,7 +1331,7 @@
         "setting.motion_blur_limit.label": "Limite flou mouv.",
         "setting.motion_blur_scale.about": "Intensité du flou de mouvement, facteur sur sa longueur (1 par défaut).",
         "setting.motion_blur_scale.label": "Intensité flou mouv.",
-        "setting.nvapi_cvv.about": "VRAM visible par le CPU via NVIDIA NVAPI (optionnel) pour les GPU NVIDIA avec Resizable BAR / BAR1 étendu (> 256 Mio) sans D3D12 GPU_UPLOAD (ex. RTX 20 Turing ou RTX 30/40/50 sous Windows 10 / avant Win11 24H2). Désactivé par défaut ; prend effet au prochain démarrage.",
+        "setting.nvapi_cvv.about": "Uniquement pour les cartes NVIDIA avec Resizable BAR activé. Le processeur écrit directement dans la mémoire de la carte grâce au pilote NVIDIA là où Windows ne le propose pas : avant Windows 11 24H2, ou pour une carte que Windows laisse de côté, comme une RTX 20. Ne fait rien là où Windows le propose déjà. Désactivé par défaut ; prend effet au prochain démarrage.",
         "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
         "setting.object_detail_distance.about": "Échelle de distance des détails des objets.",
         "setting.object_detail_distance.label": "Distance détails objets",

@@ -1329,7 +1329,7 @@
         "setting.motion_blur_limit.label": "Límite del desenfoque",
         "setting.motion_blur_scale.about": "Fuerza del desenfoque, un factor sobre su longitud (el del juego es 1).",
         "setting.motion_blur_scale.label": "Escala del desenfoque",
-        "setting.nvapi_cvv.about": "VRAM visible por CPU vía NVIDIA NVAPI (opcional) para GPU NVIDIA con Resizable BAR / BAR1 ampliado (> 256 MiB) cuando D3D12 GPU_UPLOAD no está disponible (p. ej. RTX 20 Turing o RTX 30/40/50 en Windows 10 / pre-24H2). Desactivado por defecto; se aplica en el próximo arranque.",
+        "setting.nvapi_cvv.about": "Solo para tarjetas NVIDIA con Resizable BAR activado. Permite que el procesador escriba directamente en la memoria de la tarjeta mediante el controlador de NVIDIA cuando Windows no lo ofrece: en versiones anteriores a Windows 11 24H2 o con una tarjeta que Windows deja fuera, como una RTX 20. No hace nada si Windows ya lo ofrece. Desactivado por defecto; se aplica en el próximo inicio.",
         "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
         "setting.object_detail_distance.about": "Escala de distancia del detalle de objetos.",
         "setting.object_detail_distance.label": "Distancia de detalle de objetos",
