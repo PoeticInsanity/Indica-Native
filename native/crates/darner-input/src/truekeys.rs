@@ -5,6 +5,7 @@
 //! Its keys are in `truekeys.ini` in Darner's folder, which it reads again within a second of a change. Darner's own controls are off meanwhile: both
 //! would answer the same key, and hook the same places.
 
+use std::collections::BTreeMap;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -63,6 +64,9 @@ fn begin(game: &Path) -> std::io::Result<()> {
             tracing::info!(file = %file.display(), "keyboard and mouse: the key for nitro has the horn's action with it now, without which it did nothing");
         }
         let turns = turning(boosts.as_ref().unwrap_or(&theirs));
+        if let Some(how) = unlike(&theirs) {
+            tracing::info!(file = %file.display(), "keyboard and mouse: truekeys.ini is not the usual one: {how}");
+        }
         if turns.is_some() {
             tracing::info!(file = %file.display(), "keyboard and mouse: I J K L are the right stick in stores and on screens now");
         }
@@ -74,6 +78,40 @@ fn begin(game: &Path) -> std::io::Result<()> {
     let beside = text_of(&game.join(FILE)).ok();
     tracing::info!(file = %file.display(), taken_over = beside.is_some(), "keyboard and mouse: truekeys.ini is made");
     crate::mnk::save_first(&file, &first(beside, crate::mnk::look_before()))
+}
+
+/// The lines of a file that set something, but for those about the mouse: section, name, and what it says.
+fn lines_of(text: &str) -> BTreeMap<(String, String), String> {
+    let mut section = String::new();
+    let mut lines = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if let Some(name) = line.strip_prefix('[') {
+            section = name.split(']').next().unwrap_or("").trim().to_ascii_lowercase();
+        } else if let Some((name, what)) = line.split_once('=').filter(|_| section != "mouse") {
+            let what = what.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+            lines.insert((section.clone(), name.trim().to_ascii_lowercase()), what);
+        }
+    }
+    lines
+}
+
+/// What sets a player's file apart from the usual one, for the log: a file from an older version, or one that came from somewhere else, has keys that
+/// do nothing, and nobody sees why. `None`: they say the same.
+fn unlike(theirs: &str) -> Option<String> {
+    let (usual, theirs) = (lines_of(USUAL), lines_of(theirs));
+    let of = |(section, name): &(String, String)| format!("[{section}] {name}");
+    let missing: Vec<_> = usual.keys().filter(|key| !theirs.contains_key(*key)).map(of).collect();
+    let other: Vec<_> = usual.iter().filter(|(key, what)| theirs.get(*key).is_some_and(|its| its != *what)).map(|(key, _)| of(key)).collect();
+    if missing.is_empty() && other.is_empty() {
+        return None;
+    }
+    let some = |of: &[String]| match of {
+        [] => String::new(),
+        [some @ .., last] if some.len() < 8 => format!(" ({}{}{last})", some.join(", "), if some.is_empty() { "" } else { ", " }),
+        _ => format!(" ({} …)", of[..8].join(", ")),
+    };
+    Some(format!("of its {} lines {} are missing{} and {} say something else{}", usual.len(), missing.len(), some(&missing), other.len(), some(&other)))
 }
 
 /// A file made before the usual one had it, with the horn's action beside the boost's: alone, as a key of the game's own, the boost does nothing.
@@ -301,6 +339,21 @@ mod tests {
         assert_eq!(value(text, "x"), None);
         assert_eq!(with(text, "x", "3"), "[options]\nx = 1\n[mouse]\nx = 3\n# x = 5\n[groups]\nx = 2\n");
         assert_eq!(value(&with("a = 1", "x", "3"), "x"), Some("3"));
+    }
+
+    #[test]
+    fn the_log_says_how_a_file_differs_from_the_usual_one() {
+        assert_eq!(unlike(USUAL), None);
+        assert_eq!(unlike(&with(USUAL, "sensitivity", "2.50").replace('\n', "\r\n")), None, "the mouse is the player's");
+        let map = USUAL.lines().find(|line| line.starts_with("M = MAP")).expect("the map's key");
+        let total = lines_of(USUAL).len();
+        assert!(total > 50, "{total}");
+        let gone = USUAL.replacen(map, "", 1);
+        let changed = USUAL.replacen(map, "M = SOMETHING", 1);
+        assert!(unlike(&gone).is_some_and(|how| how.starts_with(&format!("of its {total} lines 1 are missing ([")) && how.ends_with("m) and 0 say something else")));
+        assert!(unlike(&changed).is_some_and(|how| how.contains(" 0 are missing and 1 say something else ([") && how.ends_with("m)")));
+        let empty = unlike("").expect("everything is missing");
+        assert!(empty.contains(&format!("{total} are missing (")) && empty.contains(" …)") && empty.len() < 600, "{empty}");
     }
 
     #[test]
