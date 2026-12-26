@@ -133,6 +133,8 @@ pub(super) struct Card {
     pub(super) memory: u64,
     /// (Kept, so that the samplers keep their places.)
     _samplers: Vec<ID3D12RootSignature>,
+    /// The same, met by a pipeline each ([`sampler_places::meet`]).
+    _met: Vec<sampler_places::Met>,
 }
 
 static CARD: OnceLock<Card> = OnceLock::new();
@@ -393,6 +395,15 @@ pub(super) fn make() -> Result<(), String> {
         crate::system::pieces::open_with(&device)?;
         // (Before anything else is made with the device.)
         let samplers = sampler_places::take(&device)?;
+        let met = if said.VendorId == driver_profile::NVIDIA && crate::panels::on_wine() {
+            let began = std::time::Instant::now();
+            let met = sampler_places::meet(&device, &samplers).inspect_err(|e| tracing::warn!("PC renderer: the samplers are not met in their order: {e}"));
+            let met = met.unwrap_or_default();
+            tracing::info!("PC renderer: {} samplers met first, by a pipeline each, in {} ms (NVIDIA under Wine)", met.len(), began.elapsed().as_millis());
+            met
+        } else {
+            Vec::new()
+        };
         // SAFETY: plain creations and queries.
         let (graphics, driver) = unsafe {
             let graphics: ID3D12CommandQueue = match streamline::device_made(&device) {
@@ -409,7 +420,7 @@ pub(super) fn make() -> Result<(), String> {
         if let Some(kind) = *RADEON.get_or_init(|| Radeon::of(said.VendorId, said.DeviceId)) {
             tracing::info!("PC renderer: one of AMD's cards ({kind:?}, {:#06x}): made for with the care its driver wants", said.DeviceId);
         }
-        let _ = CARD.set(Card { device, graphics, memory: said.DedicatedVideoMemory as u64, _samplers: samplers });
+        let _ = CARD.set(Card { device, graphics, memory: said.DedicatedVideoMemory as u64, _samplers: samplers, _met: met });
         return Ok(());
     }
     Err(if refused.is_empty() { "this PC has no graphics card".into() } else { refused.join("; ") })
