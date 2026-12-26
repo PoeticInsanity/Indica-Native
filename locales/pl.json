@@ -1199,6 +1199,8 @@
         "setting.async_compute_enabled.label": "Obliczenia asynchroniczne",
         "setting.bvh_quality.about": "Jakość struktur ray tracingu.",
         "setting.bvh_quality.label": "Struktury ray tracingu",
+        "setting.car_detail_distance.about": "Jak daleko auta zachowują pełne szczegóły, jako część zasięgu z gry (10% do 150%). Gra ma dla aut osobny zasięg, którego nie zmieniają zasięg rysowania ani zasięg szczegółów obiektów. Niższa wartość pomaga najbardziej w walkach i wybuchach z wieloma autami lub wrakami, a mało w zwykłej grze. Przy 50% drobne części wraków znikają wcześniej; od 37,5% dalsze auta mają prostsze światła i listwy; przy 25% i mniej nawet bliskie auta wyglądają kanciasto.",
+        "setting.car_detail_distance.label": "Zasięg szczegółów aut",
         "setting.color_temperature.about": "Ochładza lub ociepla obraz przed interfejsem. Poniżej 0% mniej żółtego i więcej niebieskiego, powyżej 0% odwrotnie; szarości zachowują jasność. 0% to własny wygląd tytułu. Działa od razu i zapisuje się bez restartu.",
         "setting.color_temperature.label": "Temperatura barwowa",
         "setting.crowd_density.about": "Ile osób chodzi po ulicach i siedzi na ławkach i przy straganach, jako część liczby z gry (od 0% do 150%). Mniej ludzi odciąża procesor na ruchliwych ulicach. Działa od razu dla osób, które pojawią się później; te, które już są, zostają, dopóki nie odejdą. Tylko wersja gry 1.0.2.1.",

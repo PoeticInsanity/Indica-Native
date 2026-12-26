@@ -71,6 +71,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | Anisotropic filtering | menu `aniso` | nat-menu (the native program reads `DARNER_ANISO` at its start; the row has to hand it over) |
 | Temporal anti-aliasing | `taa` | works |
 | Draw distance | `draw_distance` | works |
+| Car detail distance | `car_detail_distance` | works (`engine/car_detail.rs`) |
 
 ### World
 

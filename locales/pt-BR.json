@@ -1199,6 +1199,8 @@
         "setting.async_compute_enabled.label": "Computação assíncrona",
         "setting.bvh_quality.about": "Qualidade das estruturas de ray tracing.",
         "setting.bvh_quality.label": "Qualidade de estruturas RT",
+        "setting.car_detail_distance.about": "Até que distância os carros mantêm todos os detalhes, como parte da distância do próprio jogo (10% a 150%). O jogo tem uma distância própria para os carros, que Distância de renderização e Distância de detalhe de objetos não mudam. Diminuir ajuda mais em tiroteios e explosões com muitos carros ou destroços, e pouco no jogo normal. Em 50% as peças soltas pequenas somem antes; a partir de 37,5% os carros distantes têm faróis e frisos mais simples; em 25% ou menos até os carros próximos ficam quadrados.",
+        "setting.car_detail_distance.label": "Distância de detalhe dos carros",
         "setting.color_temperature.about": "Deixa a imagem mais fria ou mais quente, antes da interface. Abaixo de 0% tira amarelo e põe azul; acima de 0%, o contrário; os cinzas mantêm o brilho. 0% é o visual próprio do título. Aplica na hora e salva sem reiniciar.",
         "setting.color_temperature.label": "Temperatura de cor",
         "setting.crowd_density.about": "Quantas pessoas andam pelas ruas e se sentam em bancos e barracas, como parte da quantidade do jogo (0% a 150%). Menos pessoas aliviam a CPU em ruas movimentadas. Vale na hora para as pessoas que aparecerem depois; as que já estão ficam até ir embora. Somente na build 1.0.2.1.",

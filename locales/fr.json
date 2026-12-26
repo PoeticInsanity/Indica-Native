@@ -1203,6 +1203,8 @@
         "setting.async_compute_enabled.label": "Calcul asynchrone",
         "setting.bvh_quality.about": "Qualité des structures de ray tracing.",
         "setting.bvh_quality.label": "Structure ray tracing",
+        "setting.car_detail_distance.about": "Jusqu’à quelle distance les voitures gardent tous leurs détails, en part de celle du jeu (10 % à 150 %). Le jeu a pour les voitures une distance à part, que Distance d'affichage et Distance détails objets ne changent pas. La baisser aide surtout dans les combats et explosions avec beaucoup de voitures ou d’épaves, et peu en jeu normal. À 50 %, les petits débris disparaissent plus tôt ; dès 37,5 %, les voitures lointaines ont des feux et garnitures plus simples ; à 25 % ou moins, même les voitures proches paraissent anguleuses.",
+        "setting.car_detail_distance.label": "Distance détails voitures",
         "setting.color_temperature.about": "Rend l’image plus froide ou plus chaude, avant l’interface. Sous 0 %, moins de jaune et plus de bleu, au-dessus l’inverse ; les gris gardent leur luminosité. 0 % est le rendu d’origine du titre. S’applique immédiatement et s’enregistre sans redémarrer.",
         "setting.color_temperature.label": "Température de couleur",
         "setting.crowd_density.about": "Le nombre de personnes qui marchent dans les rues et s'assoient sur les bancs et aux étals, en part de celui du jeu (0 % à 150 %). Moins de monde allège le CPU dans les rues animées. S'applique aussitôt aux personnes qui arrivent ensuite ; celles déjà là restent jusqu'à leur départ. Version du jeu 1.0.2.1 uniquement.",

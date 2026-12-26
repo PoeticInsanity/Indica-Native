@@ -1203,6 +1203,8 @@
         "setting.async_compute_enabled.label": "Asynchrones Compute",
         "setting.bvh_quality.about": "Qualität der Raytracing-Strukturen.",
         "setting.bvh_quality.label": "Raytracing-Struktur",
+        "setting.car_detail_distance.about": "Wie weit Autos ihre vollen Details behalten, als Anteil an der Reichweite des Spiels (10 % bis 150 %). Das Spiel hat für Autos eine eigene Reichweite, die Sichtweite und Objekt-Detaildistanz nicht ändern. Weniger hilft am meisten bei Kämpfen und Explosionen mit vielen Autos oder Wracks, sonst kaum. Bei 50 % verschwinden kleine lose Wrackteile früher, ab 37,5 % haben entfernte Autos einfachere Lichter und Zierteile, ab 25 % wirken auch nahe Autos kantig.",
+        "setting.car_detail_distance.label": "Auto-Detaildistanz",
         "setting.color_temperature.about": "Macht das Bild vor der Oberfläche kühler oder wärmer. Unter 0 % weniger Gelb und mehr Blau, über 0 % umgekehrt; Grau bleibt gleich hell. 0 % ist das eigene Aussehen des Titels. Wirkt sofort und wird ohne Neustart gespeichert.",
         "setting.color_temperature.label": "Farbtemperatur",
         "setting.crowd_density.about": "Wie viele Menschen durch die Straßen gehen und an Bänken und Ständen sitzen, als Anteil der Menge des Spiels (0 % bis 150 %). Weniger Menschen entlasten die CPU in belebten Straßen. Gilt sofort für die Menschen, die als Nächstes erscheinen; wer schon da ist, bleibt, bis er geht. Nur Spielversion 1.0.2.1.",
