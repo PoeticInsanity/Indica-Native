@@ -614,6 +614,27 @@ fn keep_aside(path: PathBuf, def: &'static Setting, word: &'static str) {
     }
 }
 
+/// The title's own 1P/3P prompt switched the view (`engine::first_person`): F1's row follows it, and the words over the picture say it, as
+/// for F7. The file is left as it is: the prompt is the game's own control, not a choice of the setting. False while the settings are busy on
+/// another thread; the engine asks again at its next update.
+pub(crate) fn follow_first_person() -> bool {
+    let mut guard = match STATE.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return false,
+    };
+    let Some(on) = engine::first_person::take_native_sync() else { return true };
+    if let Some(o) = guard.as_mut().and_then(|s| s.opts.iter_mut().find(|o| o.def.target == Target::FirstPerson)) {
+        o.pick = choice(o.def, if on { "on" } else { "off" }).flatten();
+    }
+    drop(guard);
+    if let Some(words) = words_for_the_view(on) {
+        crate::panels::brief(words);
+    }
+    crate::panels::changed();
+    true
+}
+
 // ---- The engine's own ---------------------------------------------------------------------------------------------------------------------
 
 /// A block of the engine's settings.
