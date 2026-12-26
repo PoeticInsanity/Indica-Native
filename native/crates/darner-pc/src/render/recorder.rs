@@ -2208,8 +2208,8 @@ impl Recorder {
                 words.reserve(count as usize);
             }
             if halves.is_empty() && numbers.is_empty() {
-                // SAFETY: a variable of the engine's, read once for this table.
-                let first = unsafe { get::<u64>(r.engine.views) };
+                // (Read once for this table.)
+                let first = get::<u64>(r.engine.views);
                 for e in 0..count {
                     self.last_view = None;
                     let known = self.tables[n][i].cells.get(e as usize).copied();
@@ -2223,8 +2223,7 @@ impl Recorder {
                             c
                         }
                         Some(c) => {
-                            // SAFETY: the caller's: a record the engine wrote.
-                            let c = unsafe { self.look_up(c.record) };
+                            let c = self.look_up(c.record);
                             self.tables[n][i].cells[e as usize] = c;
                             c
                         }
@@ -2235,8 +2234,8 @@ impl Recorder {
                     } else if c.slot != NONE {
                         r.views.word(c.slot, packed)
                     } else {
-                        // SAFETY: the cell was just looked up for this entry.
-                        let slot = unsafe { self.slot_of_cell(n, i, e, c) };
+                        // (The cell was just looked up for this entry.)
+                        let slot = self.slot_of_cell(n, i, e, c);
                         r.views.word(slot, packed)
                     };
                     words.push(word);
