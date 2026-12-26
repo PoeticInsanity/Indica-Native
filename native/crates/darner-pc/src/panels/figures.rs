@@ -6,7 +6,8 @@ use super::page::*;
 pub(super) struct Figures {
     /// How long a frame took on average in the last second (milliseconds, as all of them here).
     pub(super) frame: Option<f32>,
-    /// How many pictures a second the window shows, if some are generated.
+    pub(super) streamline: Option<crate::render::streamline::Report>,
+    /// Pictures per second including generated ones, from Darner or the SDK.
     pub(super) shown: Option<u32>,
     /// ... on average the slowest hundredth of the frames of the last minute, the slowest thousandth, and the longest.
     pub(super) slow: Option<[f32; 3]>,
@@ -89,7 +90,10 @@ impl Figures {
             p.fill([MARGIN, y], [INSIDE, 0.25], LINE);
             p.fill([MARGIN, y], [INSIDE * part.clamp(0.0, 1.0), 0.25], colour);
         };
-        if let Some(n) = self.shown {
+        if let Some(r) = self.streamline {
+            line(&mut p, "FG requested", format!("{}x", r.requested), TEXT);
+            line(&mut p, "SDK reported", r.summary(), TEXT);
+        } else if let Some(n) = self.shown {
             line(&mut p, "with generated ones", format!("{n} fps"), TEXT);
         }
         if let Some([hundredth, thousandth, longest]) = self.slow {

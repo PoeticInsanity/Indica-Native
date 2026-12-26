@@ -399,9 +399,11 @@ impl State {
         }
         super::lead::whole(marked);
         done?;
-        let between = if through { streamline::after_present() } else { 0 };
-        (0..between).for_each(|_| frames::given(true));
-        frames::given(false);
+        if through {
+            streamline::after_present();
+        } else {
+            frames::given(false);
+        }
         self.shown += 1;
         frames::shown();
         Ok(())

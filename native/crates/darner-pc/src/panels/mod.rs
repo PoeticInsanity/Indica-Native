@@ -496,7 +496,11 @@ impl Panels {
             self.next = Some(now + Self::FIGURES);
             let all = figures == 2;
             let mut numbers = Figures::of_frames(&render::frames::last_minute());
-            numbers.shown = render::frames::with_generated();
+            numbers.streamline = render::streamline::report();
+            numbers.shown = match numbers.streamline {
+                Some(r) => r.sdk.map(|(pictures, _)| pictures),
+                None => render::frames::with_generated(),
+            };
             if all || limits {
                 self.load.get_or_insert_with(Load::default).fill(&mut numbers, now);
             }

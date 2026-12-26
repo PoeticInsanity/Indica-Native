@@ -78,6 +78,19 @@ fn generated_pictures_have_a_line_while_there_are_any() {
 }
 
 #[test]
+fn f3_separates_the_request_from_the_sdk_count() {
+    let mut facts = facts();
+    for (sdk, expected) in [(Some((120, 60)), "2.0x  120 FPS"), (None, "N/A")] {
+        facts.numbers.streamline = Some(render::streamline::Report { requested: 3, sdk });
+        let stats = facts.stats(&Look::default());
+        let rows = values(&stats.rows);
+        assert!(rows.contains(&("FG REQUESTED", "3x")));
+        assert!(rows.contains(&("SDK REPORTED", expected)));
+        assert!(!rows.iter().any(|(label, _)| *label == "WITH FRAME GEN"));
+    }
+}
+
+#[test]
 fn only_what_is_known_has_a_line() {
     let look = Look::default();
     let all = facts().stats(&look);

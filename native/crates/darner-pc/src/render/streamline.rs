@@ -25,6 +25,9 @@ use super::nvidia_files;
 
 #[path = "../../../../../crates/darner-gpu/src/slfg/abi.rs"]
 mod abi;
+#[path = "streamline_count.rs"]
+mod count;
+pub(crate) use count::Report;
 
 const INTERPOSER: &str = "sl.interposer.dll";
 /// What it loads from its own folder for generated pictures.
@@ -267,12 +270,20 @@ pub(crate) fn status() -> String {
 /// What it does now, for the row "Frame generation"; none: it is not the one who does it.
 pub(super) fn does() -> Option<String> {
     live().then(|| {
-        let state = held(&STATE);
-        match () {
-            () if state.on => format!("Frame generation: {}x, by Streamline", state.generated + 1),
-            () if state.focus.held => "Frame generation (Streamline) rests while another window is in front".into(),
-            () if state.calm.waits() => "Frame generation (Streamline) begins when the world has settled".into(),
-            () => "Frame generation (Streamline) waits for a frame of the world".into(),
+        let mut state = held(&STATE);
+        match state.counter.report(Instant::now()) {
+            Some(r) => format!(
+                "Streamline: {}x requested, SDK reports {}",
+                r.requested,
+                r.multiplier()
+            ),
+            None if state.focus.held => {
+                "Frame generation (Streamline) rests while another window is in front".into()
+            }
+            None if state.calm.waits() => {
+                "Frame generation (Streamline) begins when the world has settled".into()
+            }
+            None => "Frame generation (Streamline) waits for a frame of the world".into(),
         }
     })
 }
@@ -744,7 +755,7 @@ struct State {
     troubles: u32,
     presents: u64,
     with: u64,
-    shown: u64,
+    counter: count::Counter,
     status: u32,
     /// It said that the card's memory is full, and the log has it.
     full: bool,
@@ -763,7 +774,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     troubles: 0,
     presents: 0,
     with: 0,
-    shown: 0,
+    counter: count::Counter::new(),
     status: 0,
     full: false,
 });
@@ -972,10 +983,12 @@ impl State {
             tracing::info!("Streamline: it makes up to {} pictures to a frame here ({})", self.most, abi::result_name(code));
             tries(|t| t.pictures += 1);
         }
+        let requested = count;
         let count = count.min(self.most);
         let retain = generate::asked_of_streamline() > 0;
         let lets_go = count == 0 && !retain && self.retained;
         if count == self.generated && !lets_go {
+            self.counter.request(requested);
             return Ok(());
         }
         let (mut made, mut code) = (count, self.set(f, count, retain, size));
@@ -996,6 +1009,7 @@ impl State {
         }
         tracing::info!("Streamline: frame generation {} ({})", if made > 0 { format!("on, {}x", made + 1) } else { format!("off, {why}") }, abi::result_name(code));
         (self.on, self.generated) = (made > 0, made);
+        self.counter.request(requested);
         self.retained |= made > 0;
         Ok(())
     }
@@ -1019,17 +1033,26 @@ pub(super) fn generated() -> u32 {
     if state.on { state.generated } else { 0 }
 }
 
-/// After the present: so many pictures it put between this frame and the last.
-pub(super) fn after_present() -> u32 {
-    let Some(f) = FUNCTIONS.get().filter(|_| live()) else { return 0 };
+/// The panel and the menu read the same rolling second.
+pub(crate) fn report() -> Option<Report> {
+    if !live() {
+        return None;
+    }
+    held(&STATE).counter.report(Instant::now())
+}
+
+/// Read the SDK once per active present.
+pub(super) fn after_present() {
+    let Some(f) = FUNCTIONS.get().filter(|_| live()) else {
+        return;
+    };
     let mut state = held(&STATE);
     if !state.on {
-        return 0;
+        return;
     }
     let mut said = abi::DlssgState::default();
     // SAFETY: a structure to fill.
     let code = unsafe { (f.get_state)(&abi::ViewportHandle::new(0), &mut said, std::ptr::null()) };
-    state.shown += u64::from(said.num_frames_actually_presented);
     if code == abi::RESULT_WARN_OUT_OF_VRAM && !state.full {
         state.full = true;
         tracing::info!("Streamline: it says that the card's memory is full; it goes on");
@@ -1043,14 +1066,16 @@ pub(super) fn after_present() -> u32 {
     state.status = said.status;
     if let Err(why) = went {
         state.trouble(&why);
-        return 0;
+        state.counter.invalidate();
+        return;
     }
     state.troubles = 0;
     if state.with >= u64::from(ENOUGH) {
         tries(|t| t.pictures = 0);
     }
-    // (How many it showed it does not say on every card: its number stays 1 on some. What it was asked for is what counts, then.)
-    said.num_frames_actually_presented.saturating_sub(1).max(state.generated)
+    state
+        .counter
+        .record(Instant::now(), said.num_frames_actually_presented);
 }
 
 /// The window's buffers are about to be made anew or to go.
@@ -1062,6 +1087,7 @@ pub(super) fn off() {
             tracing::info!("Streamline: frame generation off, the window's buffers change ({})", abi::result_name(code));
         }
         (state.on, state.generated, state.retained, state.earlier) = (false, 0, false, None);
+        state.counter.request(0);
         state.kept.clear();
     }
 }
@@ -1070,9 +1096,11 @@ pub(super) fn off() {
 pub(super) fn line() -> Option<String> {
     live().then(|| {
         let mut state = held(&STATE);
-        let [presents, with, shown] = [state.presents, state.with, state.shown];
-        state.shown = 0;
-        format!("Streamline: {presents} presents, {with} with what pictures are made of; {shown} shown by its own count since the last line; now {}x, status {:#x}", state.generated + 1, state.status)
+        let [shown, base] = state.counter.take_interval();
+        format!(
+            "Streamline: {} presents, {} with what pictures are made of; {shown} shown by its own count over {base} active presents since the last line; configured {}x, status {:#x}",
+            state.presents, state.with, state.generated + 1, state.status
+        )
     })
 }
 

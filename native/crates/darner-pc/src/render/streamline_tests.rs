@@ -213,7 +213,8 @@ fn another_window_in_front_holds_it_and_two_presents_bring_it_back() {
 #[test]
 fn without_it_nothing_is_wanted_of_it_and_nothing_changes() {
     assert!(!live() && !has_reflex() && !needs_reflex() && !on() && !is_over());
-    assert_eq!((wants(), after_present(), does(), line()), (0, 0, None, None));
+    after_present();
+    assert_eq!((wants(), report(), does(), line()), (0, None, None, None));
     // It cannot be left alone before it is there.
     retire("a test");
     assert!(!is_over());
