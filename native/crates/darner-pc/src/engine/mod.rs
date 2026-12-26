@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicUsize;
 use darner_game::hooks::{Function, Hooks};
 
 pub mod budget;
+pub mod car_detail;
 pub mod crowds;
 pub mod cutscene_bars;
 pub mod finer;
@@ -91,6 +92,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         first_person::install(base, hooks)?;
         view_angle::install(base)?;
         crowds::install(base, hooks)?;
+        car_detail::install(base, hooks)?;
         rain_range::install(base, hooks)?;
         reflection_tiles::install(base, hooks)?;
         weathers::install(base)?;
