@@ -220,6 +220,11 @@ fn screen(of: HWND, otherwise: u32) -> (HMONITOR, RECT, RECT) {
     }
 }
 
+/// The screen it opens on, and what the taskbar leaves of that.
+fn begins_on() -> (RECT, RECT) {
+    super::screens::first().map_or_else(|| { let s = screen(std::ptr::null_mut(), MONITOR_DEFAULTTOPRIMARY); (s.1, s.2) }, |s| (s.all, s.free))
+}
+
 fn picture() -> [i32; 2] {
     let packed = PICTURE.load(Acquire);
     [(packed >> 32) as i32, packed as u32 as i32]
@@ -229,7 +234,7 @@ fn ordinary_place(of: HWND) -> RECT {
     let mut frame = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     // SAFETY: a plain question.
     unsafe { AdjustWindowRectEx(&mut frame, ORDINARY, 0, 0) };
-    place(picture(), &screen(of, MONITOR_DEFAULTTOPRIMARY).2, size(&frame))
+    place(picture(), &(if of.is_null() { begins_on().1 } else { screen(of, MONITOR_DEFAULTTOPRIMARY).2 }), size(&frame))
 }
 
 fn move_to(window: HWND, r: &RECT, more: SET_WINDOW_POS_FLAGS) {
@@ -342,7 +347,7 @@ extern "system" fn create(
 ) -> HWND {
     shows(crate::render::meant_for([width as u32, height as u32]));
     let whole = BEGINS_WHOLE.load(Acquire);
-    let at = if whole { screen(std::ptr::null_mut(), MONITOR_DEFAULTTOPRIMARY).1 } else { ordinary_place(std::ptr::null_mut()) };
+    let at = if whole { begins_on().0 } else { ordinary_place(std::ptr::null_mut()) };
     let [w, h] = size(&at);
     let style = if whole { BARE } else { ORDINARY };
     let none = std::ptr::null_mut();

@@ -752,6 +752,19 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: Some("DARNER_ADAPTER"),
     },
+    // Which screen the window opens on (`crate::system::screens`).
+    Start {
+        key: "monitor",
+        store: Store::Menu,
+        values: &[
+            ("", "menu.choice.auto"),
+            ("#1", "look.start.monitor.one"),
+            ("#2", "look.start.monitor.one"),
+            ("#3", "look.start.monitor.one"),
+            ("#4", "look.start.monitor.one"),
+        ],
+        first: None,
+    },
     Start {
         key: "sharpener",
         store: Store::Menu,

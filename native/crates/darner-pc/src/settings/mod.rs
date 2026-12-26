@@ -121,7 +121,7 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
         Target::CrowdDensity | Target::TrafficDensity => part(text, 0.0, 1.5),
         Target::CarDetailDistance => part(text, f64::from(engine::car_detail::LEAST), f64::from(engine::car_detail::MOST)),
         // (Darner's variables take any number of these.)
-        Target::Ours(Ours::Adapter) => text.trim_start_matches('#').parse().ok().filter(|n| (1.0..=16.0).contains(n)),
+        Target::Ours(Ours::Adapter | Ours::Monitor) => text.trim_start_matches('#').parse().ok().filter(|n| (1.0..=16.0).contains(n)),
         Target::Ours(Ours::Pace) if text.parse::<u32>().is_ok() => text.parse().ok().filter(|n| (0.0..=64.0).contains(n)),
         Target::Ours(Ours::PreloadWorkers) if text.parse::<u32>().is_ok() => text.parse().ok().filter(|n| (0.0..=64.0).contains(n)),
         Target::Ours(Ours::PauseIdle) if text.parse::<u32>().is_ok() => text.parse().ok(),
@@ -436,6 +436,7 @@ fn tell(o: &Opt) {
 fn tell_ours(what: Ours, value: Option<f64>) {
     match what {
         Ours::Adapter => crate::render::choose_card(value.map(|v| v as usize)),
+        Ours::Monitor => crate::system::screens::choose(value.map(|v| v as usize)),
         Ours::Pace => crate::render::refresh::set_pace(value.unwrap_or(0.0) as i32),
         Ours::DarkTitle => crate::system::comfort::dark_title(value.filter(|&v| v < 2.0).map(|v| v != 0.0)),
         Ours::KeepAwake => crate::system::comfort::keep_awake(value != Some(0.0)),
@@ -1220,6 +1221,8 @@ mod tests {
             ("draw_distance", "50%", Some(0.5)),
             ("adapter", "#2", Some(2.0)),
             ("adapter", "0", None),
+            ("monitor", "#2", Some(2.0)),
+            ("monitor", "", None),
             ("pace", "auto", Some(-1.0)),
             ("pace", "8", Some(8.0)),
             ("pause_idle", "90", Some(90.0)),

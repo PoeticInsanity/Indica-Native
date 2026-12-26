@@ -54,6 +54,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | NVIDIA Frame Warp | `frame_warp` | nat-hud |
 | Frame Warp reach | `frame_warp_reach` | nat-hud |
 | GPU | menu `adapter` | works, from the next start |
+| Monitor | menu `monitor` | works, from the next start: the window, HDR and the window of the preparation open there; one that is unplugged leaves the main one (`system/screens.rs`) |
 
 ### Upscaler
 

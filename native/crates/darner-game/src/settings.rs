@@ -132,6 +132,8 @@ pub enum Target {
 pub enum Ours {
     /// The card to draw with, by its place in the list of them (1 to 4).
     Adapter,
+    /// The screen the window opens on, by its place in the list of them (1 to 4).
+    Monitor,
     /// Every frame of the world stays for so many refreshes of the screen: 0 off, -1 as few as it keeps up with.
     Pace,
     /// The window's title bar: 0 bright, 1 dark, 2 as Windows has it.
@@ -264,6 +266,7 @@ impl Ours {
     pub const fn usual(self) -> &'static str {
         match self {
             Ours::Adapter => "Windows' choice",
+            Ours::Monitor => "Windows' main one",
             Ours::DarkTitle => "auto",
             Ours::KeepAwake | Ours::PauseBars | Ours::CutsceneBars => "on",
             Ours::AspectRatio => "16:9",
@@ -1596,6 +1599,15 @@ pub const SETTINGS: &[Setting] = &[
         &[c("#1", 1.0), c("#2", 2.0), c("#3", 3.0), c("#4", 4.0)],
         When::Start("everything is made with the card"),
         Some("DARNER_ADAPTER"),
+    ),
+    ours(
+        "monitor",
+        "Monitor",
+        "Which screen the game opens on; the main one if that is not there.",
+        Ours::Monitor,
+        &[c("#1", 1.0), c("#2", 2.0), c("#3", 3.0), c("#4", 4.0)],
+        When::Start("the window opens there"),
+        None,
     ),
     ours(
         "pace",

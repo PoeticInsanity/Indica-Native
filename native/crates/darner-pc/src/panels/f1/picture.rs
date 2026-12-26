@@ -253,5 +253,17 @@ pub(super) fn value_name(key: &str, value: &str, name: &'static str) -> String {
             None => crate::panels::f1::base::core::i18n::format("look.start.adapter.none", &[&n]),
         };
     }
+    if key == "monitor"
+        && let Some(n) = value.strip_prefix('#').and_then(|n| n.parse::<usize>().ok())
+    {
+        use crate::panels::f1::base::core::i18n::format;
+        return match crate::system::screens::all().get(n.wrapping_sub(1)) {
+            Some(screen) => {
+                let [w, h] = screen.size();
+                format(if screen.main() { "look.start.monitor.main" } else { "look.start.monitor.there" }, &[&n, &w, &h])
+            }
+            None => format("look.start.monitor.none", &[&n]),
+        };
+    }
     extra::name(name).to_owned()
 }
