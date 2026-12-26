@@ -1422,6 +1422,8 @@ struct Landing {
     step: usize,
     step_at: Instant,
     ground: Option<(f32, Instant)>,
+    /// Where it was put last.
+    held: Option<[f32; 3]>,
 }
 
 /// Heights tried while the ground loads, and how long each.
@@ -1878,13 +1880,35 @@ fn start_landing(t: &mut Thread, c: &Ctx, x: f32, y: f32) -> &'static str {
     let now = Instant::now();
     tracing::info!(from = format_args!("{:.0} {:.0}", home[0], home[1]), to = format_args!("{x:.0} {y:.0}"), car = c.veh.is_some(), "trainer: a teleport begins");
     ent(N::FreezeEntityPosition, e, &[1]);
-    t.landing = Some(Landing { e, car: c.veh.is_some(), x, y, home, started: now, step: 0, step_at: now, ground: None });
+    t.landing = Some(Landing { e, car: c.veh.is_some(), x, y, home, started: now, step: 0, step_at: now, ground: None, held: None });
     "trainer.done.teleporting"
 }
 
 fn put(e: [u64; 2], at: [f32; 3]) {
     let p = v3(at);
     ent(N::SetEntityCoords, e, &[p[0], p[1], 0, 1, 1, 0, f(-1.0)]);
+}
+
+/// Keeps `e` at `at` through the updates of a teleport: it is put there when that is another place than the last (`held`), or when it is not there any
+/// more. The title's scripts set a place once and wait. To set it anew at each update, several a frame for two seconds, had the engine do all that a
+/// move across the map brings each time. (A player's game ended four times within seconds of leaving the map, its memory come to harm, and they
+/// had teleported; that this was the reason is not proven.)
+fn hold(e: [u64; 2], at: [f32; 3], held: &mut Option<[f32; 3]>) {
+    let here = ent(N::GetEntityCoords, e, &[0]).map(|r| to_v3(&r));
+    if must_put(*held, at, here) {
+        put(e, at);
+        *held = Some(at);
+    }
+}
+
+/// Whether what is to be kept at `at` has to be put there, `held` the place it was put at last and `here` where it is.
+fn must_put(held: Option<[f32; 3]>, at: [f32; 3], here: Option<[f32; 3]>) -> bool {
+    /// How far it may be off: a person's place is that of the hips, a vehicle's its middle, and what is held gives a little.
+    const ASIDE: f32 = 2.0;
+    const UP: f32 = 4.0;
+    let same = held.is_some_and(|last| last.iter().zip(&at).all(|(a, b)| (a - b).abs() < 0.05));
+    let there = here.is_some_and(|here| (here[0] - at[0]).hypot(here[1] - at[1]) <= ASIDE && (here[2] - at[2]).abs() <= UP);
+    !(same && there)
 }
 
 fn clear_wanted(c: &Ctx) {
@@ -2077,7 +2101,7 @@ fn landing_step(t: &mut Thread, now: Instant) {
         l.ground = Some((ground, since));
         let req = v3([l.x, l.y, ground]);
         call(N::RequestCollisionAtCoord, &[req[0], req[1]]);
-        put(l.e, [l.x, l.y, ground + up]);
+        hold(l.e, [l.x, l.y, ground + up], &mut l.held);
         if now.duration_since(since) >= LANDING_SETTLE {
             let z = match water(l.x, l.y, ground + 3.0).filter(|h| *h > ground + 0.3) {
                 Some(h) => h + if l.car { up } else { 0.5 },
@@ -2110,7 +2134,7 @@ fn landing_step(t: &mut Thread, now: Instant) {
     }
     let req = v3([l.x, l.y, h]);
     call(N::RequestCollisionAtCoord, &[req[0], req[1]]);
-    put(l.e, [l.x, l.y, h]);
+    hold(l.e, [l.x, l.y, h], &mut l.held);
     if let Some(z) = probe(l.x, l.y) {
         l.ground = Some((z, now));
     }
@@ -2463,6 +2487,22 @@ mod tests {
 
     /// Each merged row: held rows' picks are switches, other rows' actions; none is under
     /// two rows, and every pick has its name in English.
+    #[test]
+    fn a_teleport_sets_a_place_once_and_again_only_when_it_is_lost() {
+        let at = [120.0, -340.0, 40.0];
+        // The first time, and at the next height.
+        assert!(must_put(None, at, Some(at)));
+        assert!(must_put(Some(at), [120.0, -340.0, 140.0], Some(at)));
+        // Held there, a little off as the engine counts it: nothing to do.
+        assert!(!must_put(Some(at), at, Some([120.3, -340.2, 41.0])));
+        // Fallen, pushed aside, or nobody knows where it is.
+        assert!(must_put(Some(at), at, Some([120.0, -340.0, 20.0])));
+        assert!(must_put(Some(at), at, Some([130.0, -340.0, 40.0])));
+        assert!(must_put(Some(at), at, None));
+        // The ground is found a little higher.
+        assert!(must_put(Some([120.0, -340.0, 6.0]), [120.0, -340.0, 6.4], Some([120.0, -340.0, 6.0])));
+    }
+
     #[test]
     fn merged_rows_are_rows_of_options_that_exist() {
         let mut seen = std::collections::HashSet::new();
