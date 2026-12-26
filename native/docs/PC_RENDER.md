@@ -704,7 +704,8 @@ While we make pictures between the engine's, the driver takes each present of th
 (Telling it of the window's queue, or marking the presents on it, does not help: v2026.12.24.04, driver of an RTX 5070.) How long a tick waits is our own
 reckoning then (`render/lead.rs`), and the driver's low latency mode is off for as long. A tick begins sooner than the card is through with the frame
 before, by a lead that follows how early the lists were and how much that varies; a frame takes no longer than 1.75 times what lies between two frames; and
-ticks are kept as far apart as the card works on a frame. At 2560x1440 (RTX 5070, DLAA, 2x) over the city: 74.0 to 45.7 ms from the tick until the card is
+ticks are kept as far apart as the card works on a frame. A frame the card is through with before it is handed over counts as well: left out, the next
+tick waited for one frame too many, and the card stood, again and again. At 2560x1440 (RTX 5070, DLAA, 2x) over the city: 74.0 to 45.7 ms from the tick until the card is
 through, for 38.2 to 36.5 frames of the engine's a second. While Streamline makes the pictures its own sleep is asked. On a card that is not NVIDIA's
 there is no wait, as before.
 
