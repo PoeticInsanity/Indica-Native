@@ -266,6 +266,9 @@ The engine has one object for that (its "device" for the game's files) and calls
 never asked for.
 
 - **Paths** all go through one function of the engine's. The game knows two drives: `g:` is its folder, `t:` the folder for what it needs for a while.
+  The player's own drives may have the same letters, and Darner's data may be on one: `storage` (the game's photos and settings) is where the game was
+  told, on any drive. The phone's camera lists that folder first and says "Your game hasn't saved properly" if it cannot: it is made when it went, and
+  the log says why when that does not help ("the game's own folder ... could not be listed").
 - **Files** stay open once opened. Any number of threads read one at once, each at its own place and with a handle of its own that is not opened for
   overlapped reads: the reading thread itself waits for the drive. Windows leaves an overlapped read of bytes it has not got in memory to a few threads
   of its own, and those get no turn while the game keeps the processor busy: a read took 1.1 ms then instead of 0.2 (i5-12400F, NVMe). Every read has

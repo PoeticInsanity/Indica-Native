@@ -12,10 +12,10 @@ use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_HANDLE_EOF, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_HANDLE_EOF, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, SetLastError};
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileAttributesW,
-    GetFileInformationByHandle, INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, ReadFile,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FindFirstFileW, GetFileAttributesW,
+    GetFileInformationByHandle, INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, ReadFile, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::IO::OVERLAPPED;
 use windows_sys::Win32::System::Threading::SetEvent;
@@ -42,6 +42,20 @@ impl Drive {
 /// The game's own (`g`), and the one for what it needs only for a while (`t`).
 static DRIVES: OnceLock<[Drive; 2]> = OnceLock::new();
 
+/// The folder for what the game keeps besides its saves (its photos and settings), without a separator at its end. The engine is told where that is on
+/// this machine ([`super::title::folder`]) and names it so: on a drive `G:` of the player's it is not in the game's folder.
+static KEPT: OnceLock<String> = OnceLock::new();
+
+fn kept() -> &'static str {
+    KEPT.get().map_or("", |kept| kept)
+}
+
+/// Whether a path is that folder's (`kept`) or of something in it.
+fn is_kept(kept: &str, path: &str) -> bool {
+    let rest = path.get(..kept.len()).filter(|start| !kept.is_empty() && start.eq_ignore_ascii_case(kept)).map(|_| &path[kept.len()..]);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+}
+
 /// How many words the engine has room for in a path, with its end.
 const ROOM: usize = 256;
 
@@ -53,9 +67,10 @@ fn spelled(path: &str) -> String {
 }
 
 /// Where that is on this machine.
-fn real(drives: &[Drive], spelled: &str) -> Vec<u16> {
+fn real(drives: &[Drive], kept: &str, spelled: &str) -> Vec<u16> {
     let bare = [r"\??\", r"\\?\", r"\?\"].iter().find_map(|start| spelled.strip_prefix(start)).unwrap_or(spelled);
     let drive = match bare.as_bytes() {
+        _ if is_kept(kept, bare) => None,
         [letter, b':', ..] => drives.iter().find(|drive| drive.letter == letter.to_ascii_lowercase()),
         _ => None,
     };
@@ -396,7 +411,7 @@ unsafe fn path_of(path: *const c_char) -> Option<String> {
 /// The engine wants a path as Windows has it, into its room of [`ROOM`] words.
 extern "system" fn path(out: *mut u16, path: *const c_char) -> *mut u16 {
     // SAFETY: the engine's text.
-    let mut there = unsafe { path_of(path) }.map(|path| real(drives(), &path)).unwrap_or_default();
+    let mut there = unsafe { path_of(path) }.map(|path| real(drives(), kept(), &path)).unwrap_or_default();
     if there.len() >= ROOM {
         said(format_args!("a path is too long for the engine: {}", String::from_utf16_lossy(&there)));
         there.clear();
@@ -413,6 +428,7 @@ pub(super) fn imports() -> Vec<Ours> {
     const STREAMS: &str = "api-ms-win-crt-stdio-l1-1-0.dll";
     vec![
         ("api-ms-win-core-file-l1-1-0.dll", "GetFileAttributesA", attributes as *const () as usize),
+        ("api-ms-win-core-file-l1-1-0.dll", "FindFirstFileW", first_in as *const () as usize),
         (NAMES, "_wstat64", about as *const () as usize),
         (NAMES, "remove", remove as *const () as usize),
         (STREAMS, "fopen", open_stream as *const () as usize),
@@ -438,7 +454,7 @@ macro_rules! of_c {
 
 /// Where a file with this name is, with an end.
 fn there(name: &str) -> Vec<u16> {
-    let there = real(drives(), &spelled(name));
+    let there = real(drives(), kept(), &spelled(name));
     listed(format_args!("{name}, past the engine: {}", String::from_utf16_lossy(&there)));
     there.into_iter().chain([0]).collect()
 }
@@ -478,16 +494,40 @@ extern "C" fn open_stream(name: *const c_char, how: *const c_char) -> Stream {
 extern "system" fn attributes(path: *const c_char) -> u32 {
     // SAFETY: the engine's text.
     let Some(path) = (unsafe { path_of(path) }) else { return INVALID_FILE_ATTRIBUTES };
-    let there: Vec<u16> = real(drives(), &path).into_iter().chain([0]).collect();
+    let there: Vec<u16> = real(drives(), kept(), &path).into_iter().chain([0]).collect();
     // SAFETY: a path with its end.
     unsafe { GetFileAttributesW(there.as_ptr()) }
+}
+
+/// The engine begins to list a folder. It does so for the phone's camera with the one for its photos, and says that the game "hasn't saved properly" when
+/// that cannot be listed: that folder is made if it went, and the log says why if it is of no use.
+extern "system" fn first_in(name: *const u16, out: *mut WIN32_FIND_DATAW) -> HANDLE {
+    // SAFETY: the engine's text and its room.
+    let first = || unsafe { FindFirstFileW(name, out) };
+    let found = first();
+    if found != INVALID_HANDLE_VALUE {
+        return found;
+    }
+    let why = io::Error::last_os_error();
+    // SAFETY: the engine's text.
+    let path = unsafe { wide(name) };
+    if !is_kept(kept(), &path) {
+        // SAFETY: the engine may ask for it.
+        unsafe { SetLastError(why.raw_os_error().unwrap_or_default() as u32) };
+        return found;
+    }
+    let made = std::fs::create_dir_all(kept());
+    let found = first();
+    let now = if found == INVALID_HANDLE_VALUE { "still not" } else { "now it can be" };
+    said(format_args!("the game's own folder {path} could not be listed: {why}; made anew ({made:?}), {now}"));
+    found
 }
 
 /// Opens a file for good. Nothing: there is none.
 fn opened(path: *const c_char) -> *const GameFile {
     // SAFETY: the engine's text.
     let Some(path) = (unsafe { path_of(path) }) else { return std::ptr::null() };
-    let there: Vec<u16> = real(drives(), &path).into_iter().chain([0]).collect();
+    let there: Vec<u16> = real(drives(), kept(), &path).into_iter().chain([0]).collect();
     let file = match File::open(&there, &path) {
         Ok(file) => file,
         // (It asks for many that are not there, by names a part of the game may have.)
@@ -574,7 +614,8 @@ extern "system" fn end() {}
 
 /// # Safety
 /// `base` is where the game's program is mapped, of the build this is for, and nothing of it runs yet.
-pub(super) unsafe fn install(base: usize, folder: &Path, temporary: &Path) -> Result<(), String> {
+pub(super) unsafe fn install(base: usize, folder: &Path, temporary: &Path, storage: &Path) -> Result<(), String> {
+    _ = KEPT.set(spelled(&storage.to_string_lossy()).trim_end_matches('\\').to_owned());
     if DRIVES.set([Drive::new(b'g', folder), Drive::new(b't', temporary)]).is_err() {
         return Err("the game's files are installed already".into());
     }

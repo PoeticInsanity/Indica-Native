@@ -199,7 +199,7 @@ pub unsafe fn install(hash: &str, base: usize, game: Game) -> Result<(), String>
     // SAFETY: the build all of these are for, by its hash.
     unsafe {
         window::watched(base);
-        files::install(base, &game.folder, &game.temporary)?;
+        files::install(base, &game.folder, &game.temporary, &game.storage)?;
         streams::install(base)?;
         services::install(base, game)?;
         memory::install(base)?;
