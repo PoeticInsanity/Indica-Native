@@ -387,9 +387,10 @@ impl Slots {
         self.buckets.iter().flatten().find(|i| i.guid == guid).map(|i| i.firearm)
     }
 
-    /// Whether the item `guid` is thrown: it has ammo and doesn't shoot.
+    /// Whether the item `guid` in the hand is thrown: it has ammo and doesn't shoot, or it isn't among
+    /// the carried weapons (what a scene hands the player, like a ball).
     pub fn thrown(&self, guid: (u64, u64)) -> bool {
-        self.buckets.iter().flatten().any(|i| i.guid == guid && i.ammo != 0 && !i.firearm)
+        self.buckets.iter().flatten().find(|i| i.guid == guid).is_none_or(|i| i.ammo != 0 && !i.firearm)
     }
 
     /// The item `guid` for the log: weapon hash, whether it shoots, ammo type and key.
@@ -577,7 +578,7 @@ mod tests {
         let mut s = Slots::new();
         (s.buckets[0], s.buckets[1], s.buckets[4]) = (alloc::vec![bat], alloc::vec![pistol], alloc::vec![grenade]);
         assert_eq!([bat, grenade, pistol].map(|i| s.thrown(i.guid)), [false, true, false]);
-        assert!(!s.thrown((99, 9)), "not among the carried ones: not known");
+        assert!(s.thrown((99, 9)), "a scene's, not among the carried ones");
     }
 
     #[test]
