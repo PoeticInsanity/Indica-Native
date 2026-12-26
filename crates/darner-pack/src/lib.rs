@@ -275,7 +275,8 @@ fn by_program<R>(hash: u64, f: impl FnOnce() -> R) -> R {
 }
 
 /// Whether program `hash` has a raw form: for Ray Reconstruction, which wants every ray of a frame as it is, the reflections' rays get numbers of
-/// their own for each pixel and frame, and none is left out (`emit::with_raw_rays`; from VODKA, by Beer, GPL-3.0-or-later).
+/// their own for each pixel and frame, and none is left out (`emit::with_raw_rays`; from VODKA, by Beer, GPL-3.0-or-later). The programs of the
+/// light have one whose random numbers go through their places in order.
 pub fn has_raw(hash: u64) -> bool {
     emit::has_raw_rays(hash) || ours::has_raw(hash)
 }
@@ -1060,6 +1061,14 @@ mod tests {
         let all = [0xfd83_93c7_f4e0_e3da, 0x0494_59e0_c78e_0d50, 0x1127_6d0c_8bbe_180a, 0x03e3_e267_83a5_799b, 0xf0c9_1b4d_2578_f5bf];
         assert!(all.into_iter().all(has_raw) && !has_raw(1));
         assert!(ours::raw_differs(all[4]));
+        let light = [
+            0x1171_43a2_78e9_a631, 0x1990_de5f_0da4_0d2e, 0x20b2_9129_b7ef_19a1, 0x280c_a1bc_1c66_1b09, 0x2dc3_64df_5d32_78b8,
+            0x39f0_e9ae_b156_a61c, 0x4ffb_e3ba_14ce_55f2, 0x50d8_d611_c254_e5ed, 0x6a6b_a6d6_4dfa_b671, 0x6edb_bef1_8c70_bf09,
+            0x6f21_79fb_967a_d15a, 0x6f62_5801_5564_a908, 0x743d_2704_6a43_14fb, 0x940c_2635_dc13_12f4, 0xb538_852f_58c9_9307,
+            0xc940_b98b_5601_d7a8, 0xd0e2_a82c_01b3_fdf1, 0xd19c_3feb_e49c_9d35, 0xdcfe_cfae_48dc_eed5, 0xfbfc_d5cf_080a_1ed0,
+            0xfd6b_ee80_8eca_9976,
+        ];
+        assert!(light.into_iter().all(has_raw));
     }
 
     /// All of ours name structures that can be read, and say what they bind.
