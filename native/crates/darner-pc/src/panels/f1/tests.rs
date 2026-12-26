@@ -138,6 +138,8 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     assert!(!input_with_state(0, 0, &[]) && overlay::painted((output[0], output[1])).is_none());
     assert!(press(TOGGLE) && menu_open());
 
+    tools::list_clicks();
+
     let pictures = std::env::var_os("DARNER_TEST_PICTURES").map(PathBuf::from);
     for page in 0..12 {
         let pane = overlay::painted((output[0], output[1])).expect("the menu can be painted");

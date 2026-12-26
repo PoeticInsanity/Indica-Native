@@ -322,6 +322,24 @@ const DELETE: usize = 2;
 const ONE_BACK: usize = 3;
 
 impl Page {
+    /// Pick a displayed row, skipping the placeholder just as the arrow keys do.
+    pub(super) fn pick(&mut self, row: usize) -> bool {
+        match self {
+            Page::All { names, at } => {
+                if row > names.len().max(1) + 1 || (names.is_empty() && row == 1) {
+                    return false;
+                }
+                *at = row;
+            }
+            Page::One { at, armed, .. } if row <= ONE_BACK => {
+                *armed &= *at == row;
+                *at = row;
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// The first page, with the presets of the folder.
     pub(super) fn open() -> Page {
         Page::All { names: folder().map(|d| list(&d)).unwrap_or_default(), at: 0 }

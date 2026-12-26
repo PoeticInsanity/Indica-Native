@@ -244,6 +244,29 @@ pub(super) fn list_view(s: &State) -> Option<ListView> {
     }
 }
 
+/// Hit rows are absolute even after scrolling. Line zero is the list heading.
+pub(super) fn pick_list_row(line: usize) -> bool {
+    let Some(row) = line.checked_sub(1) else {
+        return false;
+    };
+    match list().as_mut() {
+        Some(List::Import { names, at, armed }) => {
+            if names.is_empty() {
+                return row == 1; // Only Back, below the "no saves" line.
+            }
+            if row > names.len() {
+                return false;
+            }
+            *armed &= *at == row;
+            *at = row;
+        }
+        Some(List::Auto(done)) if row < done.len() => done.at = row,
+        Some(List::Keybinds(page)) => return page.pick(row),
+        _ => return false,
+    }
+    true
+}
+
 /// A key pressed while a list is shown.
 pub(super) fn list_act(s: &mut State, act: u32) {
     use super::menu::{BACK, CONFIRM, DOWN, UP};
@@ -810,4 +833,115 @@ pub fn fit_resolution_to_monitor(settings: &Path, series_s: bool, monitor: Optio
 fn write_menu_values(settings: &Path, values: &std::collections::BTreeMap<String, String>) -> std::io::Result<()> {
     let text: String = values.iter().map(|(k, x)| format!("{k} = {x}\n")).collect();
     super::save(&super::menu_path(settings), &text)
+}
+
+/// Part of the menu test, which owns the process-wide menu and a temporary settings folder.
+#[cfg(test)]
+pub(super) fn list_clicks() {
+    use super::base::mouse;
+    use super::keybinds::Page;
+    use super::overlay::{self, dmenu};
+    use super::{input_with_state, look, state};
+
+    let poll = || assert!(input_with_state(0, 0, &[]));
+    let paint = || {
+        assert!(look::show(state().as_ref().unwrap()));
+        overlay::painted((1280, 720)).unwrap();
+    };
+    let point = |line| {
+        let y = (0..720)
+            .find(|&y| {
+                matches!(dmenu::hit_at((640, y)), Some(dmenu::Hit::Row { row, .. }) if row == line)
+            })
+            .expect("visible row");
+        ((640, y as i32), (1280, 720))
+    };
+    let click = |line| {
+        paint();
+        mouse::clicked(point(line));
+        poll();
+    };
+    let selection = || match list().as_ref().unwrap() {
+        List::Import { at, armed, .. } | List::Keybinds(Page::One { at, armed, .. }) => {
+            (*at, *armed)
+        }
+        List::Keybinds(Page::All { at, .. }) => (*at, false),
+        List::Auto(done) => (done.at, false),
+    };
+    let import = |names| List::Import {
+        names,
+        at: 0,
+        armed: false,
+    };
+    *list() = Some(import((0..40).map(|i| i.to_string()).collect()));
+    mouse::wheel(-240);
+    poll();
+    paint();
+    let top = dmenu::painted_list().unwrap().1;
+    assert!(top > 0);
+    let first = point(top);
+    menu::suppressed_clicks(|| mouse::clicked(first));
+    assert_eq!(selection(), (0, false));
+
+    mouse::clicked(first);
+    mouse::clicked(point(top + 1));
+    poll();
+    assert_eq!(selection(), (top - 1, true));
+    // A second poll before the confirmation prompt is painted must not import.
+    mouse::clicked(first);
+    poll();
+    assert_eq!(selection(), (top - 1, true));
+    // A click queued during painting must not fire on the new picture either.
+    mouse::clicked(first);
+    paint();
+    poll();
+    assert_eq!(selection(), (top - 1, true));
+    click(top + 1);
+    assert_eq!(selection(), (top, true));
+    input_with_state(menu::RIGHT, 0, &[]);
+    poll();
+    assert_eq!(
+        state().as_ref().unwrap().menu.note.as_deref(),
+        Some(t("look.import_save.again"))
+    );
+
+    *list() = Some(import(vec![]));
+    click(1); // No saves.
+    assert!(list_open());
+    click(2);
+    assert!(!list_open());
+
+    let presets = |names| List::Keybinds(Page::All { names, at: 0 });
+    *list() = Some(presets(vec!["keys".into()]));
+    click(2);
+    assert!(matches!(*list(), Some(List::Keybinds(Page::One { .. }))));
+    assert_eq!(selection(), (0, false));
+    click(1); // Load.
+    assert_eq!(selection(), (0, true));
+    click(3); // Delete needs its own confirmation.
+    assert_eq!(selection(), (2, true));
+    click(4);
+    assert!(matches!(*list(), Some(List::Keybinds(Page::All { .. }))));
+    *list() = Some(presets(vec![]));
+    click(2); // No presets.
+    assert_eq!(selection(), (0, false));
+    click(3);
+    assert!(!list_open());
+
+    for line in [4, 1] {
+        *list() = Some(List::Auto(AutoDone {
+            changes: vec![],
+            summary: String::new(),
+            mark_before: None,
+            at: 3,
+        }));
+        click(3); // Summary.
+        assert_eq!(selection(), (2, false));
+        click(line);
+        assert!(!list_open());
+        assert_eq!(
+            state().as_ref().unwrap().menu.note.as_deref() == Some(t("look.auto.undone")),
+            line == 1
+        );
+    }
 }
