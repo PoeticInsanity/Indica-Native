@@ -278,10 +278,14 @@ mod tests {
     #[test]
     fn the_host_font_outlines_every_label_character_within_its_advance() {
         let fonts = Fonts::open();
+        let punctuation = [
+            0xBAu8, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xDB, 0xDC, 0xDD, 0xDE,
+        ];
         let characters: Vec<char> = ICONS
             .iter()
             .flat_map(|(_, controls)| controls.iter())
             .filter_map(|&control| key_label(fallback_key(control)))
+            .chain(punctuation.into_iter().filter_map(key_label))
             .flat_map(str::chars)
             .collect();
 

@@ -221,6 +221,18 @@ fn key_label(virtual_key: u8) -> Option<&'static str> {
         0x79 => "F10",
         0x7A => "F11",
         0x7B => "F12",
+        // Punctuation keys from the bindings file's named keys and raw virtual keys.
+        0xBA => ";",
+        0xBB => "=",
+        0xBC => ",",
+        0xBD => "-",
+        0xBE => ".",
+        0xBF => "/",
+        0xC0 => "`",
+        0xDB => "[",
+        0xDC => "\\",
+        0xDD => "]",
+        0xDE => "'",
         b'0'..=b'9' => {
             let at = usize::from(virtual_key - b'0');
             DIGITS.get(at..=at)?
@@ -1639,6 +1651,35 @@ mod tests {
         assert_eq!(key_label(b'Q'), Some("Q"));
         assert_eq!(key_label(0x70), Some("F1"));
         assert_eq!(key_label(0xFF), None);
+    }
+
+    #[test]
+    fn punctuation_keys_show_their_own_labels_not_the_pad_buttons() {
+        use super::labels_for;
+
+        let bound = vec![
+            (PadControl::Y, vec![0xBE]),
+            (PadControl::B, vec![0xBF]),
+        ];
+        assert_eq!(key_label(0xBE), Some("."));
+        assert_eq!(key_label(0xBF), Some("/"));
+        assert_eq!(
+            labels_for(Some(&bound), &[PadControl::Y, PadControl::B]),
+            Some(vec![".", "/"])
+        );
+        for (virtual_key, label) in [
+            (0xBA, ";"),
+            (0xBB, "="),
+            (0xBC, ","),
+            (0xBD, "-"),
+            (0xC0, "`"),
+            (0xDB, "["),
+            (0xDC, "\\"),
+            (0xDD, "]"),
+            (0xDE, "'"),
+        ] {
+            assert_eq!(key_label(virtual_key), Some(label));
+        }
     }
 
     #[test]
