@@ -1216,6 +1216,46 @@ mod tests {
         }
     }
 
+    /// A lighting tile's word is the same in the title's programs ([`CODE`], "Lighting tiles") and in ours in the place of
+    /// some: `x | y << 9 | (flags & ~1) << 16`.
+    #[test]
+    fn our_programs_have_the_lighting_tiles_word_of_the_replaced_code() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+        let (mut read, mut written) = (0, 0);
+        for file in std::fs::read_dir(folder).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_none_or(|e| e != "hlsl") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let name = path.display();
+            // `((word >> 9u) & 255u) << 4u` is the tile's row in pixels, `(word & 511u) << 4u` its column. (One is written by hand.)
+            if text.contains("tile_x = (tile & 0x1ffu) << 4u;") {
+                assert!(text.contains("tile_y = ((tile >> 9u) & 0xffu) << 4u;") && text.contains("tile_flags = (tile >> 16u) | 1u;"), "{name}");
+                read += 1;
+            }
+            for (at, _) in text.match_indices("u) & 255u) << 4u") {
+                let (before, shift) = text[..at].rsplit_once(" >> ").unwrap();
+                let word = before.rsplit_once('(').unwrap().1;
+                assert_eq!(shift, "9", "{name}");
+                assert!(text.contains(&format!("({word} & 511u) << 4u")), "{name}");
+                assert!([format!("(({word} >> 16u) & 65535u) | 1u;"), format!("({word} >> 16u) | 1u;")].iter().any(|flags| text.contains(flags)), "{name}");
+                read += 1;
+            }
+            written += text.matches("x | (y << 9u) | ((word << 16u) & 0xFFFE0000u)").count();
+            assert!(!text.contains("(y << 8u) | x | (word << 16u)"), "{name}");
+        }
+        assert_eq!((read, written), (15, 1));
+        // Below column 256 a word tells the same as before, and from there on the column is whole.
+        let word = |x: u32, y: u32, flags: u32| x | (y << 9) | ((flags << 16) & 0xFFFE_0000);
+        let told = |w: u32| (w & 511, (w >> 9) & 255, (w >> 16) | 1);
+        for x in 0..512 {
+            for (y, flags) in [(0, 1), (134, 0x2005), (135, 0xFFFF), (255, 0x8001)] {
+                assert_eq!(told(word(x, y, flags)), (x, y, flags));
+            }
+        }
+    }
+
     /// The local exposure grid has [`Lowering::own_part`] on and no other detail, and its cache
     /// key takes it: with nothing else by hash, its digest would be an unlisted program's.
     #[test]

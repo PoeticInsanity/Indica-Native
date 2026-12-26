@@ -239,10 +239,10 @@ pub(crate) fn line() -> String {
 
 // ---- The render targets' pool --------------------------------------------------------------------------------------------------------------
 
-/// How many pages the game may lay its render targets over at one time: 3 GiB of them. The engine stops the game (int3 at +0x2473E88) where it needs
-/// more at once: 2406 MiB for a scene of 3840x2160 with every quality option at its most, so 2 GiB ended each such start. They are numbers and addresses,
-/// no memory.
-const POOL_PAGES: usize = 0xC000;
+/// How many pages the game may lay its render targets over at one time: 4 GiB of them. The engine stops the game (int3 at +0x2473E88) where it needs
+/// more at once: 2406 MiB for a scene of 3840x2160 with every quality option at its most, so 2 GiB ended each such start, and a third more, 3208 MiB,
+/// for one of 5120x2160. They are numbers and addresses, no memory. (The engine reckons with 64 bits: +0x2473E7F.)
+const POOL_PAGES: usize = 0x1_0000;
 /// The table of the pages' numbers, moved to where that many fit.
 static POOL_TABLE: AtomicUsize = AtomicUsize::new(0);
 

@@ -241,9 +241,20 @@ const COUNTS: [u64; 29] = [
     0xd1cd_aec0_1e13_4e40, 0xdbdb_f362_9872_7135, 0xe4a6_014f_583d_79c2, 0xe6ac_855a_4cdd_b16d, 0xeb9a_057a_81d1_8c42,
 ];
 
+/// The programs that write and read the lists of lighting tiles, whose word has room for wider pictures now (the converter's own rules:
+/// `by_hash/code.rs`, "Lighting tiles"). All or none: a list of the one kind means nothing to a program of the other.
+const TILES: [u64; 34] = [
+    0x1250_dc06_56b3_c091, 0x1782_9ac7_1aab_4e8d, 0x191e_caed_66ee_a3b1, 0x1d44_a723_bdeb_bf27, 0x20b7_8ee1_2ecd_b57d, 0x2219_25bf_9ed4_e06e,
+    0x22f3_f0f7_4693_bff9, 0x240c_b516_c1af_0bc3, 0x31d7_0320_7b51_549a, 0x466e_c41d_3f9d_24c0, 0x4e9b_58cc_637d_9272, 0x534b_3645_dd34_4ab2,
+    0x56f3_bf2d_9388_e5a7, 0x65de_113e_23fa_4fdd, 0x693d_1d78_7d4a_22eb, 0x7ec1_22fc_9eed_f367, 0x804b_342c_b4b9_d1e9, 0x8137_8347_8ebb_80e6,
+    0x922e_1d0e_e1e1_9a85, 0xa1b2_0bc4_7e3c_9597, 0xa41f_0b55_3a07_e79d, 0xab54_55fc_6abb_804f, 0xabd7_a221_0689_8c66, 0xafee_a48b_bb99_13ad,
+    0xb4b0_4272_3270_7598, 0xb8f3_f797_9d6b_bc50, 0xbe6c_e5d8_49d5_1127, 0xce79_e9eb_a7ae_0348, 0xd7db_5773_1ada_919b, 0xe8c9_6235_8d86_2e3f,
+    0xf133_e35e_fed2_a48a, 0xfa0b_d10a_35bf_ef3c, 0xfb51_5ca9_5d69_4c18, 0xffd9_788b_a9fe_c033,
+];
+
 /// Whether the converter makes program `hash` otherwise than for the pack of the version before.
 fn anew(hash: u64) -> bool {
-    COUNTS.contains(&hash)
+    COUNTS.contains(&hash) || TILES.contains(&hash)
 }
 
 /// Runs `f` with the rules for program `hash` alone.

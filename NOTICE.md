@@ -121,6 +121,9 @@ Darner is free software under the **GNU General Public License, version 3 or lat
 - **The interface of wide pictures** (native `darner-pc`: `engine/wide_interface.rs`): that the title's interface goes by 16:9 at two
   places, and which, was found by outcome's VI-Ultrawide. No code was copied. The interface's picture, its size and its
   rows in F1 are LooN's patch for Darner.
+- **Sunlight in pictures more than 4096 pixels wide** (`darner_shader` `emit/by_hash/code.rs`, "Lighting tiles", and the same word in
+  sixteen programs of `shaders/replace`): the places in the title's programs and the wider word are kelvaroq's, by fablinoo and
+  contributors (GPL-3.0-or-later), by way of Vodka (`github.com/skuza-oss/vodka` pull request 3916 by challi1337, GPL-3.0-or-later).
 
 Darner's own contributors are in the git history.
 
