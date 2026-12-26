@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::Ordering::{AcqRel, Relaxed};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW};
@@ -274,7 +274,23 @@ pub(crate) unsafe fn look_for_controls(base: usize) {
 
 /// Whether the keyboard, the mouse and the button pictures are a mod's.
 pub(crate) fn controls_are_a_mods() -> bool {
-    CONTROLS.load(Relaxed)
+    CONTROLS.load(Relaxed) || somebody_elses()
+}
+
+/// The player says so (`DARNER_PC_CONTROLS=external`): for what is not found by itself, a program beside the game or a mod that comes later.
+fn somebody_elses() -> bool {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let external = is_external(std::env::var("DARNER_PC_CONTROLS").ok().as_deref());
+        if external {
+            tracing::info!("input: external keyboard and mouse (DARNER_PC_CONTROLS=external): TrueKeys and Darner's own controls stay off");
+        }
+        external
+    })
+}
+
+fn is_external(asked: Option<&str>) -> bool {
+    asked.is_some_and(|asked| asked.trim().eq_ignore_ascii_case("external"))
 }
 
 // ---- What the game gets. ----

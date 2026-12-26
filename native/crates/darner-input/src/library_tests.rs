@@ -311,3 +311,16 @@ fn only_who_has_both_places_brings_controls() {
     };
     assert_eq!([[false; 2], [true, false], [false, true], [true; 2]].map(&mut found), [false, false, false, true]);
 }
+
+/// (After tikD1337's pull request 1239.)
+#[test]
+fn controls_of_somebody_else_win_over_all_of_ours() {
+    if crate::alone(
+        concat!(module_path!(), "::controls_of_somebody_else_win_over_all_of_ours"),
+        &[("DARNER_PC_CONTROLS", &" ExTeRnAl "), ("DARNER_MNK", &"1"), ("DARNER_NO_PADS", &"0")],
+    ) {
+        assert!(controls_are_a_mods() && !crate::truekeys::on() && !crate::mnk::enabled());
+        assert!(crate::mnk::aim_settings().is_none() && !crate::pads::left_out());
+    }
+    assert!(![None, Some(""), Some("darner"), Some("truekeys"), Some("unknown")].into_iter().any(is_external));
+}
