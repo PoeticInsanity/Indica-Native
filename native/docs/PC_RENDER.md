@@ -1114,7 +1114,8 @@ the reason in the log; the other goes on only if none was named. A size a librar
 * On a screen in HDR FSR is told that the picture is in PQ, up to 10000 nits.
 * Intel's is another kind: a swap chain of its own that stands in place of the window's and makes the pictures at the present, and shows them at their times itself. So the
   window's buffers are made anew when it is chosen or left, which it can be at any time. It needs Intel's library for low latency, and NVIDIA's Reflex rests as long. It is
-  only taken by name. Frame Warp stands aside, `sync_interval` does not count, and with black beside the picture in the window it makes none.
+  only taken by name. Frame Warp stands aside and `sync_interval` does not count. With black
+  beside the picture in the window it is told where the picture lies, and leaves the rest as it is.
 * `DARNER_FG_RECT=<top>,<bottom>` (pixels, or `%` of the height) has FSR make only what is between those rows, for a picture with bars.
 * FSR gets each frame's depth as the camera of the frame before saw it (`shaders/earlier_depth.hlsl`). It takes a place to have been as far away in the last frame as
   in this one. The road that comes out from under a car driving on is nearer than the car by then, so for FSR it had been before the car, and the car's back was drawn on
@@ -1123,6 +1124,9 @@ the reason in the log; the other goes on only if none was named. A size a librar
 
 Tested for FSR: what the library is given, and, where `DARNER_FSR_PATH` names a folder with it, that AMD's library puts a square that moves in the middle of its way and draws no
 second car on the road under one, and (`HUSTLER_DLSSG=fsr`) that a window nobody sees gets its pictures between ours. That was on an NVIDIA card, not in HDR.
+
+Tested for XeSS, with Intel's files of SDK 3.0.2 (`HUSTLER_DLSSG=xess`, `DARNER_XESS_PATH`), on an NVIDIA card: that a window nobody sees gets a picture to each of ours but the
+first after a pause, with black beside it too, that it can be chosen and left, and that Windows' debug layer has nothing to say. Not in HDR, and not on Intel's or AMD's cards.
 
 ## Frame Warp
 

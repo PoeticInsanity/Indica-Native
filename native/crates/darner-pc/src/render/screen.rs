@@ -386,9 +386,8 @@ impl State {
             };
             barrier(&list, buffer, now, Use::Shown);
             if let Some(intel) = &chain.intel {
-                // (With black beside the picture its movements would not lie where the picture does.)
-                let of = inputs.as_ref().filter(|_| canvas.is_filled()).zip(plain.as_ref());
-                intel.tells(&list, of.map(|(inputs, plain)| xess::Work { inputs, plain: &plain.0, size, each }));
+                let of = inputs.as_ref().zip(plain.as_ref());
+                intel.tells(&list, of.map(|(inputs, plain)| xess::Work { inputs, plain: &plain.0, canvas, each }));
                 flight.keeps.extend(inputs.as_ref().map(|i| Box::new(i.copies.clone()) as _));
             }
             read

@@ -650,6 +650,23 @@ fn a_library_makes_pictures_between_those_of_a_window() {
             (0..3).for_each(|_| show(&planes));
             assert_eq!(lock(&screen.0).chain.as_ref().is_some_and(|c| c.intel.is_some()), who == 5);
         }
+        // A wider window: black beside the picture, in buffers of another size.
+        generate::ask_generator(Some(5));
+        lock(&screen.0).inside = Some([1720, 720]);
+        for n in 0..12u64 {
+            let mut inputs = None;
+            gpu.run(|l| inputs = generate::copied(l, &depth, &vectors, generate::tests::SAID_LARGE));
+            let mut inputs = inputs.unwrap_or_else(|| panic!("{:?}", generate::wanted()));
+            inputs.view = Some(generate::tests::view_at(n as f32 * 0.1));
+            generate::recorded(2 << 40 | n, inputs);
+            generate::ran(2 << 40 | n);
+            show(&planes);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let s = lock(&screen.0);
+        let line = s.chain.as_ref().and_then(|c| c.intel.as_ref()).map(xess::Proxy::line);
+        println!("with black beside it: {line:?}; {:?}", s.whys);
+        drop(s);
         generate::ask(0);
         (0..3).for_each(|_| show(&planes));
         let s = lock(&screen.0);

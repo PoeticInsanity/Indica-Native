@@ -22,6 +22,7 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
 use windows::core::{GUID, HSTRING, Interface, PCSTR};
 
+use super::canvas::Canvas;
 use super::fsr::files;
 use super::generate::{self, Generator, Inputs, single};
 
@@ -44,6 +45,8 @@ const INTERFACE_IS_THE_DIFFERENCE: u32 = 4;
 const WITHOUT_INTERFACE: u32 = 0;
 const DEPTH: u32 = 1;
 const VECTORS: u32 = 2;
+/// The window's buffer itself: only where the picture lies in it is taken.
+const BUFFER: u32 = 4;
 /// It is good on this list, at this place, and not longer.
 const ONLY_NOW: u32 = 1;
 const WARNINGS: u32 = 2;
@@ -287,7 +290,8 @@ pub(super) struct Work<'a> {
     pub(super) inputs: &'a Inputs,
     /// What the window's buffer has without the interface and the panels, at home.
     pub(super) plain: &'a ID3D12Resource,
-    pub(super) size: [u32; 2],
+    /// Where the picture lies in both: what is beside it is shown as it is.
+    pub(super) canvas: Canvas,
     pub(super) each: u32,
 }
 
@@ -412,12 +416,14 @@ impl Proxy {
                 now.count = work.each;
             }
             let copies = &work.inputs.copies;
-            for (what, kind, resource, size) in [
-                ("its depth", DEPTH, &copies.depth, said.render),
-                ("its movements", VECTORS, &copies.vectors, said.vectors_size),
-                ("its picture", WITHOUT_INTERFACE, work.plain, work.size),
+            let Canvas { at, picture, .. } = work.canvas;
+            for (what, kind, resource, at, size) in [
+                ("its depth", DEPTH, copies.depth.as_raw(), [0; 2], said.render),
+                ("its movements", VECTORS, copies.vectors.as_raw(), [0; 2], said.vectors_size),
+                ("its picture", WITHOUT_INTERFACE, work.plain.as_raw(), at, picture),
+                ("the window's buffer", BUFFER, null_mut(), at, picture),
             ] {
-                let told = Told { kind, good_for: ONLY_NOW, at: [0; 2], size, resource: resource.as_raw(), state: HOME };
+                let told = Told { kind, good_for: ONLY_NOW, at, size, resource, state: HOME };
                 // SAFETY: the caller's.
                 well(what, unsafe { (self.api.tell)(self.fg.0, list.as_raw(), now.id, &told) })?;
             }

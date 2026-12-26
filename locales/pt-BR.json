@@ -1240,7 +1240,7 @@
         "setting.first_person_vehicle_fov.about": "Campo de visão horizontal base em 16:9, pelos olhos do personagem em qualquer assento de um veículo. Padrão: o de a pé. O zoom continua funcionando.",
         "setting.first_person_vehicle_fov.label": "FOV em primeira pessoa em veículos",
         "setting.frame_generation.about": "Quadros gerados entre os quadros do jogo: um, dois ou três para cada quadro (2x a 4x; o FSR cria um). Requer upscaling DLSS ou FSR.",
-        "setting.frame_generation.about.native": "Quadros gerados entre os quadros do jogo: com DLSS, de um a cinco para cada um (2x a 6x), conforme a placa permite; o FSR gera um (2x). Requer DLSS ou FSR como upscaler.",
+        "setting.frame_generation.about.native": "Quadros gerados entre os quadros do jogo: com DLSS, de um a cinco para cada um (2x a 6x), conforme a placa permite; o FSR e o XeSS geram um (2x). Requer DLSS ou FSR como upscaler.",
         "setting.frame_generation.label": "Geração de quadros",
         "setting.frame_generator.about": "O que gera os quadros entre os quadros do jogo: geração de quadros NVIDIA DLSS ou AMD FSR. Ambas funcionam com qualquer upscaler.",
         "setting.frame_generator.about.native": "O que gera os quadros entre os quadros do jogo: NVIDIA DLSS (RTX 40 e 50), AMD FSR (2x, em qualquer placa) ou Intel XeSS (2x, em qualquer placa; precisa dos arquivos da Intel).",
