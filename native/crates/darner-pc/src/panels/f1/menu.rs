@@ -274,6 +274,28 @@ fn release_step_bounded(started: Instant, until: Instant, now: Instant, anything
     release_step(until.min(cap), now, anything).map(|next| next.min(cap))
 }
 
+#[cfg(test)]
+pub(super) fn suppressed_clicks(click: impl Fn()) {
+    let now = Instant::now();
+    state().as_mut().unwrap().menu.dialog_release = Some((now, now));
+    click();
+    input_with_state(0, 0, &[0x01]); // Left button held past the dialog.
+    assert!(state().as_ref().unwrap().menu.dialog_release.is_some());
+    // Let the quiet period expire without a real-time sleep.
+    state().as_mut().unwrap().menu.dialog_release = Some((now, now));
+    input_with_state(0, 0, &[]);
+    assert!(mouse::take_menu_clicks().is_empty());
+
+    start_rebind(state().as_mut().unwrap(), 0, false);
+    click();
+    input_with_state(CONFIRM, 0, &[0x01]);
+    input_with_state(0, 0, &[]);
+    assert!(mouse::take_menu_clicks().is_empty());
+    state().as_mut().unwrap().menu.rebind = None;
+    mouse::set_capturing_rebind(false);
+    input_with_state(0, 0, &[]);
+}
+
 /// Advances the post-close swallow state when the menu is closed.
 /// Returns `(block_title, expired_while_held)` and clears `swallow` once
 /// released or past [`SWALLOW_MAX`].

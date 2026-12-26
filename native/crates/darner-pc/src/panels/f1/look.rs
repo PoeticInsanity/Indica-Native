@@ -1813,6 +1813,9 @@ fn run_action(s: &mut State, item: Item, armed: bool) {
         Item::SaveNow => super::tools::save_now(s),
         _ => {}
     }
+    if super::tools::list_open() {
+        dmenu::forget();
+    }
 }
 
 /// Into the bar from the list: at its first place going down, at the save button going up
@@ -2476,6 +2479,19 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     if let Some((.., free)) = s.menu.look.top.as_mut() {
         *free = false;
     }
+    // Unhandled keys must leave an armed list entry's confirmation visible.
+    if super::tools::list_open() {
+        if act & (UP | DOWN | CONFIRM | BACK) == 0 {
+            return;
+        }
+        s.menu.note = None;
+        if act & (CONFIRM | BACK) != 0 {
+            // The page or confirmation prompt must be painted before another click.
+            dmenu::forget();
+        }
+        super::tools::list_act(s, act);
+        return;
+    }
     let tabs = tabs(s);
     let n = tabs.len();
     s.menu.look.row.resize(n, 0);
@@ -2491,11 +2507,6 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         _ => false,
     };
     s.menu.note = super::tools::take_zip_note().map(str::to_owned);
-    // IMPORT SAVE's or AUTO-DETECT's list, in place of the rows.
-    if super::tools::list_open() {
-        super::tools::list_act(s, act);
-        return;
-    }
     // Don't tempt me? Yes or no, nothing else.
     if s.menu.look.ask_tempt {
         if act & CONFIRM != 0 {
@@ -4272,7 +4283,13 @@ fn darner_view(v: &View) -> dmenu::MenuView {
 
 /// The menu's picture for an output `w` x `h`, as Darner draws it.
 fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
-    dmenu::paint(&darner_view(v), w, h)
+    let fresh = dmenu::painted_output().is_none();
+    let picture = dmenu::paint(&darner_view(v), w, h)?;
+    if fresh {
+        // Drop clicks that arrived while the old picture was still on screen.
+        mouse::clear_menu_clicks();
+    }
+    Some(picture)
 }
 
 /// Opens the text box for `field`.
