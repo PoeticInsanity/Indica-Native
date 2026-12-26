@@ -584,11 +584,30 @@ pub fn change_first_person() {
         o.pick = choice(o.def, if on { "on" } else { "off" }).flatten();
         Some((s.path.clone(), o.def))
     });
-    let Some((path, def)) = path else { return };
-    // (Whoever presses the key is the thread the game runs on, and a disk may take its time.)
+    if let Some((path, def)) = path {
+        keep_aside(path, def, if on { "on" } else { "off" });
+    }
+}
+
+/// Alt+Enter: the window covers its screen from now on, or is an ordinary one. The row in F1 says so, and the next start opens it like that.
+/// (Where a variable says how it opens, that goes first at the next start anyway.)
+pub(crate) fn window_covers(whole: bool) {
+    let word = if whole { "borderless" } else { "windowed" };
+    let path = state().as_mut().and_then(|s| {
+        let o = s.opts.iter_mut().find(|o| o.def.target == Target::DisplayMode).filter(|o| o.env.is_none())?;
+        o.pick = choice(o.def, word).flatten();
+        Some((s.path.clone(), o.def))
+    });
+    if let Some((path, def)) = path {
+        keep_aside(path, def, word);
+    }
+}
+
+/// What a key changed goes to the file. (Whoever presses the key is the thread the game or its window runs on, and a disk may take its time.)
+fn keep_aside(path: PathBuf, def: &'static Setting, word: &'static str) {
     let written = move || match keep_chosen(&path, def) {
-        Ok(()) => tracing::info!("settings: {} = {}", def.key, if on { "on" } else { "off" }),
-        Err(why) => tracing::warn!("settings: {} = {}: {why}", def.key, if on { "on" } else { "off" }),
+        Ok(()) => tracing::info!("settings: {} = {word}", def.key),
+        Err(why) => tracing::warn!("settings: {} = {word}: {why}", def.key),
     };
     if let Err(e) = std::thread::Builder::new().name("pc-settings".into()).spawn(written) {
         tracing::warn!("settings: what was changed is not kept: {e}");

@@ -1323,28 +1323,6 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
     tracing::info!("settings       menu: {} at the next start -> {}", o.key, name(o.values[to].1));
 }
 
-/// Alt+Enter switched the window (`crate::panels::f1::base::gpu::on_alt_enter`): the display
-/// mode is kept as the menu's row keeps it, so the row shows what is on the
-/// screen and the next start opens in it. Nothing is kept while the
-/// environment or the command line fixes the option, as it goes first at the
-/// next start anyway.
-pub(super) fn alt_enter_switched(s: &mut State, borderless: bool) {
-    let Some(i) = STARTS.iter().position(|o| o.key == "display_mode") else {
-        return;
-    };
-    if fixed(i) {
-        return;
-    }
-    let o = &STARTS[i];
-    let wanted = if borderless { "borderless" } else { "windowed" };
-    let to = o.values.iter().position(|(v, _)| *v == wanted).unwrap_or(0);
-    if current(s, i) == to {
-        return;
-    }
-    menu::set_value(s, o.key, (to != 0).then_some(o.values[to].0));
-    tracing::info!("settings       Alt+Enter: display_mode -> {} (kept for the next start)", name(o.values[to].1));
-}
-
 // ---------------------------------------------------------------- restart
 
 /// Starts darner again with the same command line and ends this run. The

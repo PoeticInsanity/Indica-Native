@@ -172,6 +172,19 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     let before = extra::current(state().as_ref().unwrap(), row);
     extra::set(state().as_mut().unwrap(), row, 1 - before);
     assert_eq!(extra::current(state().as_ref().unwrap(), row), 1 - before);
+    // Alt+Enter is the window's row: the row says what is on the screen, and the file has it for the next start.
+    let row = extra::start("display_mode").unwrap();
+    for (whole, shown, line) in [(false, 0, "display_mode = windowed"), (true, 1, "display_mode = borderless")] {
+        crate::settings::window_covers(whole);
+        assert_eq!(extra::current(state().as_ref().unwrap(), row), shown);
+        // (A thread of its own writes it.)
+        let there = || std::fs::read_to_string(&file).unwrap_or_default().contains(line);
+        let waited = |_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            there()
+        };
+        assert!(there() || (0..500).any(waited), "{}", kept());
+    }
     // Raw reflections do nothing without Ray Reconstruction, so they take it with them; off, they leave it.
     let [rr, raw] = ["ray_reconstruction", "rr_raw"].map(|key| extra::start(key).unwrap());
     let both = || [rr, raw].map(|row| extra::current(state().as_ref().unwrap(), row));
