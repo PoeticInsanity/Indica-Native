@@ -31,12 +31,42 @@ const CAMERA: usize = 0x098c_1580;
 const CAMERA_CLASS: usize = 0x098c_1590;
 const CAMERAS: usize = 0x098c_15b4;
 static BASE: AtomicUsize = AtomicUsize::new(0);
-/// The angle the player asks for in each view of [`Fov::ALL`], in degrees from side to side (a float; 0: the engine's own).
+/// The angle the player asks for in each view of [`Fov::ALL`], in degrees from side to side (a float; 0: the engine's own; [`FOLLOWS`]:
+/// the angle on foot of the same view).
 static ASKED: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+const FOLLOWS: f32 = -1.0;
 
-/// The angle for `view`, in degrees from side to side of a 16:9 picture.
-pub fn set(view: Fov, angle: Option<f32>) {
-    ASKED[view as usize].store(angle.unwrap_or(0.0).to_bits(), Ordering::Release);
+/// What the player asks for one view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Asked {
+    /// The engine's own angle.
+    Game,
+    /// This angle, in degrees from side to side of a 16:9 picture.
+    Degrees(f32),
+    /// The angle on foot of the same view.
+    AsOnFoot,
+}
+
+impl Asked {
+    /// The setting's value for `view`: `None` is its default, which in a vehicle through the eyes is the angle on foot (as when one
+    /// angle held for both); `0` is the game's own.
+    pub fn from_setting(view: Fov, value: Option<f64>) -> Asked {
+        match value {
+            None if view == Fov::FirstInVehicle => Asked::AsOnFoot,
+            Some(v) if v > 0.0 => Asked::Degrees(v as f32),
+            _ => Asked::Game,
+        }
+    }
+}
+
+/// The angle for `view`.
+pub fn set(view: Fov, asked: Asked) {
+    let bits = match asked {
+        Asked::Game => 0.0,
+        Asked::Degrees(v) => v,
+        Asked::AsOnFoot => FOLLOWS,
+    };
+    ASKED[view as usize].store(bits.to_bits(), Ordering::Release);
 }
 
 fn asked(view: Fov) -> f32 {
@@ -51,7 +81,8 @@ fn angle_for(mode: u32, asked: impl Fn(Fov) -> f32, in_vehicle: impl FnOnce() ->
         THIRD_PERSON => (Fov::ThirdOnFoot, Fov::ThirdInVehicle),
         _ => return 0.0,
     };
-    let (on_foot, in_a_vehicle) = (asked(foot), asked(vehicle));
+    let on_foot = asked(foot);
+    let in_a_vehicle = Some(asked(vehicle)).filter(|&v| v != FOLLOWS).unwrap_or(on_foot);
     if on_foot.to_bits() == in_a_vehicle.to_bits() || !in_vehicle() { on_foot } else { in_a_vehicle }
 }
 
@@ -185,7 +216,7 @@ fn apply(lens: &mut f32, native: f32, horizontal: f32) {
 }
 
 unsafe extern "C" fn before_publish(regs: *mut Regs) {
-    if Fov::ALL.iter().all(|&view| asked(view) == 0.0) {
+    if Fov::ALL.iter().all(|&view| asked(view) <= 0.0) {
         return;
     }
     let base = BASE.load(Ordering::Acquire);
@@ -358,15 +389,39 @@ mod tests {
     #[test]
     fn the_settings_reach_their_own_view() {
         for (i, &view) in Fov::ALL.iter().enumerate() {
-            set(view, Some(70.0 + i as f32));
+            set(view, Asked::Degrees(70.0 + i as f32));
         }
         assert_eq!(Fov::ALL.map(asked), [70.0, 71.0, 72.0, 73.0]);
-        set(Fov::ThirdOnFoot, None);
+        set(Fov::ThirdOnFoot, Asked::Game);
         assert_eq!(asked(Fov::ThirdOnFoot), 0.0);
         assert_eq!(asked(Fov::FirstOnFoot), 70.0);
         for view in Fov::ALL {
-            set(view, None);
+            set(view, Asked::Game);
         }
+    }
+
+    #[test]
+    fn in_a_vehicle_through_the_eyes_the_angle_on_foot_holds_until_one_is_chosen() {
+        // (A file from before, with only `first_person_fov`: its angle still holds in a vehicle.)
+        assert_eq!(Asked::from_setting(Fov::FirstInVehicle, None), Asked::AsOnFoot);
+        assert_eq!(Asked::from_setting(Fov::FirstInVehicle, Some(0.0)), Asked::Game);
+        assert_eq!(Asked::from_setting(Fov::FirstInVehicle, Some(95.0)), Asked::Degrees(95.0));
+        for view in [Fov::FirstOnFoot, Fov::ThirdOnFoot, Fov::ThirdInVehicle] {
+            assert_eq!(Asked::from_setting(view, None), Asked::Game);
+        }
+        let angles = |follows: f32| {
+            move |view| match view {
+                Fov::FirstOnFoot => 90.0,
+                Fov::FirstInVehicle => follows,
+                _ => 0.0,
+            }
+        };
+        let never = || -> bool { panic!("the vehicle was asked for") };
+        // As on foot: the same angle in the vehicle, and nobody asks where the player is.
+        assert_eq!(angle_for(FIRST_PERSON, angles(FOLLOWS), never), 90.0);
+        // The game's own, chosen: the engine's lens in the vehicle.
+        assert_eq!(angle_for(FIRST_PERSON, angles(0.0), || true), 0.0);
+        assert_eq!(angle_for(FIRST_PERSON, angles(0.0), || false), 90.0);
     }
 
     #[test]
