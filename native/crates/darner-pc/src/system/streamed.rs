@@ -704,7 +704,7 @@ pub(super) unsafe fn install(base: usize, asked: Asked) -> Result<(), String> {
     let _ = ASKED.set(asked);
     let replace = |what: &str, rva: usize, entry: &[u8], ours: usize| {
         // SAFETY: a function of the build's, compared with how it begins, and ours takes what it takes.
-        unsafe { darner_loader::replace(base + rva, entry, ours) }.map_err(|e| format!("the pool of what is streamed, {what} at +{rva:x}: {e}"))
+        unsafe { super::take(&format!("the pool of what is streamed, {what}"), base, rva, entry, ours) }
     };
     replace("its beginning", 0x1E6_C110, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54], begin as *const () as usize)?;
     replace("a list out", 0x14_C640, &[0x41, 0x56, 0x56, 0x57, 0x53], hand_out as *const () as usize)?;

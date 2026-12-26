@@ -441,7 +441,7 @@ const TABLE_NAMED: [usize; 3] = [0x247_3FA1, 0x247_4079, 0x247_40EC];
 pub(super) unsafe fn install(base: usize) -> Result<(), String> {
     // SAFETY (all of it): functions, code and data of the build's, each compared with what it should be before it is written.
     unsafe {
-        let replace = |rva: usize, entry: &[u8], ours: usize| darner_loader::replace(base + rva, entry, ours).map_err(|e| format!("the memory function at +{rva:x}: {e}"));
+        let replace = |rva: usize, entry: &[u8], ours: usize| super::take("the memory function", base, rva, entry, ours);
         replace(0x1D4_88A0, &[0x56, 0x48, 0x83, 0xEC, 0x20], pool as *const () as usize)?;
         replace(0x5EB_1FA0, &[0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCA], pool_range as *const () as usize)?;
         replace(0x247_4660, &[0x48, 0x83, 0xEC, 0x28, 0x4C, 0x8D, 0x44, 0x24, 0x20], pool_page as *const () as usize)?;
