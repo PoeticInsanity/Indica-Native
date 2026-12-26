@@ -475,7 +475,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
         float wSum = reprojW.x + reprojW.y + reprojW.z + reprojW.w;
         if (!(wSum > 0.0f) && surfaceClass != LEAVES)
         {
-            // This frame's rays as they are, as the title has it (`light_nearby.hlsli` says why).
+            // This frame's light, evened out below (`light_nearby.hlsli` says why).
         }
         else if (!(wSum > 0.0f))
         {
@@ -566,7 +566,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
             diffOut = select(blended > 1.0f, blended * blended, blended);
         }
     }
-    if ((enableReproj != 0u) & !lightFound & (surfaceClass == LEAVES))
+    if ((enableReproj != 0u) & !lightFound)
     {
         diffOut = light_released(light_round(int2(pix), int2(maxCoord), surfaceClass, linearZ, cam8.xy, light_pressed(curDiff), expCur.x));
     }

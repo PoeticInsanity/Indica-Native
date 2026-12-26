@@ -8,12 +8,13 @@
 // for each point). Leaves have both all the time, for they move, are thin, and have probes on them that do the same. By day the sky lights
 // them evenly and nobody sees it; at night, by a few lamps, they flicker.
 //
-// Darner's own, for the diffuse light of leaves alone. They keep what the title finds in its four texels for `LEAVES_KEEP` frames; where it finds
-// nothing, they take light of the frame before from a texel or two further on (`light_nearby`), else the mean of this frame's round the point
-// (`light_round`).
+// Darner's own, for the diffuse light alone. Leaves keep what the title finds in its four texels for `LEAVES_KEEP` frames; where it finds nothing,
+// they take light of the frame before from a texel or two further on (`light_nearby`). All else, and leaves without any, take the mean of this
+// frame's round the point (`light_round`).
 //
-// All else is as the title has it. The ground a wheel has just left finds light within those two texels only along the wheel's edge as it was, and
-// has none further in: with it a thin ring stood where the wheel had been.
+// Light from nearby is for leaves alone. The ground a wheel has just left finds some within those two texels only along the wheel's edge as it was,
+// and has none further in: with it a thin ring stood where the wheel had been. (That the ring is gone so was seen in the game by pixzl, who found the
+// cause as well and whose patch has the mean for all else.)
 
 /// The kind of surface leaves are.
 static const uint LEAVES = 3u;
