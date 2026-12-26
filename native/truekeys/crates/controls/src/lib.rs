@@ -122,6 +122,16 @@ pub mod darner_pad {
         host::os::interface_at(place);
     }
 
+    /// A click confirms in the game's menus just now: the pointer is over something that takes it, and it is not one that is dragged.
+    pub fn click_confirms() -> bool {
+        crate::menu::click_allowed() && !crate::menu::on_control()
+    }
+
+    /// The virtual key of a name in the file (a button of the mouse too), if it is one.
+    pub fn key(name: &str) -> Option<u8> {
+        crate::config::key_code(name).and_then(|code| u8::try_from(code).ok())
+    }
+
     /// The map is open and drawn.
     pub fn map_open() -> bool {
         crate::worldmap::open(host::sys::now_ms(), 300)

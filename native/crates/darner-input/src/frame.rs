@@ -22,6 +22,10 @@ static FOCUSED: AtomicBool = AtomicBool::new(true);
 static THE_GAMES: AtomicBool = AtomicBool::new(false);
 /// Nothing of ours has the pads. They are the game's behind another program's window too, as in Classic; keys and mouse are not.
 static PADS_THE_GAMES: AtomicBool = AtomicBool::new(false);
+/// See [`kept`].
+static KEPT: AtomicBool = AtomicBool::new(false);
+/// The key that leaves the game's menu.
+const ESCAPE: u8 = 0x1B;
 /// When the player last did something in the game's window: milliseconds by [`clock`] and one (0: nothing yet).
 static TOUCHED: AtomicU64 = AtomicU64::new(0);
 
@@ -156,6 +160,8 @@ struct Reader {
     out: bool,
     /// The next frame shows every press since this one, not only the last.
     every_press: bool,
+    /// An entry of ours in the game's menu was confirmed with a key: that menu is left with one, too.
+    by_key: bool,
 }
 
 /// What all pads together read, and which kind of them the player is using.
@@ -183,6 +189,7 @@ impl Reader {
             keys: Kept::default(),
             out: false,
             every_press: false,
+            by_key: false,
         }
     }
 
@@ -317,9 +324,16 @@ pub(crate) fn next() -> Keys {
         None if reader.pad_used || crate::truekeys::on() || crate::library::controls_are_a_mods() => PadState::REST,
         None => fallback(keyboard),
     };
-    match crate::first_look((pad.buttons | typed.buttons) & A != 0, all.buttons & A != 0 || !down.is_empty()) {
+    // (TrueKeys has its keys from the engine's table and the mouse from Windows: neither is in `typed`.)
+    let (by_pad, by_key) = ((pad.buttons | typed.buttons) & A != 0, crate::truekeys::confirms(held));
+    let look = crate::first_look(by_pad || by_key, all.buttons & A != 0 || !down.is_empty());
+    KEPT.store(look == Look::Ours, Relaxed);
+    match look {
         Look::Games => {}
         Look::Ours => {
+            if by_pad || by_key {
+                reader.by_key = by_key && !by_pad;
+            }
             // (What is held now is the game's again only once it was let go.)
             (pad, typed, keyboard) = (reader.game_pad(true, all), PadState::REST, reader.keys.pass(true, down));
             ours = 0;
@@ -328,6 +342,8 @@ pub(crate) fn next() -> Keys {
             THE_GAMES.store(false, Relaxed);
             PADS_THE_GAMES.store(false, Relaxed);
         }
+        // (While the keys are in use, the game hears no button of a pad.)
+        Look::Menu if reader.by_key => keyboard.insert(ESCAPE),
         Look::Menu => {
             ours |= MENU;
             pad.buttons |= MENU;
@@ -353,10 +369,16 @@ pub(crate) fn next() -> Keys {
     keyboard
 }
 
+/// This frame's input was for an entry of ours in the game's menu.
+pub(crate) fn kept() -> bool {
+    KEPT.load(Relaxed)
+}
+
 /// The frame could not be read: nothing is pressed in it.
 pub(crate) fn nothing() -> Keys {
     THE_GAMES.store(false, Relaxed);
     PADS_THE_GAMES.store(false, Relaxed);
+    KEPT.store(false, Relaxed);
     let mut shown = lock(&SHOWN);
     shown.next(PadState::REST);
     shown.ours = 0;

@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use darner_core::text::read as text_of;
 
+use crate::keys::{Keys, MOUSE};
+
 const FILE: &str = "truekeys.ini";
 /// The file as it is made for a player who has none.
 const USUAL: &str = include_str!("../../../truekeys/config/truekeys.ini");
@@ -255,6 +257,40 @@ fn native_has(text: &str, key: &str, action: &str) -> bool {
 
 static BEGAN: AtomicBool = AtomicBool::new(false);
 
+/// The keys that confirm in the game's menus, by its file as it was at the start.
+static CONFIRMS: OnceLock<Keys> = OnceLock::new();
+
+/// Those of a file: the game's own key for it, and what stands for that key in menus.
+fn confirming(text: &str) -> Keys {
+    let (mut section, mut own, mut others) = ("", Vec::new(), Vec::new());
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if let Some(name) = line.strip_prefix('[') {
+            section = name.split([']', ':']).next().unwrap_or("").trim();
+        } else if let Some((key, what)) = line.split_once('=') {
+            let mut what = what.split_whitespace();
+            if section.eq_ignore_ascii_case("native") && what.clone().any(|w| w == "FRONTEND_ACCEPT") {
+                own.push(key.trim());
+            } else if section.eq_ignore_ascii_case("menu") {
+                others.extend(what.find_map(|w| w.strip_prefix("key:")).map(|stands_for| (key.trim(), stands_for)));
+            }
+        }
+    }
+    let stand_ins = others.iter().filter(|(_, stands_for)| own.iter().any(|key| key.eq_ignore_ascii_case(stands_for))).map(|(key, _)| *key);
+    own.iter().copied().chain(stand_ins).filter_map(pad::key).collect()
+}
+
+/// Whether one of these keys confirms in the game's menus: TrueKeys presses it there itself, and no pad shows it.
+pub(crate) fn confirms(held: Keys) -> bool {
+    let of = CONFIRMS.get().map_or(Keys::default(), |keys| keys.and(held));
+    takes_pads() && (!of.without(MOUSE).is_empty() || !of.is_empty() && pad::click_confirms())
+}
+
+/// It leaves mouse and keys alone: a panel has them, or what is pressed was for an entry of ours in the game's menu.
+fn held_out() -> bool {
+    crate::held_out() || crate::frame::kept()
+}
+
 /// What turns the camera while TrueKeys plays, for [`crate::aim`].
 static CAMERA: truekeys_controls::darner_camera::Camera = truekeys_controls::darner_camera::Camera {
     looked: |block, now_ms| {
@@ -289,12 +325,14 @@ pub(crate) unsafe fn install(base: usize, game: &Path) {
     if let Err(e) = begin(game) {
         tracing::warn!("keyboard and mouse: truekeys.ini could not be made ({e}); TrueKeys plays with its usual keys");
     }
+    let theirs = file().and_then(|file| text_of(&file).ok());
+    let _ = CONFIRMS.set(confirming(theirs.as_deref().unwrap_or(USUAL)));
     let Some(folder) = folder() else { return };
     crate::mouselook::watched_elsewhere(base);
     truekeys_controls::darner_camera::tell_of_camera(&CAMERA);
     let folder = folder.as_os_str().encode_wide().chain([u16::from(b'\\')]).collect();
     // SAFETY: the caller's promise.
-    let began = unsafe { truekeys_runtime::truekeys_start(base, folder, crate::held_out, |line| tracing::info!("TrueKeys: {}", line.trim_end())) };
+    let began = unsafe { truekeys_runtime::truekeys_start(base, folder, held_out, |line| tracing::info!("TrueKeys: {}", line.trim_end())) };
     BEGAN.store(began, Relaxed);
     if !began {
         tracing::warn!("keyboard and mouse: TrueKeys could not begin; F1 has Darner's own controls instead");
@@ -476,6 +514,15 @@ mod tests {
         // With the nitro key put in just before.
         let new = answering(&boosting("[native]\nG = VEH_HORN\nB = VEH_CAR_BOOST\n[vehicle]\nA = @STEER_LEFT\n").unwrap()).unwrap();
         assert!(new.contains("\nG = VEH_HORN INTERACT_LOCKON_POS INTERACT_POS\n"), "{new}");
+    }
+
+    #[test]
+    fn the_keys_that_confirm_are_the_files() {
+        let of = |text: &str| confirming(text).iter().collect::<Vec<_>>();
+        // The left button, Enter, Space.
+        assert_eq!(of(USUAL), [0x01, 0x0D, 0x20]);
+        assert_eq!(of("[native]\nE = JUMP FRONTEND_ACCEPT # so\n[menu : -]\nenter = key:e\nMouse1 = key:Space\nWheelUp = key:E\n[foot]\nQ = key:E\n"), [0x0D, 0x45]);
+        assert!(of("[native]\nSpace = JUMP\n[menu]\nEnter = key:Space\n").is_empty());
     }
 
     #[test]
