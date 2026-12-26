@@ -175,7 +175,7 @@ impl Owner {
         PHONE_ROUTED.store(u32::from(on && options::on(ControllerOption::PhoneSpeaker)), Ordering::Release);
         let was = ROUTED.swap(u32::from(on), Ordering::AcqRel) != 0;
         if was != on {
-            for ring in [&RING, &SCANNER, &HANDSET] {
+            for ring in rings() {
                 lock(ring).clear();
             }
             if on {
@@ -263,9 +263,9 @@ pub(super) unsafe fn install(base: usize, size: usize) -> Result<(), String> {
     SEND_AT.store(base + SEND, Ordering::Release);
     PAN_SEND_AT.store(base + PAN_SEND, Ordering::Release);
     CASE_AT.store(base + SELECTOR_6_CASE, Ordering::Release);
-    lock(&RING).reserve(BACKLOG);
-    lock(&SCANNER).reserve(BACKLOG);
-    lock(&HANDSET).reserve(BACKLOG);
+    for ring in rings() {
+        lock(ring).reserve(BACKLOG);
+    }
     let stores = [(SCANNER_STORE, SCANNER_STORE_BYTES), (HANDSET_STORE, HANDSET_STORE_BYTES)];
     let found = stores.iter().all(|&(rva, bytes)| {
         // SAFETY: the caller's; mapped code, inside the image (checked).
@@ -733,10 +733,22 @@ impl Gather {
 }
 
 static RADIO: Mutex<Gather> = Mutex::new(Gather::new());
-/// The police radio's and the phone voice's samples from the mixer to the
-/// player.
+/// The police radio's samples from the mixer to the player.
 static SCANNER: Mutex<VecDeque<f32>> = Mutex::new(VecDeque::new());
-static HANDSET: Mutex<VecDeque<f32>> = Mutex::new(VecDeque::new());
+/// And a call's: the speech buses, then the phone's own ([`Bus::Handset`]), each
+/// in a ring of its own. Every line of a call takes the next bus, and the one
+/// before goes on for a while with silence, or with the end of its line: in one
+/// ring their frames would stand in turns, a voice cut into pieces of 5 ms.
+static CALL: [Mutex<VecDeque<f32>>; 9] = [const { Mutex::new(VecDeque::new()) }; 9];
+
+/// Every stream for the pad's speaker.
+fn rings() -> [&'static Mutex<VecDeque<f32>>; 11] {
+    std::array::from_fn(|n| match n {
+        0 => &RING,
+        1 => &SCANNER,
+        n => &CALL[n - 2],
+    })
+}
 
 /// Notes that a sound came from stream `from`: only a flag, on the mixer's
 /// thread. One load once it is set.
@@ -807,9 +819,13 @@ pub(super) unsafe fn take_bus(group: usize, which: Bus) {
                 }
             }
         }
-        Bus::Handset | Bus::Speech(_) => {
+        Bus::Handset => {
             heard(FROM_HANDSET, samples);
-            push(&HANDSET, samples, if which == Bus::Handset { 2.0 } else { 1.5 });
+            push(&CALL[8], samples, 2.0);
+        }
+        Bus::Speech(n) => {
+            heard(FROM_HANDSET, samples);
+            push(&CALL[usize::from(n & 7)], samples, 1.5);
         }
         Bus::Announcements => return,
     }
@@ -836,7 +852,7 @@ fn push(ring: &Mutex<VecDeque<f32>>, samples: &[f32], gain: f32) {
     if samples.iter().all(|&s| s == 0.0) && lock(ring).is_empty() {
         return;
     }
-    // One lock at a time: the player holds all three at once.
+    // One lock at a time: the player holds all of them at once.
     let waiting = if lock(ring).is_empty() { queued() } else { 0 };
     let mut ring = lock(ring);
     if ring.is_empty() {
@@ -917,7 +933,9 @@ pub(super) unsafe fn take(group: usize) {
 /// Fills `out` with the oldest samples of every stream, mixed, as far as
 /// there are: how many.
 pub(super) fn drain_into(out: &mut [f32]) -> usize {
-    let (most, gaps) = mix([&mut lock(&RING), &mut lock(&SCANNER), &mut lock(&HANDSET)], out);
+    let mut held = rings().map(|ring| lock(ring));
+    let (most, gaps) = mix(held.each_mut().map(|ring| &mut **ring), out);
+    drop(held);
     GAPS.fetch_add(gaps, Ordering::Relaxed);
     OVER.fetch_add(lock(&LIMITER).hold(&mut out[..most]), Ordering::Relaxed);
     most
@@ -939,7 +957,7 @@ fn mix<const N: usize>(rings: [&mut VecDeque<f32>; N], out: &mut [f32]) -> (usiz
 
 /// Samples waiting.
 pub(super) fn queued() -> usize {
-    [&RING, &SCANNER, &HANDSET].map(|ring| lock(ring).len()).into_iter().max().unwrap_or(0)
+    rings().map(|ring| lock(ring).len()).into_iter().max().unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -949,7 +967,7 @@ pub(super) fn push_for_test(samples: &[f32]) {
 
 /// Whether nothing waiting is louder than `floor`.
 pub(super) fn silent(floor: f32) -> bool {
-    [&RING, &SCANNER, &HANDSET].iter().all(|ring| lock(ring).iter().all(|s| s.abs() <= floor))
+    rings().iter().all(|ring| lock(ring).iter().all(|s| s.abs() <= floor))
 }
 
 /// Drops the oldest samples so that `n` fewer wait (the mixer's clock ahead
@@ -959,7 +977,7 @@ pub(super) fn drop_oldest(n: usize) {
         return;
     }
     let keep = queued().saturating_sub(n);
-    for ring in [&RING, &SCANNER, &HANDSET] {
+    for ring in rings() {
         let mut ring = lock(ring);
         let over = ring.len().saturating_sub(keep);
         ring.drain(..over);
@@ -1074,6 +1092,12 @@ mod phone {
     /// Whether speech bus `n` holds a line over the phone.
     pub(super) fn on_slot(n: u8) -> bool {
         ON_PHONE.load(Ordering::Acquire) & (1 << (n & 7)) != 0
+    }
+
+    /// The speech buses of `bits` hold lines over the phone.
+    #[cfg(test)]
+    pub(super) fn hold(bits: u8) {
+        ON_PHONE.store(bits, Ordering::Release);
     }
 
     fn publish(phone: &Phone) {
@@ -1665,6 +1689,44 @@ mod tests {
         route(None);
         assert_eq!(hooks(), [0; 3]);
         assert_eq!(queued(), 0);
+    }
+
+    /// A call's next line on the next bus, while the bus of the line before still runs, with silence or with its last word.
+    #[test]
+    fn the_buses_of_a_call_are_added_and_not_put_in_turns() {
+        let _pad = Pad::new(Some(false), true);
+        route(Some(Pad::ID));
+        phone::hold(0b11);
+        let mut bus = vec![0u8; GROUP_SIZE];
+        let at = bus.as_mut_ptr() as usize;
+        let plays = |which: Bus, level: f32| {
+            let mut samples = vec![level; FRAME];
+            // SAFETY: inside our own buffers.
+            unsafe {
+                ((at + GROUP_CHANNELS) as *mut u32).write_unaligned(1);
+                ((at + GROUP_BUFFERS) as *mut usize).write_unaligned(samples.as_mut_ptr() as usize);
+                take_bus(at, which);
+            }
+        };
+        for (before, level) in [(0.0, 0.3), (0.1, 0.45)] {
+            // The line before is alone at first.
+            plays(Bus::Speech(0), 0.2);
+            for n in 0..6 {
+                plays(Bus::Speech(0), before);
+                plays(Bus::Speech(1), 0.2);
+                plays(Bus::Handset, 0.0);
+                // (A stream that begins is one frame behind the others, and stays so: `push`.)
+                assert_eq!(queued(), (n + 3) * FRAME, "as long as the mixer's frames, not twice that");
+            }
+            let mut out = vec![9.0; 9 * FRAME];
+            assert_eq!(drain_into(&mut out), 8 * FRAME);
+            // The next line comes whole, not cut up by the frames of the one before.
+            for (n, want) in [0.3, before * 1.5, level, level, level, level, level, 0.3].into_iter().enumerate() {
+                assert!(out[n * FRAME..][..FRAME].iter().all(|s| (s - want).abs() < 1e-5), "frame {n} after {before}: {}", out[n * FRAME]);
+            }
+            assert_eq!(queued(), 0);
+        }
+        phone::reset();
     }
 
     #[test]
