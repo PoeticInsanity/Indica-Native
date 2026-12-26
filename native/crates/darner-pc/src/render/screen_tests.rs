@@ -586,13 +586,14 @@ fn an_interface_for_an_ordinary_screen_is_brought_to_a_bright_one() {
 
 /// The driver's own library makes pictures between ours and the window shows them all, in turn. Only with `HUSTLER_DLSSG=1` (the library stays for the
 /// whole process), on a card that has it; `HUSTLER_DLSSG=neural`: of what neural rendering makes of ours; `HUSTLER_DLSSG=fsr`: by AMD's library, from
-/// the folder `DARNER_FSR_PATH` names.
+/// the folder `DARNER_FSR_PATH` names; `HUSTLER_DLSSG=xess`: by Intel's, from the folder `DARNER_XESS_PATH` names, at the window's own present.
 #[test]
 fn a_library_makes_pictures_between_those_of_a_window() {
     use super::super::{dlss, fsr, generate, neural, nvidia_files};
     let how = std::env::var("HUSTLER_DLSSG").unwrap_or_default();
     let (neural_too, amds) = (how == "neural", how == "fsr");
-    if how != "1" && !neural_too && !amds {
+    let intels = how == "xess";
+    if how != "1" && !neural_too && !amds && !intels {
         return;
     }
     const SIZE: [u32; 2] = [1280, 720];
@@ -600,6 +601,9 @@ fn a_library_makes_pictures_between_those_of_a_window() {
     if amds {
         fsr::install(&gpu.device);
         generate::ask_generator(Some(2));
+    } else if intels {
+        xess::install();
+        generate::ask_generator(Some(5));
     } else {
         println!("{:?}", dlss::prepare(&gpu.device, &nvidia_files::folders()));
     }
@@ -635,6 +639,26 @@ fn a_library_makes_pictures_between_those_of_a_window() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let shown = frames::with_generated();
+    if intels {
+        let s = lock(&screen.0);
+        println!("{} of the engine's, {shown:?} shown in the last second; {:?}; {:?}; {}", s.shown, s.whys, s.chain.as_ref().and_then(|c| c.intel.as_ref()).map(xess::Proxy::line), generate::status());
+        assert!(s.shown == 40 && s.whys.is_empty() && s.chain.as_ref().is_some_and(|c| c.intel.is_some()), "{:?}", s.whys);
+        drop(s);
+        // Another one is chosen, and it again: the window's buffers are made anew each time.
+        for who in [2, 5, 2, 5] {
+            generate::ask_generator(Some(who));
+            (0..3).for_each(|_| show(&planes));
+            assert_eq!(lock(&screen.0).chain.as_ref().is_some_and(|c| c.intel.is_some()), who == 5);
+        }
+        generate::ask(0);
+        (0..3).for_each(|_| show(&planes));
+        let s = lock(&screen.0);
+        assert!(s.whys.is_empty() && s.chain.as_ref().is_some_and(|c| c.intel.is_none()), "{:?}", s.whys);
+        drop(s);
+        let said = gpu.complaints();
+        assert!(said.is_empty(), "{}", said.join(" | "));
+        return;
+    }
     let s = lock(&screen.0);
     println!("{} of the engine's, {} made, {shown:?} shown in the last second; {:?}", s.shown, s.generated.made(), s.whys);
     // The first of all and the first after the menu have nothing before them.

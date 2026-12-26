@@ -54,6 +54,7 @@ impl Feature {
         let library = match of.by {
             Generator::Dlss => Library::Dlss(dlssg::Feature::new(list, of.of)?),
             Generator::Fsr => Library::Fsr(fsrg::Generation::new(device, of.of, of.marks)?),
+            Generator::Xess => return Err("XeSS makes them at the present".into()),
         };
         Ok(Feature { library, of })
     }
@@ -191,7 +192,7 @@ unsafe fn copy(list: &ID3D12GraphicsCommandList7, from: &ID3D12Resource, to: &ID
 
 impl State {
     /// How many are made to each frame from here on; what changes is said, and what is not needed any more goes.
-    fn each(&mut self) -> u32 {
+    pub(super) fn each(&mut self) -> u32 {
         generate::sweep();
         let now = generate::stands();
         let (count, who) = (now.0, now.1);
@@ -226,7 +227,8 @@ impl State {
 
     /// The thread that shows them, once there are any.
     pub(super) fn has_pacer(&mut self, of: &Arc<Mutex<State>>) {
-        if self.generated.each == 0 || self.generated.paced {
+        // (Intel's shows its own.)
+        if self.generated.each == 0 || self.generated.paced || self.front.is_none() {
             return;
         }
         self.generated.paced = true;

@@ -141,6 +141,9 @@ Darner is free software under the **GNU General Public License, version 3 or lat
   THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
   BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
   CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+- **Intel XeSS frame generation** (native `darner-pc`: `render/xess.rs`): the calls into Intel's library and the order they come in are from
+  Vodka's `larp-gpu/src/xefg.rs` (GPL-3.0-or-later), which ported them from MrEikka's jaxe (`jaxe-gpu/src/xefg.rs`, GPL-3.0). Intel's
+  library itself is not part of this repository; `darner get-xess` fetches it from Intel, under Intel's licence.
 - **Sunlight in pictures more than 4096 pixels wide** (`darner_shader` `emit/by_hash/code.rs`, "Lighting tiles", and the same word in
   sixteen programs of `shaders/replace`): the places in the title's programs and the wider word are kelvaroq's, by fablinoo and
   contributors (GPL-3.0-or-later), by way of Vodka (`github.com/skuza-oss/vodka` pull request 3916 by challi1337, GPL-3.0-or-later).

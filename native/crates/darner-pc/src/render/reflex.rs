@@ -102,6 +102,16 @@ static GIVEN: AtomicU8 = AtomicU8::new(NOTHING);
 static GENERATES: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
+/// Intel's frame generation waits by its own library ([`super::xess`]): two that hold frames back would wait for each other.
+static RESTS: AtomicBool = AtomicBool::new(false);
+
+/// Whether the mode is off for that, whatever the setting says.
+pub(super) fn rests(on: bool) {
+    if RESTS.swap(on, Relaxed) != on {
+        tracing::info!("Reflex: {}", if on { "rests while XeSS makes pictures, whose own low latency holds the frames back" } else { "goes on as the setting says" });
+    }
+}
+
 /// What the setting says: 0 off, 1 on, 2 on with the card at its highest clock; none: on. Any thread, any time: the engine's next thread that comes by
 /// tells the driver.
 pub(crate) fn set(value: Option<f64>) {
@@ -148,7 +158,7 @@ fn waited(mode: u8, generates: bool) -> u8 {
 }
 
 fn api() -> Option<Way> {
-    let wanted = waited(meant(WANTED.load(Relaxed), streamline::needs_reflex()), GENERATES.load(Relaxed));
+    let wanted = if RESTS.load(Relaxed) { OFF } else { waited(meant(WANTED.load(Relaxed), streamline::needs_reflex()), GENERATES.load(Relaxed)) };
     if GIVEN.load(Acquire) != wanted {
         give(wanted);
     }

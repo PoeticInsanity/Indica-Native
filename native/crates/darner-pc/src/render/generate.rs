@@ -4,8 +4,8 @@
 //! the screen and may write again before that is shown, so they are copied there ([`copied`]); its camera, read at the same place ([`camera`]); and
 //! the picture itself, at the present (`screen_generated.rs`). The engine records the next frame while this one is still to be shown: what was
 //! gathered waits until the list it belongs to goes to the card ([`ran`]), which the thread that shows frames does. From Darner's `dlssfg.rs`
-//! (GPL-3.0-or-later). There are two generators: NVIDIA's, by way of us ([`super::dlssg`]) or of Streamline ([`super::streamline`]), and AMD's
-//! ([`super::fsr::generated`]). Ours and AMD's take what is gathered here, whoever made the engine's picture as large as the screen, as long as that was
+//! (GPL-3.0-or-later). There are three generators: NVIDIA's, by way of us ([`super::dlssg`]) or of Streamline ([`super::streamline`]), AMD's
+//! ([`super::fsr::generated`]) and Intel's ([`super::xess`]). Ours and AMD's take what is gathered here, whoever made the engine's picture as large as the screen, as long as that was
 //! one of ours and not the engine's own.
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
@@ -34,6 +34,7 @@ fn held<T>(lock: &'static Mutex<T>) -> MutexGuard<'static, T> {
 pub(super) enum Generator {
     Dlss,
     Fsr,
+    Xess,
 }
 
 impl Generator {
@@ -42,6 +43,7 @@ impl Generator {
         match self {
             Generator::Dlss => 0,
             Generator::Fsr => 1,
+            Generator::Xess => 2,
         }
     }
 }
@@ -51,18 +53,20 @@ impl std::fmt::Display for Generator {
         f.write_str(match self {
             Generator::Dlss => "DLSS",
             Generator::Fsr => "FSR",
+            Generator::Xess => "XeSS",
         })
     }
 }
 
 static ASKED: AtomicU32 = AtomicU32::new(0);
-/// As the settings have it: 1 DLSS, 2 FSR, else whichever there is ([`chosen`]).
+/// As the settings have it: 1 DLSS, 2 FSR, 5 XeSS, else whichever there is ([`chosen`]).
 static WHO: AtomicU32 = AtomicU32::new(0);
 /// How many each makes at the most on this card, or why none.
-static OFFERED: [OnceLock<Result<u32, String>>; 2] = [const { OnceLock::new() }; 2];
-static GAVE_UP: [OnceLock<String>; 2] = [const { OnceLock::new() }; 2];
+static OFFERED: [OnceLock<Result<u32, String>>; 3] = [const { OnceLock::new() }; 3];
+static GAVE_UP: [OnceLock<String>; 3] = [const { OnceLock::new() }; 3];
 /// Why there is none by one that was never heard of.
-const UNHEARD: [&str; 2] = ["DLSS is not to be had here", "AMD's library is not to be had here (`darner get-fsr` fetches it)"];
+const UNHEARD: [&str; 3] =
+    ["DLSS is not to be had here", "AMD's library is not to be had here (`darner get-fsr` fetches it)", "Intel's library is not to be had here (`darner get-xess` fetches it)"];
 /// The library refuses pictures like the ones there are now.
 static REFUSED: AtomicBool = AtomicBool::new(false);
 
@@ -75,23 +79,28 @@ pub fn ask_generator(who: Option<u32>) {
     WHO.store(who.unwrap_or(0), Relaxed);
 }
 
-/// Whom the settings' number means: if they leave it open, DLSS where it makes any, else FSR where that does.
+/// Whom the settings' number means: if they leave it open, DLSS where it makes any, else FSR where that does. (Intel's only by name.)
 fn chosen(who: u32, can: [bool; 2]) -> Generator {
     match who {
         1 => Generator::Dlss,
         2 => Generator::Fsr,
+        5 => Generator::Xess,
         _ if !can[0] && can[1] => Generator::Fsr,
         _ => Generator::Dlss,
     }
 }
 
 /// How many each makes at the most, or why none.
-fn answers() -> [Result<u32, String>; 2] {
+fn answers() -> [Result<u32, String>; 3] {
     std::array::from_fn(|i| match GAVE_UP[i].get() {
         Some(why) => Err(why.clone()),
         None => {
             let offered = OFFERED[i].get().cloned().unwrap_or_else(|| Err(UNHEARD[i].into()));
-            if i == 0 { offered.map(super::mfg::most) } else { offered }
+            match i {
+                0 => offered.map(super::mfg::most),
+                2 => offered.map(|most| most.min(super::xess::most())),
+                _ => offered,
+            }
         }
     })
 }
@@ -221,14 +230,14 @@ pub(super) fn asked_of_streamline() -> u32 {
 }
 
 /// `number`: whom the settings name.
-fn allowed(count: u32, who: Generator, number: u32, answers: &[Result<u32, String>; 2]) -> Result<u32, String> {
+fn allowed(count: u32, who: Generator, number: u32, answers: &[Result<u32, String>; 3]) -> Result<u32, String> {
     if count == 0 {
         return Ok(0);
     }
     match (&answers[who.place()], answers) {
         (Ok(most), _) => Ok(count.min(*most)),
         // (Nobody was named, and neither can.)
-        (_, [Err(dlss), Err(fsr)]) if !(1..=2).contains(&number) => Err(format!("DLSS: {dlss}; FSR: {fsr}")),
+        (_, [Err(dlss), Err(fsr), _]) if !matches!(number, 1 | 2 | 5) => Err(format!("DLSS: {dlss}; FSR: {fsr}")),
         (Err(why), _) => Err(format!("{who}: {why}")),
     }
 }

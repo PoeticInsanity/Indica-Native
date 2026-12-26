@@ -1097,11 +1097,11 @@ those programs a place to write to, which is nought now, and hand it to DLSS.
 `frame_generation` (`DARNER_FRAME_GENERATION`) says how many there are to each of the engine's frames, `frame_generator` (`DARNER_FRAME_GENERATOR`) who makes
 them. Both count while the game runs.
 
-| | `dlss` | `fsr` |
-|---|---|---|
-| Made by | `nvngx_dlssg.dll`, looked for where DLSS's libraries are (`dlssg.rs`) | `amd_fidelityfx_framegeneration_dx12.dll` beside AMD's other two, in the folder those are taken from (`fsr_generated.rs`) |
-| Cards | those the driver offers it for | those AMD's library has a version for: the log's line `FSR: ready` names them |
-| To a frame | as many as the driver says, at most 5 | 1 |
+| | `dlss` | `fsr` | `xess` |
+|---|---|---|---|
+| Made by | `nvngx_dlssg.dll`, looked for where DLSS's libraries are (`dlssg.rs`) | `amd_fidelityfx_framegeneration_dx12.dll` beside AMD's other two, in the folder those are taken from (`fsr_generated.rs`) | `libxess_fg.dll` with `libxell.dll`: `DARNER_XESS_PATH`, `xess` beside the program or `darner.exe`, or what `darner get-xess` fetches (`xess.rs`) |
+| Cards | those the driver offers it for | those AMD's library has a version for: the log's line `FSR: ready` names them | any the library takes; on those that are not Intel's it makes one picture |
+| To a frame | as many as the driver says, at most 5 | 1 | as many as its swap chain says, at most 3 |
 
 Not set, it is DLSS where that is offered, else FSR where its library is there. If one fails eight times in a row it is given up until the next start, with
 the reason in the log; the other goes on only if none was named. A size a library refuses to begin with is not tried again, and the menu says so.
@@ -1112,6 +1112,9 @@ the reason in the log; the other goes on only if none was named. A size a librar
 * The window shows them at even steps by a thread of ours, for both alike, unless Streamline makes DLSS's (`streamline.rs`). AMD's own swap chain and its pacing are not used.
 * With `frame_generator = fsr` at the start Streamline is not begun: the window would be its own. Changed to that while Streamline runs, it counts from the next start.
 * On a screen in HDR FSR is told that the picture is in PQ, up to 10000 nits.
+* Intel's is another kind: a swap chain of its own that stands in place of the window's and makes the pictures at the present, and shows them at their times itself. So the
+  window's buffers are made anew when it is chosen or left, which it can be at any time. It needs Intel's library for low latency, and NVIDIA's Reflex rests as long. It is
+  only taken by name. Frame Warp stands aside, `sync_interval` does not count, and with black beside the picture in the window it makes none.
 * `DARNER_FG_RECT=<top>,<bottom>` (pixels, or `%` of the height) has FSR make only what is between those rows, for a picture with bars.
 * FSR gets each frame's depth as the camera of the frame before saw it (`shaders/earlier_depth.hlsl`). It takes a place to have been as far away in the last frame as
   in this one. The road that comes out from under a car driving on is nearer than the car by then, so for FSR it had been before the car, and the car's back was drawn on
@@ -1145,7 +1148,7 @@ first one, and with the figures how many there were and how it stands. Nobody ha
 
 ## Not done yet
 
-* Frame generation by XeSS. By FSR it is there.
+* XeSS as the upscaler. Its frame generation is there, and has not been seen in the game yet.
 * Frame generation through Streamline has not been seen in the game yet.
 * HDR and Reflex are there, but only their parts are tested: nobody has yet seen the game run with them.
 * What Darner tells Ray Reconstruction besides: smudges of glass, colours before what is seen through.

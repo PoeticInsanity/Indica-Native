@@ -676,7 +676,7 @@ pub fn anothers_key(key: &str) -> bool {
 pub fn anothers_value(key: &str, value: &str) -> bool {
     let of: &[&str] = match key {
         "upscaler" => &["dittosr", "xess"],
-        "frame_generator" => &["mvfg", "ditto", "xess"],
+        "frame_generator" => &["mvfg", "ditto"],
         _ => &[],
     };
     of.iter().any(|v| v.eq_ignore_ascii_case(value))
@@ -975,9 +975,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker) or AMD FSR (2x on any card).",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card) or Intel XeSS (2x on any card, more on Intel's).",
         target: Target::FrameGenerator,
-        choices: &[c("dlss", 1.0), c("fsr", 2.0)],
+        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 5.0)],
         when: When::Now,
         env: Some("DARNER_FRAME_GENERATOR"),
     },

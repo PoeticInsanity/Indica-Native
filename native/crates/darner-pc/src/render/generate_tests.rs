@@ -89,10 +89,12 @@ fn too_many_frames_that_wait_leave_the_oldest_out_and_the_last_is_shown_when_it_
 #[test]
 fn what_is_asked_for_is_what_the_card_offers_at_the_most() {
     let none = |why: &str| Err::<u32, _>(why.to_owned());
-    assert_eq!(allowed(3, Generator::Dlss, 1, &[Ok(1), Ok(1)]), Ok(1));
-    assert_eq!(allowed(2, Generator::Dlss, 0, &[Ok(3), none("no library")]), Ok(2));
-    assert_eq!(allowed(3, Generator::Fsr, 2, &[Ok(3), Ok(1)]), Ok(1));
-    let neither = [none("an old card"), none("no library")];
+    assert_eq!(allowed(3, Generator::Dlss, 1, &[Ok(1), Ok(1), Ok(1)]), Ok(1));
+    assert_eq!(allowed(2, Generator::Dlss, 0, &[Ok(3), none("no library"), Ok(1)]), Ok(2));
+    assert_eq!(allowed(3, Generator::Fsr, 2, &[Ok(3), Ok(1), Ok(3)]), Ok(1));
+    assert_eq!(allowed(3, Generator::Xess, 5, &[Ok(3), Ok(1), Ok(1)]), Ok(1));
+    let neither = [none("an old card"), none("no library"), none("no files")];
+    assert_eq!(allowed(1, Generator::Xess, 5, &neither), none("XeSS: no files"));
     assert_eq!(allowed(0, Generator::Dlss, 1, &neither), Ok(0));
     assert_eq!(allowed(1, Generator::Dlss, 1, &neither), none("DLSS: an old card"));
     assert_eq!(allowed(1, Generator::Fsr, 2, &neither), none("FSR: no library"));
@@ -102,9 +104,9 @@ fn what_is_asked_for_is_what_the_card_offers_at_the_most() {
 #[test]
 fn whoever_can_does_it_unless_one_is_named() {
     let who = |number| [[true, true], [true, false], [false, true], [false, false]].map(|can| chosen(number, can));
-    use Generator::{Dlss, Fsr};
+    use Generator::{Dlss, Fsr, Xess};
     assert_eq!(who(0), [Dlss, Dlss, Fsr, Dlss]);
-    assert_eq!((who(1), who(2)), ([Dlss; 4], [Fsr; 4]));
+    assert_eq!((who(1), who(2), who(5)), ([Dlss; 4], [Fsr; 4], [Xess; 4]));
 }
 
 #[test]
