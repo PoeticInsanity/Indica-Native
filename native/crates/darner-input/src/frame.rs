@@ -139,6 +139,8 @@ struct Reader {
     xbox: [Option<PadState>; PADS],
     /// What they and those beside them read, by our places.
     pads: [Option<PadState>; PADS],
+    /// Which places are Nintendo's Switch Pro or paired Joy-Con.
+    nintendo: [bool; PADS],
     /// What the PlayStation pads read, by their numbers.
     reports: Vec<(u64, PadState)>,
     /// The pads whose motors turn.
@@ -170,6 +172,7 @@ impl Reader {
             auto: AutoHid::default(),
             xbox: [None; PADS],
             pads: [None; PADS],
+            nintendo: [false; PADS],
             reports: Vec::new(),
             motors: Vec::new(),
             pad_used: false,
@@ -206,7 +209,8 @@ impl Reader {
             over(&mut pads);
         }
         let hid = self.reports.first().map(|&(_, pad)| pad);
-        let used = select_host_pads(mode, &mut pads, active, hid);
+        let nintendo = self.nintendo;
+        let used = select_host_pads(mode, &mut pads, active, hid, &nintendo);
         Pads { all: joined_input(mode, &pads, hid), used }
     }
 
@@ -256,7 +260,8 @@ pub(crate) fn next() -> Keys {
     if let Some(script) = &mut reader.script {
         script.advance(Instant::now(), made, world);
     }
-    reader.pads = pads::read(&mut reader.xbox);
+    reader.pads = pads::read(&mut reader.xbox, &mut reader.nintendo);
+    crate::truekeys::pad::set_nintendo_pad(reader.nintendo.iter().any(|&nintendo| nintendo));
     crate::pad::note_other_pad(reader.pads.iter().any(Option::is_some));
     let now = reader.began.elapsed().as_micros() as u64;
     let Pads { all, used } = reader.pads(playstation::mode(), !pads::left_out(), now, playstation::pads_into);
