@@ -9,7 +9,7 @@
 //! which needs nothing but the standard library.
 use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -209,6 +209,14 @@ fn phase() -> u8 {
 /// The window's buffers are Streamline's, and it makes the pictures if any are wanted.
 pub(crate) fn live() -> bool {
     phase() == LIVE
+}
+
+/// The most pictures to a frame it said it makes here; 0 before it said so.
+static MOST: AtomicU32 = AtomicU32::new(0);
+
+/// The same while it makes the pictures.
+pub(super) fn most() -> Option<u32> {
+    Some(MOST.load(Relaxed)).filter(|&n| n > 0 && live())
 }
 
 /// Reflex goes by way of it: what it generates needs that.
@@ -1036,6 +1044,7 @@ impl State {
             // SAFETY: a structure to fill.
             let code = unsafe { (f.get_state)(&abi::ViewportHandle::new(0), &mut said, std::ptr::null()) };
             self.most.number = if code == abi::RESULT_OK { said.num_frames_to_generate_max.clamp(1, generate::MOST) } else { 1 };
+            MOST.store(self.most.number, Relaxed);
             self.can_wait = code == abi::RESULT_OK && said.is_vsync_support_available == abi::TRUE;
             tracing::info!("Streamline: it makes up to {} pictures to a frame here, which {} wait for the screen's refresh ({})", self.most.number, if self.can_wait { "can" } else { "cannot" }, abi::result_name(code));
             if first {

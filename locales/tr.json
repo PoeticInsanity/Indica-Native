@@ -265,6 +265,7 @@
         "look.export_save.value": "Dışa aktar",
         "look.fg_backend.darner": "darner (kendi ritmi)",
         "look.fg_backend.now": "Şu anda çalışan: {0}.",
+        "look.fg_backend.two": "RTX 40’ta yerleşik kilit açıcı darner’ın kendi zamanlamasıyla çalışır. Streamline üzerinden 2x’te kalır. 3x ve üzeri için otomatik veya darner seçin.",
         "look.fg_backend.unlocker": "MFG Unlocker yalnızca Streamline üzerinden çalışır. darner’ın kendi zamanlamasında yüklenmez ve RTX 20 veya 30 DLSS karesi üretmez. Otomatik veya Streamline seçin (Streamline dosyaları gerekir).",
         "look.file_refused": "Windows bir dosyaya erişimi reddetti: klasör korumalı ya da dosyayı başka bir program kullanıyor.",
         "look.folder.failed": "Klasörler kaydedilemedi.",

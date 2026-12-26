@@ -268,6 +268,7 @@
         "look.export_save.value": "Exporter",
         "look.fg_backend.darner": "darner (rythme propre)",
         "look.fg_backend.now": "Actif en ce moment : {0}.",
+        "look.fg_backend.two": "Sur une RTX 40, le déverrouilleur intégré fonctionne avec le rythme propre à darner. Avec Streamline, on reste à 2x. Pour 3x et plus, choisissez automatique ou darner.",
         "look.fg_backend.unlocker": "MFG Unlocker ne fonctionne qu’avec Streamline. Avec le rythme propre à darner, il n’est pas chargé, et une RTX 20 ou 30 ne génère aucune image DLSS. Choisissez automatique ou Streamline (les fichiers de Streamline sont nécessaires).",
         "look.file_refused": "Windows a refusé l’accès à un fichier : le dossier est protégé, ou un autre programme l’utilise.",
         "look.folder.failed": "Impossible d’enregistrer les dossiers.",
