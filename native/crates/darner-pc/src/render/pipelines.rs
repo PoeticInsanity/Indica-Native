@@ -773,6 +773,7 @@ impl Shared {
 
     /// A thread's work, until it is over.
     fn make_all(&self) {
+        crate::system::cores::anywhere();
         let mut behind = false;
         while let Some((made, ahead)) = self.next() {
             if behind != ahead {

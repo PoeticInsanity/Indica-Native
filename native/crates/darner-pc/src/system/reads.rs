@@ -667,13 +667,19 @@ pub(super) fn install(threads: usize, store: Option<Store>) -> Result<(), String
     for i in 0..threads + helpers(threads) {
         std::thread::Builder::new()
             .name(format!("pc-reads-{i}"))
-            .spawn(move || reads().work(i >= threads))
+            .spawn(move || {
+                super::cores::anywhere();
+                reads().work(i >= threads)
+            })
             .map_err(|e| format!("a thread that reads files: {e}"))?;
     }
     if reads().store.is_some() {
         std::thread::Builder::new()
             .name("pc-kept".into())
-            .spawn(|| reads().store.as_ref().map(Store::work))
+            .spawn(|| {
+                super::cores::anywhere();
+                reads().store.as_ref().map(Store::work)
+            })
             .map_err(|e| format!("the thread that keeps textures: {e}"))?;
     }
     Ok(())

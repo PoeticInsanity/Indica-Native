@@ -558,6 +558,8 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("DARNER_RAM_TRIM"),
     },
     Start { key: "pipeline_release", store: Store::Menu, values: ON_OFF, first: Some("DARNER_PIPELINE_RELEASE") },
+    // One of two chiplets for the game (`crate::system::cores`).
+    Start { key: "cores", store: Store::Menu, values: &[("free", "menu.choice.off"), ("ccd", "menu.choice.on")], first: Some("DARNER_CORES") },
     Start { key: "audio_heap_lock", store: Store::Menu, values: OFF_ON, first: Some("DARNER_AUDIO_HEAP_LOCK") },
     // Darner's PRECOMPILE WORKERS (Tools): the workers of the next shader preload
     // (`darner preload`, `DARNER_PRELOAD_JOBS`); auto is each step's own default.

@@ -351,6 +351,12 @@ world does, would wait for seconds behind other programs and the driver's compil
 nothing. The process asks for waits as short as a millisecond, for its own pixels, and for full speed behind other windows. With `record_side` the
 engine's threads that record and send the drawing are as important as those of its jobs.
 
+`system/cores.rs`. A processor may be made of pieces with a cache each (a Ryzen 9's two chiplets), and Windows spreads the threads over all of them. The
+menu's row `cores` (`DARNER_CORES=ccd`; `free`, the default: Windows decides) keeps the process to one piece, that with the largest cache, the first where they are
+alike: a wish with `SetProcessDefaultCpuSets`, not a mask, taken back at once when the row is off. The threads that make pipelines and read files are
+excepted. It is offered where two pieces have six cores or more. Nothing of the kind happens by itself: on processors of the same kind some players
+had fewer long frames with it, others more.
+
 ## The network
 
 `system/network.rs`. None. What the game would send are reports about crashes and about how it is played. Sockets, connections and requests answer with an

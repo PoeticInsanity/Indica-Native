@@ -604,6 +604,8 @@
         "look.start.chroma_scrub.label": "Corrección de motas en follaje",
         "look.start.controls.about": "Qué dispositivos usa la capa: Auto (mando y teclado/ratón a la vez), solo teclado y ratón, o solo mando.",
         "look.start.controls.label": "Modo de entrada",
+        "look.start.cores.about": "Para un Ryzen 9 de 12 o 16 núcleos: activado, los hilos del juego se quedan en una mitad del procesador, la de mayor caché. Puede suavizar los tirones en la ciudad o costar algunos fps: prueba ambos. Desactivado: decide Windows. Se aplica al momento.",
+        "look.start.cores.label": "Un chiplet para el juego",
         "look.start.dark_title.about": "Una barra de título oscura; Auto sigue el tema de Windows.",
         "look.start.dark_title.label": "Barra de título oscura",
         "look.start.darkening_strength.about": "Escala a la vez los bordes oscuros de la pantalla y la capa superpuesta. 100 % mantiene ambos efectos originales. Elige Individual para usar las dos filas de abajo. Reinicia para aplicar.",

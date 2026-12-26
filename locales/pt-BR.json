@@ -602,6 +602,8 @@
         "look.start.chroma_scrub.label": "Correção de pontos na folhagem",
         "look.start.controls.about": "Quais dispositivos a camada usa: Auto (controle e teclado/mouse juntos), somente teclado e mouse, ou somente controle.",
         "look.start.controls.label": "Modo de entrada",
+        "look.start.cores.about": "Para um Ryzen 9 de 12 ou 16 núcleos: ligado, as threads do jogo ficam em uma metade do processador, a de maior cache. Pode suavizar engasgos na cidade ou custar alguns fps: teste os dois. Desligado: o Windows decide. Vale na hora.",
+        "look.start.cores.label": "Um chiplet para o jogo",
         "look.start.dark_title.about": "Uma barra de título escura; Auto segue o tema do Windows.",
         "look.start.dark_title.label": "Barra de título escura",
         "look.start.darkening_strength.about": "Ajusta juntos as bordas escuras da tela e a sobreposição da tela. 100% mantém os dois efeitos originais. Escolha Individual para usar as duas linhas abaixo. Reinicie para aplicar.",

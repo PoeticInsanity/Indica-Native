@@ -606,6 +606,8 @@
         "look.start.chroma_scrub.label": "Laub-Fleckenkorrektur",
         "look.start.controls.about": "Welche Eingabegeräte verwendet werden: Auto (Controller sowie Tastatur/Maus gleichzeitig), nur Tastatur & Maus oder nur Controller.",
         "look.start.controls.label": "Eingabemodus",
+        "look.start.cores.about": "Für einen Ryzen 9 mit 12 oder 16 Kernen: An hält die Threads des Spiels auf einer Hälfte des Prozessors, der mit dem größeren Cache. Kann Ruckler in der Stadt mildern oder etwas fps kosten: beides ausprobieren. Aus: Windows entscheidet. Wirkt sofort.",
+        "look.start.cores.label": "Ein Chiplet für das Spiel",
         "look.start.dark_title.about": "Eine dunkle Titelleiste; Auto folgt dem Windows-Design.",
         "look.start.dark_title.label": "Dunkle Titelleiste",
         "look.start.darkening_strength.about": "Skaliert dunkle Bildränder und das Bildschirm-Overlay gemeinsam. 100 % behält beide Originaleffekte. Mit „Einzeln“ nutzt du die beiden Zeilen darunter. Zum Anwenden neu starten.",

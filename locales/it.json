@@ -603,6 +603,8 @@
         "look.start.chroma_scrub.label": "Correzione macchie del fogliame",
         "look.start.controls.about": "Quali dispositivi di input usa il layer: Auto (gamepad e tastiera/mouse funzionano insieme), solo Tastiera e mouse, oppure solo Gamepad.",
         "look.start.controls.label": "Modalità di input",
+        "look.start.cores.about": "Per un Ryzen 9 con 12 o 16 core: attivo, i thread del gioco restano su una metà del processore, quella con la cache più grande. Può ridurre gli scatti in città o costare qualche fps: prova entrambi. Disattivo: decide Windows. Si applica subito.",
+        "look.start.cores.label": "Un chiplet per il gioco",
         "look.start.dark_title.about": "Una barra del titolo scura; Auto segue il tema di Windows.",
         "look.start.dark_title.label": "Barra del titolo scura",
         "look.start.darkening_strength.about": "Scala insieme i bordi scuri dello schermo e l'overlay. 100% mantiene entrambi gli effetti originali. Scegli Individuale per usare le due righe sotto. Riavvia per applicare.",

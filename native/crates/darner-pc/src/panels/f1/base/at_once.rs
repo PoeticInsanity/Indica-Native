@@ -22,7 +22,7 @@ fn of_the_panel(row: &str) -> bool {
 }
 
 fn of_the_rows(row: &str) -> bool {
-    rows::about(row).is_some_and(|r| matches!(r.does, Does::Now(_)))
+    rows::about(row).is_some_and(|r| matches!(r.does, Does::Now(_))) && rows::not_here(row).is_none()
 }
 
 pub(crate) fn is(row: &str) -> bool {
@@ -33,7 +33,8 @@ pub(crate) fn is(row: &str) -> bool {
 pub(crate) fn why(row: &str) -> Option<&'static str> {
     match rows::about(row).map(|r| r.does) {
         Some(Does::Always(why) | Does::Nothing(why)) => Some(why),
-        Some(Does::Now(_)) | None => None,
+        Some(Does::Now(_)) => rows::not_here(row),
+        None => None,
     }
 }
 
