@@ -345,7 +345,8 @@ fn where_none_is_near_this_frames_light_is_evened_out() {
     about(s.says(&said, [22, 8]), 16.0, 1, "what is among them");
 }
 
-/// Where the title finds a light and it is not on leaves, all the program writes is what the title's own does; and what both take of the card.
+/// Where there are no leaves, all the program writes is what the title's own does, also behind what moved away and at the edges; and what both take
+/// of the card.
 #[test]
 #[ignore = "needs the pack (a player's own)"]
 fn all_else_is_as_the_titles_own_program_has_it() {
@@ -374,7 +375,9 @@ fn all_else_is_as_the_titles_own_program_has_it() {
         s.put(PREV_THROUGH, i, &once);
         s.put(MOTION, i, &[0; 2].map(|_| ((unit() - 0.5) * 0.02).to_bits()));
         let sign = if unit() < 0.5 { -1.0 } else { 1.0 };
-        s.put(PREV_DEPTH, i, &[(sign * (10.0 + unit() * 0.2)).to_bits()]);
+        // (Something stood before a part of it.)
+        let front = (100..140).contains(&(i as u32 % size[0]));
+        s.put(PREV_DEPTH, i, &[(sign * (if front { 5.0 } else { 10.0 } + unit() * 0.2)).to_bits()]);
         s.put(STEADY, i, &[(unit() * 128.0) as u32]);
         s.put(FLAGS, i, &[0, (unit() * 16.0) as u32]);
         let [kind, frames] = [s.read[KIND][i * 2 + 1], (unit() * 15.0) as u32 + 1];
@@ -386,11 +389,6 @@ fn all_else_is_as_the_titles_own_program_has_it() {
     for (n, &f) in WRITTEN.iter().enumerate() {
         let (mut off, mut all) = (0, 0);
         for i in 0..(size[0] * size[1]) as usize {
-            let (x, y) = (i as u32 % size[0], i as u32 / size[0]);
-            // (Away from the borders of the picture and of the kinds: there nothing may fit.)
-            if [x, y].iter().any(|v| !(6..26).contains(&(v % 32))) {
-                continue;
-            }
             let k = words(f);
             let [a, b] = [&a, &b].map(|s| &s[n][i * k..][..k]);
             all += 1;
