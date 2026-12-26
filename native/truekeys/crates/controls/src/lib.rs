@@ -2027,6 +2027,14 @@ mod game {
             k.device.reset()
         };
         let pad_mode = k.device.pad;
+        if auto && auto_ok && k.device.kept_out(now, pad_seen) {
+            let key = held.iter().map(|&c| usize::from(c)).chain(table.0.iter().enumerate().filter(|(_, d)| **d & KEY_DOWN != 0).map(|(c, _)| c)).find(|&c| !spare(c));
+            k.log.line(&match key {
+                _ if focus.is_none() => alloc::format!("DEVICE a controller gives input and is not let in: another window is in front"),
+                Some(c) => alloc::format!("DEVICE a controller gives input and is not let in: the key {c:#x} is held down"),
+                None => alloc::format!("DEVICE a controller gives input and is not let in: the mouse moves ({moved} in this step), or keys are pressed together with it"),
+            });
+        }
         if switched {
             k.log.line(if pad_mode {
                 "DEVICE controller in use: the host's pad goes through, the native keys' actions are on their controller buttons"
