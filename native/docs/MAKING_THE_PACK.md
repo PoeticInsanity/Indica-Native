@@ -175,6 +175,12 @@ more at each (7 to 10 a program); `AGREED` in `darner-pack` names the five build
 nothing of this. In the records of lost NVIDIA cards one of the five is by far the most frequent, but that the list was written just then has not been
 shown.
 
+**No rounds for a number of nothing.** `CS_DefragHeap_ProcessFreeRequests` puts freed places of the visibility heap together: as many rounds as the
+count of its lists has bits, with a wait of the whole group in each. It takes that count from the frame's constants and does not look at it: of 0 the
+lowest set bit is -1, and counting down from there takes 4,294,967,295 rounds, which no driver lets a card finish. With
+`emit::with_first_bits_of_nothing` it is 0 for the two builds of the program (`ROUNDS` in `darner-pack`), which then has nothing to do. Another port's
+card was reported to stop in this loop, on Linux; that the count was 0 there, or that ours ever stopped here, has not been shown.
+
 **The light grid at sizes that are no multiple of 32 (version 5 for NVIDIA, 4 for the others).** The renderer asks a grid of tiles of 32 by 32 pixels which
 lights reach glass and other see-through things. The outline of a light was placed by the picture's true size, and a tile's edges by the count of whole
 tiles, so the two were apart by up to a tile toward the right and lower edge: at 1704 by 960 (2560 by 1440 with DLSS Quality) by three quarters of one
