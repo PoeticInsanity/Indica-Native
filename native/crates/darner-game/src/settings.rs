@@ -87,8 +87,8 @@ pub enum Target {
     TextureDetail,
     /// The title's first-person camera: 0 off, 1 on.
     FirstPerson,
-    /// Horizontal field of view in whole degrees at 16:9. Default leaves the camera alone.
-    FirstPersonFov,
+    /// Horizontal field of view in whole degrees at 16:9 for one view ([`Fov`]). Default leaves the camera alone.
+    Fov(Fov),
     /// One of the title's screen effects ([`ScreenEffect`]): 0 left out, 1 kept (the
     /// title's own look).
     ScreenEffect(ScreenEffect),
@@ -193,7 +193,9 @@ impl Target {
             Target::UnderScreen | Target::SharperTextures => Some("off"),
             Target::TextureDetail => Some("full"),
             Target::FirstPerson => Some("off"),
-            Target::FirstPersonFov => Some("game"),
+            // (In a vehicle through the eyes: the angle on foot, as when there was one angle for both.)
+            Target::Fov(Fov::FirstInVehicle) => Some("as on foot"),
+            Target::Fov(_) => Some("game"),
             Target::ScreenEffect(_) => Some("on"),
             Target::Darkening => Some("custom"),
             Target::Light(of) => Some(of.usual()),
@@ -237,7 +239,7 @@ impl Target {
             | Target::SharperTextures
             | Target::TextureDetail
             | Target::FirstPerson
-            | Target::FirstPersonFov
+            | Target::Fov(_)
             | Target::ScreenEffect(_)
             | Target::Darkening
             | Target::Light(_)
@@ -268,6 +270,19 @@ impl Ours {
             Ours::Pace | Ours::PauseIdle | Ours::RecordSide | Ours::SkipIntro | Ours::SkipStart | Ours::Supersampling | Ours::Stretch => "off",
         }
     }
+}
+
+/// The view a field of view is for ([`Target::Fov`]): through the eyes or from behind, on foot or in a vehicle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fov {
+    FirstOnFoot,
+    FirstInVehicle,
+    ThirdOnFoot,
+    ThirdInVehicle,
+}
+
+impl Fov {
+    pub const ALL: [Fov; 4] = [Fov::FirstOnFoot, Fov::FirstInVehicle, Fov::ThirdOnFoot, Fov::ThirdInVehicle];
 }
 
 /// One of the title's screen effects the layer can leave out ([`Target::ScreenEffect`]).
@@ -492,9 +507,30 @@ macro_rules! degrees {
     ($($angle:literal),+ $(,)?) => {
         &[$(c(stringify!($angle), $angle as f64)),+]
     };
+    // (The game's own angle as a choice of its own, before the degrees.)
+    (game; $($angle:literal),+ $(,)?) => {
+        &[c("game", 0.0), $(c(stringify!($angle), $angle as f64)),+]
+    };
 }
 
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
+/// The angles a field of view can be set to, in horizontal degrees at 16:9.
+const FOV_DEGREES: &[Choice] = degrees![
+    70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
+    80, 81, 82, 83, 84, 85, 86, 87, 88, 89,
+    90, 91, 92, 93, 94, 95, 96, 97, 98, 99,
+    100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
+    110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120,
+];
+/// The same with the game's own angle as a choice, for a view whose default is another view's angle.
+const FOV_DEGREES_OR_GAME: &[Choice] = degrees![game;
+    70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
+    80, 81, 82, 83, 84, 85, 86, 87, 88, 89,
+    90, 91, 92, 93, 94, 95, 96, 97, 98, 99,
+    100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
+    110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120,
+];
+
 /// The title's quality levels (its enum table 0x146D70D18 also has
 /// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
@@ -1028,19 +1064,44 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("DARNER_FIRST_PERSON"),
     },
+    // (The first keeps its key from when it was the only one, so files that set it still do.)
     Setting {
         key: "first_person_fov",
         page: Page::Picture,
-        label: "First-person FOV",
-        about: "Base horizontal field of view at 16:9. Zoom still works.",
-        target: Target::FirstPersonFov,
-        choices: degrees![
-            70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
-            80, 81, 82, 83, 84, 85, 86, 87, 88, 89,
-            90, 91, 92, 93, 94, 95, 96, 97, 98, 99,
-            100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
-            110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120,
-        ],
+        label: "First-person FOV on foot",
+        about: "Base horizontal field of view at 16:9, through the character's eyes on foot. Zoom still works. 84 is about the game's own.",
+        target: Target::Fov(Fov::FirstOnFoot),
+        choices: FOV_DEGREES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "first_person_vehicle_fov",
+        page: Page::Picture,
+        label: "First-person FOV in vehicles",
+        about: "Base horizontal field of view at 16:9, through the character's eyes in any seat of a vehicle. Default: the angle on foot. Zoom still works.",
+        target: Target::Fov(Fov::FirstInVehicle),
+        choices: FOV_DEGREES_OR_GAME,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "third_person_fov",
+        page: Page::Picture,
+        label: "Third-person FOV on foot",
+        about: "Base horizontal field of view at 16:9, from behind the character on foot. Aiming still zooms.",
+        target: Target::Fov(Fov::ThirdOnFoot),
+        choices: FOV_DEGREES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "third_person_vehicle_fov",
+        page: Page::Picture,
+        label: "Third-person FOV in vehicles",
+        about: "Base horizontal field of view at 16:9, from behind a vehicle the character is in. Aiming still zooms.",
+        target: Target::Fov(Fov::ThirdInVehicle),
+        choices: FOV_DEGREES,
         when: When::Now,
         env: None,
     },
