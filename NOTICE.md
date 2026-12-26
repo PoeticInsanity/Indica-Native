@@ -127,6 +127,10 @@ Darner is free software under the **GNU General Public License, version 3 or lat
 - **The interface of wide pictures** (native `darner-pc`: `engine/wide_interface.rs`): that the title's interface goes by 16:9 at two
   places, and which, was found by outcome's VI-Ultrawide. No code was copied. The interface's picture, its size and its
   rows in F1 are LooN's patch for Darner.
+- **The filters for fog and for water's reflections** (native `darner-pc`: `render/smooth.rs`, `shaders/fog_even.hlsl`, `shaders/water_gather.hlsl`):
+  from **PengVIn** 0.3.3, commit `868b0c8` (`external/fog`, `external/water`; radicle.network, `rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b`, GPL-3.0),
+  the port for Linux. The filters, their numbers and the places in the title's programs are PengVIn's; Darner wrote them for Direct3D 12, behind
+  the title's own steps instead of in the place of one.
 - **The map's cursor on wide pictures** (native `darner-pc`: `engine/map_cursor.rs`): follows LazyRedCat's patch for Darner, which is
   adapted from the map fix of outcome's VI-Ultrawide (MIT).
 - **Sunlight in pictures more than 4096 pixels wide** (`darner_shader` `emit/by_hash/code.rs`, "Lighting tiles", and the same word in

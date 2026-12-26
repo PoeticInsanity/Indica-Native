@@ -48,6 +48,8 @@ pub static ROWS: &[Row] = &[
     now("advisor", "DARNER_ADVISOR", &["1", "0"]),
     now("fps_line", "DARNER_FPS_LINE", &["1", "0"]),
     now("cores", "DARNER_CORES", &["free", "ccd"]),
+    now("fog_filter", "DARNER_FOG_FILTER", &["0", "1"]),
+    now("water_filter", "DARNER_WATER_FILTER", &["0", "1"]),
     always("rebar", "The game writes straight into the card's memory. The renderer needs that and has no other way."),
     always("wc_no_back", "Only the few pictures the game itself reads are copied back."),
     always("inplace_view", "The card reads the game's memory where it is; nothing is copied for it first."),
@@ -123,6 +125,8 @@ pub fn set(key: &str, value: &str) -> bool {
         "ram_trim" => trim::set(trim::Mode::named(value).unwrap_or(trim::Mode::Off)),
         "pipeline_release" => render::pipelines_stay(!on),
         "cores" => cores::keep(value == "ccd"),
+        "fog_filter" => render::smooth::ask_fog(on),
+        "water_filter" => render::smooth::ask_water(on),
         "audio_heap_lock" => darner_sound::stays(on),
         "skip_title_asserts" => {
             let Some(&(base, bytes)) = TITLE.get() else { return false };
