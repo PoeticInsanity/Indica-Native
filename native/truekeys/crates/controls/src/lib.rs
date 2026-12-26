@@ -2514,11 +2514,12 @@ mod game {
         // [melee]: on foot while no firearm is in hand (unarmed, a melee weapon, a throwable), behind
         // every other layer. Its left button adds the punches to the native one (which keeps
         // pressing); with a gun out the native left button only shoots. Not while the wheel or the
-        // phone has the mouse.
-        let melee = state == "foot" && !gun && !wheel_key && !phone_here && k.cfg.has_section("melee");
+        // phone has the mouse, nor while something to throw is aimed: the punch would come first.
+        let throws = aim && k.hand_raw.flatten().is_some_and(|g| k.slots.thrown(g));
+        let melee = state == "foot" && !gun && !throws && !wheel_key && !phone_here && k.cfg.has_section("melee");
         if melee != k.melee {
             k.melee = melee;
-            k.log.line(if melee { "MELEE no firearm in hand: [melee] in front (left click punches / swings)" } else { "MELEE firearm in hand: left click only shoots" });
+            k.log.line(if melee { "MELEE no firearm in hand: [melee] in front (left click punches / swings)" } else if throws { "MELEE something to throw is aimed: left click only throws" } else { "MELEE firearm in hand: left click only shoots" });
         }
         if melee {
             layers.insert(0, String::from("melee"));
