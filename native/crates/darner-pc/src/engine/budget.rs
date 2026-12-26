@@ -31,6 +31,12 @@ impl Mode {
             Self::Disabled => false,
         }
     }
+
+    /// Whether a picture that is narrower than 16:9 (16:10, 4:3) gets an interface of its own shape: only if somebody asks for it. The engine's own
+    /// is squeezed into it.
+    fn applies_to_narrow(self, width: u32, height: u32) -> bool {
+        self == Self::Enabled && width != 0 && u64::from(width) * 9 * 101 < u64::from(height) * 16 * 100
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -55,6 +61,12 @@ impl Layout {
     }
 
     fn plane(self, width: u32, height: u32) -> (u32, u32) {
+        if self.mode.applies_to_narrow(width, height) {
+            // As wide as the engine's own, so that a menu made for all of its width has room; what is taller is there above and below.
+            let w = width.max(384_000 / self.percent);
+            let h = (u64::from(height) * u64::from(w) + u64::from(width / 2)) / u64::from(width);
+            return if w > 16384 || h > 16384 { INTERFACE } else { (w, h as u32) };
+        }
         if !self.mode.applies(width, height) {
             return INTERFACE;
         }
@@ -68,14 +80,23 @@ impl Layout {
 
 static LAYOUT: std::sync::OnceLock<Layout> = std::sync::OnceLock::new();
 static WIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The interface's size if it is narrower than 16:9, its width in the upper half.
+static NARROW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// F1 persists changes for the next process. The engine allocates the buffers only once.
 pub(crate) fn configure(mode: Option<&str>, scale: Option<&str>) {
     LAYOUT.get_or_init(|| Layout::from_menu(mode, scale));
 }
 
+/// The interface has the shape of the output, which isn't 16:9.
 pub(crate) fn wide() -> bool {
     WIDE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The interface's size, if it is narrower than 16:9.
+pub(crate) fn narrow() -> Option<(u32, u32)> {
+    let size = NARROW.load(std::sync::atomic::Ordering::Relaxed);
+    (size != 0).then_some(((size >> 32) as u32, size as u32))
 }
 
 pub(crate) fn interface_size(width: u32, height: u32) -> (u32, u32) {
@@ -112,6 +133,9 @@ pub unsafe fn fit(base: usize, width: u32, height: u32) -> Result<(), String> {
         unsafe { super::change(base, rva, &code(stock), &code(bytes), "the back buffers' block") }?;
     }
     WIDE.store(ui != INTERFACE, std::sync::atomic::Ordering::Relaxed);
+    if u64::from(ui.0) * 9 < u64::from(ui.1) * 16 {
+        NARROW.store(u64::from(ui.0) << 32 | u64::from(ui.1), std::sync::atomic::Ordering::Relaxed);
+    }
     tracing::info!("the engine: {} MiB for the back buffers of an output of {width}x{height}", bytes >> 20);
     Ok(())
 }
@@ -143,6 +167,22 @@ mod tests {
         assert_eq!(Layout::from_menu(Some("enabled"), Some("80")).plane(5120, 1440), (9600, 2700));
         assert_eq!(Layout::from_menu(Some("auto"), Some("120")).plane(5120, 1440), (6400, 1800));
         assert_eq!(Layout::from_menu(Some("?"), Some("0")).plane(1366, 768), INTERFACE);
+    }
+
+    #[test]
+    fn a_narrow_picture_has_an_interface_of_its_shape_if_it_is_asked_for() {
+        for (w, h, expected) in [(2560, 1600, (3840, 2400)), (1920, 1200, (3840, 2400)), (1920, 1440, (3840, 2880)), (1280, 1024, (3840, 3072))] {
+            assert_eq!(plane(w, h, Mode::Enabled), expected);
+            assert!([Mode::Auto, Mode::Disabled].iter().all(|&mode| plane(w, h, mode) == INTERFACE));
+            assert!(bytes_for(w, h, expected) > bytes(w, h));
+        }
+        assert_eq!(Layout::from_menu(Some("enabled"), Some("80")).plane(2560, 1600), (4800, 3000));
+        assert_eq!(Layout::from_menu(Some("enabled"), Some("120")).plane(2560, 1600), (3200, 2000));
+        // A rounded 16:9 is none, and neither is a wide one, or nothing at all.
+        for (w, h) in [(1360, 768), (3840, 2160), (0, 0), (0, 1600), (1, u32::MAX)] {
+            assert_eq!(plane(w, h, Mode::Enabled), INTERFACE, "{w}x{h}");
+        }
+        assert_eq!(plane(5120, 1440, Mode::Enabled), (7680, 2160));
     }
 
     #[test]

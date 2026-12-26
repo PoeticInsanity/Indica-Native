@@ -575,7 +575,7 @@
         "look.start.ultrawide.label": "Compatibilidade ultrawide",
         "look.value.uw_enabled": "Ativada",
         "look.value.uw_disabled": "Desativada",
-        "look.start.ultrawide.about": "Automática se o formato exceder 16:9 em mais de 1%. Ativada para todos os formatos mais largos. Desativada mantém o layout original. Reinicie o jogo.",
+        "look.start.ultrawide.about": "Automática se o formato exceder 16:9 em mais de 1%. Ativada para todos os formatos mais largos; em telas 16:10 e 4:3, a interface deixa de ficar comprimida. Desativada mantém o layout original. Reinicie o jogo.",
         "look.start.ultrawide_scale.label": "Escala da interface ultrawide",
         "look.start.ultrawide_scale.about": "Ajusta o HUD e os menus juntos. Tamanhos menores usam mais memória de vídeo. Reinicie o jogo.",
         "look.start.async_submit.about": "No Darner: o trabalho para a placa é enviado em ordem a partir de uma thread do Darner. Precisa da fila de envios do Darner.",
