@@ -269,7 +269,10 @@ pub(super) fn does() -> Option<String> {
     live().then(|| {
         let state = held(&STATE);
         match () {
-            () if state.on => format!("Frame generation: {}x, by Streamline", state.generated + 1),
+            () if state.on => match state.fewer.holds() {
+                Some(makes) => format!("Frame generation: {}x asked for, {}x shown by Streamline", state.generated + 1, makes + 1),
+                None => format!("Frame generation: {}x, by Streamline", state.generated + 1),
+            },
             () if state.focus.held => "Frame generation (Streamline) rests while another window is in front".into(),
             () if state.calm.waits() => "Frame generation (Streamline) begins when the world has settled".into(),
             () => "Frame generation (Streamline) waits for a frame of the world".into(),
@@ -726,13 +729,71 @@ struct Had {
     bars: bool,
 }
 
+/// The most pictures to a frame it says it makes on this card, or took (nought: not asked yet), and what was wanted when that turned out to be less.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Most {
+    number: u32,
+    wanted: u32,
+}
+
+impl Most {
+    /// Whether it is asked before `count` is wanted of it: the first time, and each time the player picks another number than the one it did not go to.
+    /// (Its answer was once kept for the whole run. A mod that lifts the limit may be late, and then 2x stayed until the next start.)
+    fn is_open(&mut self, count: u32) -> bool {
+        if (1..=self.number).contains(&count) {
+            self.wanted = 0;
+        }
+        let open = count > self.number && count != self.wanted;
+        if open {
+            self.wanted = count;
+        }
+        open
+    }
+}
+
+/// How many it shows by its own count, where that is fewer than it was told and it says that all is well: something of another's holds it there, such
+/// as the file that lifts its limit on older cards.
+#[derive(Default)]
+struct Fewer {
+    told: u32,
+    /// Presents one after the other with as few.
+    row: u32,
+    makes: u32,
+}
+
+impl Fewer {
+    /// So many in a row are no hitch.
+    const SURE: u32 = 120;
+
+    /// It was told to make `told` to a frame, and `presented` came to the screen, the frame's own with them. How many it made.
+    /// (On some cards its number stays 1 whatever it shows. What it was told is what counts, then.)
+    fn came(&mut self, told: u32, presented: u32) -> u32 {
+        let made = presented.saturating_sub(1);
+        if made == 0 {
+            return told;
+        }
+        if made >= told || self.told != told || self.makes != made {
+            (self.told, self.row, self.makes) = (told, 0, made);
+        }
+        self.row = self.row.saturating_add((made < told).into());
+        if self.row == Self::SURE {
+            tracing::warn!("Streamline: it was told {}x and says that is fine, but shows {}x by its own count: the limit is the MFG Unlocker's or NVIDIA's", told + 1, made + 1);
+        }
+        made
+    }
+
+    /// It makes no more than this, as far as can be said.
+    fn holds(&self) -> Option<u32> {
+        (self.row >= Self::SURE).then_some(self.makes)
+    }
+}
+
 struct State {
     focus: Focus,
     calm: Calm,
     on: bool,
     generated: u32,
-    /// The most it says it makes on this card (nought: not asked yet), or took.
-    most: u32,
+    most: Most,
     /// It says that its pictures can wait for the screen's refresh.
     can_wait: bool,
     /// It has memory of the card's.
@@ -750,6 +811,7 @@ struct State {
     status: u32,
     /// It said that the card's memory is full, and the log has it.
     full: bool,
+    fewer: Fewer,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -757,7 +819,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     calm: Calm { first: None, last: None, since: None, over: false },
     on: false,
     generated: 0,
-    most: 0,
+    most: Most { number: 0, wanted: 0 },
     can_wait: false,
     retained: false,
     earlier: None,
@@ -769,6 +831,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     shown: 0,
     status: 0,
     full: false,
+    fewer: Fewer { told: 0, row: 0, makes: 0 },
 });
 
 /// A frame that is about to be shown.
@@ -967,16 +1030,19 @@ impl State {
     /// From the next present on it makes `count` to each frame. While pictures are wanted and there only are none to be made, it keeps its memory.
     /// `why`: what the log says of its going off.
     fn switch(&mut self, f: &Functions, count: u32, size: [u32; 2], why: &str) -> Result<(), String> {
-        if count > 0 && self.most == 0 {
+        let first = self.most.number == 0;
+        if self.most.is_open(count) {
             let mut said = abi::DlssgState::default();
             // SAFETY: a structure to fill.
             let code = unsafe { (f.get_state)(&abi::ViewportHandle::new(0), &mut said, std::ptr::null()) };
-            self.most = if code == abi::RESULT_OK { said.num_frames_to_generate_max.clamp(1, generate::MOST) } else { 1 };
+            self.most.number = if code == abi::RESULT_OK { said.num_frames_to_generate_max.clamp(1, generate::MOST) } else { 1 };
             self.can_wait = code == abi::RESULT_OK && said.is_vsync_support_available == abi::TRUE;
-            tracing::info!("Streamline: it makes up to {} pictures to a frame here, which {} wait for the screen's refresh ({})", self.most, if self.can_wait { "can" } else { "cannot" }, abi::result_name(code));
-            tries(|t| t.pictures += 1);
+            tracing::info!("Streamline: it makes up to {} pictures to a frame here, which {} wait for the screen's refresh ({})", self.most.number, if self.can_wait { "can" } else { "cannot" }, abi::result_name(code));
+            if first {
+                tries(|t| t.pictures += 1);
+            }
         }
-        let count = count.min(self.most);
+        let count = count.min(self.most.number);
         let retain = generate::asked_of_streamline() > 0;
         let lets_go = count == 0 && !retain && self.retained;
         if count == self.generated && !lets_go {
@@ -987,7 +1053,7 @@ impl State {
             tracing::warn!("Streamline: {}x is refused ({}), 2x is tried", count + 1, abi::result_name(code));
             (made, code) = (1, self.set(f, 1, retain, size));
             if fine(code) {
-                self.most = 1;
+                self.most = Most { number: 1, wanted: count };
             }
         }
         if lets_go {
@@ -1059,8 +1125,8 @@ pub(super) fn after_present() -> u32 {
     if state.with >= u64::from(ENOUGH) {
         tries(|t| t.pictures = 0);
     }
-    // (How many it showed it does not say on every card: its number stays 1 on some. What it was asked for is what counts, then.)
-    said.num_frames_actually_presented.saturating_sub(1).max(state.generated)
+    let told = state.generated;
+    state.fewer.came(told, said.num_frames_actually_presented)
 }
 
 /// The window's buffers are about to be made anew or to go.

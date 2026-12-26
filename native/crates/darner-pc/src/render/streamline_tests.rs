@@ -211,6 +211,38 @@ fn another_window_in_front_holds_it_and_two_presents_bring_it_back() {
 }
 
 #[test]
+fn what_it_shows_is_counted_and_not_what_it_was_told() {
+    let mut fewer = Fewer::default();
+    // It shows what it was told, or does not say.
+    assert!((0..200).all(|_| fewer.came(2, 3) == 2) && (0..200).all(|_| fewer.came(2, 1) == 2) && fewer.came(2, 0) == 2);
+    assert_eq!(fewer.holds(), None);
+    // It is told 3x and shows 2x. (A hitch is not enough to say so.)
+    assert!((1..Fewer::SURE).all(|_| fewer.came(2, 2) == 1) && fewer.holds().is_none());
+    assert_eq!((fewer.came(2, 2), fewer.holds()), (1, Some(1)));
+    assert_eq!((fewer.came(2, 3), fewer.holds()), (2, None));
+    // Another number is another matter, and what it is told counts then too.
+    assert!((0..Fewer::SURE).all(|_| fewer.came(3, 2) == 1));
+    assert_eq!(fewer.holds(), Some(1));
+    assert_eq!((fewer.came(1, 2), fewer.holds()), (1, None));
+}
+
+#[test]
+fn it_is_asked_again_how_many_it_makes_once_another_number_is_picked() {
+    let mut most = Most { number: 0, wanted: 0 };
+    assert!(!most.is_open(0) && most.is_open(2), "the first time pictures are wanted");
+    most.number = 1;
+    assert!([2, 2, 0, 2].iter().all(|&count| !most.is_open(count)), "it did not go, and a pause changes nothing");
+    assert!(most.is_open(3) && !most.is_open(3), "another number, once");
+    // (Back to what it makes, and up again: the player tries it once more.)
+    assert!(!most.is_open(1) && most.is_open(3));
+    most.number = 5;
+    assert!((0..=5).all(|count| !most.is_open(count)));
+    // One it named itself and then refused.
+    most = Most { number: 1, wanted: 2 };
+    assert!(!most.is_open(2) && most.is_open(4));
+}
+
+#[test]
 fn without_it_nothing_is_wanted_of_it_and_nothing_changes() {
     assert!(!live() && !has_reflex() && !needs_reflex() && !on() && !is_over());
     assert_eq!((wants(), after_present(), does(), line()), (0, 0, None, None));

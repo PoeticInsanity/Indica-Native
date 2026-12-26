@@ -104,6 +104,10 @@ fn answers() -> [Result<u32, String>; 2] {
 /// What its library says of this card.
 pub(super) fn offered(who: Generator, most: Result<u32, String>) {
     match &most {
+        // (Streamline asks its own, and may be told another number.)
+        Ok(most) if who == Generator::Dlss && super::streamline::has_reflex() => {
+            tracing::info!("frame generation: {who} without Streamline makes up to {most} to a frame here; Streamline says how many it makes once it begins");
+        }
         Ok(most) => tracing::info!("frame generation: {who} makes up to {most} to a frame here"),
         Err(why) => tracing::info!("frame generation: none by {who} here: {why}"),
     }
@@ -136,7 +140,9 @@ pub(crate) fn rest_in_cutscenes(on: bool) {
 
 /// What it does now, for the menu.
 pub(crate) fn status() -> String {
+    // (Without an upscaler it waits for good, and why is said below.)
     if asked_of_streamline() > 0
+        && !super::upscaler::is_own()
         && let Some(does) = super::streamline::does()
     {
         return does;
