@@ -110,7 +110,7 @@ Our HLSL has no content of the game in it, so its compiled form may be handed ou
 
 `crates/darner-pack`, called by the first start (`apps/darner/src/native/programs.rs`) or by itself:
 `make-pack <the game's folder> <render.pack> [--check] [--against <a pack>] [--before <a pack>]`. With `--raw` it makes `render.raw.pack` alone: the raw forms of five programs
-for Ray Reconstruction (PC_RENDER.md), in a file of the same kind and under the same hashes.
+of the reflections and twenty-one of the light for Ray Reconstruction (PC_RENDER.md), in a file of the same kind and under the same hashes.
 
 1. Every container out of the game's files (`darner-archive`).
 2. Each through `darner-shader` with the renderer's heap (`set_view_heap_limit(999_999)`, `set_view_title_limit(606_782)`), constants at root views, no
