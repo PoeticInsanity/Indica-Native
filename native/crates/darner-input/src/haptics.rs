@@ -25,6 +25,11 @@
 //! the Xbox name is pointed at the PS5's. `DARNER_HAPTICS_GAIN_DB` adds to it
 //! (0 by default).
 //!
+//! The title listens to the same group for an Xbox pad's grips: a meter
+//! (`0x145267460`) makes their strength of five times its loudness. Behind the
+//! PS5's gain that is ten times too much, a car's engine alone shakes the pad
+//! at full, so the meter takes a tenth of it ([`METER`]).
+//!
 //! What the actuators get: the DualSense takes every 16th sample of the
 //! 48 kHz USB stream without filtering it first, so a tone above 1.5 kHz folds
 //! back below it. The PS5 sends 3 kHz samples, which hold nothing above
@@ -91,6 +96,15 @@ const DEFAULT_GAIN_DB: f32 = 0.0;
 const GAIN_NAME: usize = 0x5ad_0dd4;
 const XBOX_GAIN: [u8; 5] = [0xba, 0x1b, 0x18, 0x13, 0xf6];
 const PS5_GAIN: [u8; 5] = [0xba, 0x79, 0xf1, 0x2a, 0xe4];
+
+/// `vbroadcastss xmm2, [rip+..]` in the title's meter of the group for an Xbox
+/// pad's grips: what a sample is multiplied by, the title's 5.0, and its 0.5
+/// behind a gain ten times the Xbox's.
+const METER: usize = 0x526_74f2;
+const METER_XBOX: [u8; 9] = [0xc4, 0xe2, 0x79, 0x18, 0x15, 0xc9, 0x2d, 0xef, 0x00];
+const METER_PS5: [u8; 9] = [0xc4, 0xe2, 0x79, 0x18, 0x15, 0xe1, 0xf9, 0xd5, 0x00];
+/// Where the title has that 0.5.
+const HALF: usize = 0x5fc_6edc;
 
 static IMAGE: AtomicUsize = AtomicUsize::new(0);
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
@@ -978,16 +992,27 @@ fn hook_disabled_by(
     }
 }
 
-/// Points the group's gain at the PS5's name.
+/// Points the group's gain at the PS5's name, and has an Xbox pad's grips feel
+/// no more of it than before: both or neither.
 ///
 /// # Safety
 /// The image of `size` bytes at `base` stays mapped and nothing of it runs yet.
-unsafe fn patch_gain(base: usize, size: usize) -> Result<(), String> {
-    if GAIN_NAME + XBOX_GAIN.len() > size {
+pub(super) unsafe fn patch_gain(base: usize, size: usize) -> Result<(), String> {
+    if [GAIN_NAME + XBOX_GAIN.len(), METER + METER_XBOX.len(), HALF + 4].iter().any(|&end| end > size) {
         return Err("the image is too small".into());
     }
+    // SAFETY: inside the mapped image (checked above).
+    if unsafe { std::ptr::read_unaligned((base + HALF) as *const f32) } != 0.5 {
+        return Err("the meter's constant is not there".into());
+    }
     // SAFETY: the caller's; the bytes are compared first.
-    unsafe { darner_loader::patch(base + GAIN_NAME, &XBOX_GAIN, &PS5_GAIN) }.map_err(|e| e.to_string())
+    unsafe {
+        darner_loader::patch(base + METER, &METER_XBOX, &METER_PS5).map_err(|e| format!("the grips' meter: {e}"))?;
+        darner_loader::patch(base + GAIN_NAME, &XBOX_GAIN, &PS5_GAIN).map_err(|e| {
+            let _ = darner_loader::patch(base + METER, &METER_PS5, &METER_XBOX);
+            e.to_string()
+        })
+    }
 }
 
 /// Puts the hook in front of the mixer's output step and starts the player
