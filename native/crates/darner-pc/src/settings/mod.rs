@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use darner_core::patience::Patience;
 use darner_game::hooks::SettingsManager;
-use darner_game::settings::{BLOCK_SIZE, Kind, Light, Ours, SETTINGS, ScreenEffect, Setting, Target, When, anothers_key, anothers_value, size, size_of};
+use darner_game::settings::{BLOCK_SIZE, Kind, Light, Ours, SETTINGS, ScreenEffect, Setting, Target, When, anothers_key, anothers_value, size, size_of, value_today};
 
 use crate::engine;
 
@@ -184,7 +184,7 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
             }
             continue;
         };
-        match choice(o.def, e.value) {
+        match choice(o.def, value_today(e.key, e.value)) {
             Some(pick) => o.pick = pick,
             None if anothers_value(e.key, e.value) => {
                 o.pick = None;
@@ -1259,6 +1259,8 @@ mod tests {
         assert_eq!((value("upscaler"), value("frame_generator"), value("frame_generation")), (None, None, Some(5.0)));
         let mut before = opts("upscaler = XeSS\nframe_generator = xess\nframe_generation = 2x\n");
         assert_eq!(["upscaler", "frame_generator", "frame_generation"].map(|key| opt(&mut before, key).value()), [None, Some(5.0), Some(1.0)]);
+        assert_eq!(opt(&mut opts("upscaler = dlss-rr\n"), "upscaler").value(), opt(&mut opts("upscaler = dlss\n"), "upscaler").value());
+        assert!(opt(&mut opts("upscaler = DLSS-RR\n"), "upscaler").value().is_some());
         let mut file = file::File::parse(theirs);
         // (Nobody is warned: each key and value is known here, or known to be another's.)
         for e in file.entries() {

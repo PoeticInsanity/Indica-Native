@@ -373,6 +373,8 @@ struct Pad {
     sony: bool,
     /// A Switch Pro or paired Joy-Con ([`nintendo_kind`]).
     nintendo: bool,
+    /// It gave input since it was connected.
+    used: bool,
     raw: Raw,
     /// The speeds being held, and when they were last sent.
     rumble: Option<((u16, u16), Instant)>,
@@ -583,6 +585,7 @@ impl Thread {
                 name,
                 sony,
                 nintendo,
+                used: false,
                 raw,
                 rumble: None,
             });
@@ -607,7 +610,13 @@ impl Thread {
             }
             if raw != pad.raw {
                 pad.raw = raw;
-                snapshot.pads[slot] = Some(raw.state());
+                let state = raw.state();
+                // (A pad that is connected and never comes to this line gives SDL nothing, whatever the game does with pads.)
+                if !pad.used && state.pressed() {
+                    pad.used = true;
+                    tracing::info!(slot, "pads: the first input of {}", pad.name);
+                }
+                snapshot.pads[slot] = Some(state);
             }
         }
     }

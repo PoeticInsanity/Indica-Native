@@ -682,6 +682,11 @@ pub fn anothers_value(key: &str, value: &str) -> bool {
     of.iter().any(|v| v.eq_ignore_ascii_case(value))
 }
 
+/// What a value of an earlier version is called today: Ray Reconstruction was a choice of the upscaler's, and is a row of its own beside DLSS now.
+pub fn value_today<'a>(key: &str, value: &'a str) -> &'a str {
+    if key == "upscaler" && value.eq_ignore_ascii_case("dlss-rr") { "dlss" } else { value }
+}
+
 /// Every option, in the order of the file and the menu. Left out of the
 /// title's graphics, advanced graphics and video parts: what the layer's
 /// presentation decides on this host (adapter and output, the other
