@@ -48,9 +48,7 @@ game's cache is in.
 
 State the result as what it is: unit tests under Wine, on which card and driver. A few tests fail under Wine
 on `main` too: in `darner`, `preload::tests::a_silent_child_is_killed_by_the_watchdog` and
-`preload::start::tests::an_empty_cache_gets_the_newest_older_list`; `offline_store`'s
-`query_machine_code_handles_inline_completion_and_failure_without_a_late_state_overwrite` fails about one run in
-three.
+`preload::start::tests::an_empty_cache_gets_the_newest_older_list`.
 
 ## Shaders compiled at run time
 Helper shaders that Darner compiles while it runs (`D3DCompile`) are built under Proton by Wine's own compiler

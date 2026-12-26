@@ -9,6 +9,9 @@
 //!   enlarged until their top and bottom are gone. Now they are shown whole in the middle, and nothing of them beside it.
 //!
 //! Both were found by the makers of VI-Ultrawide, and brought to this program by LooN.
+//!
+//! A picture narrower than 16:9 can have an interface of its shape as well. The engine gives that all of its picture by itself; only what fills the
+//! whole of it would lose its sides, and is shown whole too.
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Acquire;
 
@@ -58,19 +61,19 @@ extern "system" fn lays_out(film: *mut u8) {
     // there before anything of the engine's runs.
     unsafe {
         let original: extern "system" fn(*mut u8) = std::mem::transmute(ORIGINAL.load(Acquire));
-        fit(film, |film| original(film));
+        fit(film, super::budget::narrow(), |film| original(film));
     }
 }
 
-/// `lay` is told to show a film whole that would fill a place wider than 16:9.
+/// `lay` is told to show a film whole that would fill a place wider than 16:9, or all of an interface of the size `narrow`.
 ///
 /// # Safety
 /// `film` has the fields above, and nobody else writes them now.
-unsafe fn fit(film: *mut u8, lay: impl Fn(*mut u8)) {
+unsafe fn fit(film: *mut u8, narrow: Option<(u32, u32)>, lay: impl Fn(*mut u8)) {
     // SAFETY: by contract.
     unsafe {
         let (how, flags) = (film.add(FIT).cast::<u32>(), film.add(FLAGS).cast::<u32>());
-        let middle = if how.read() == FILLS { middle(film.add(PLACE).cast::<[i32; 4]>().read()) } else { None };
+        let middle = if how.read() == FILLS { middle(film.add(PLACE).cast::<[i32; 4]>().read(), narrow) } else { None };
         let Some(middle) = middle else { return lay(film) };
         film.add(PART).cast::<[i32; 4]>().write(middle);
         flags.write(flags.read() | IN_PART);
@@ -80,10 +83,15 @@ unsafe fn fit(film: *mut u8, lay: impl Fn(*mut u8)) {
     }
 }
 
-/// The 16:9 in the middle of a place, if that is wider. (1366x768 and its like are 16:9 but for a pixel.)
-fn middle([left, top, width, height]: [i32; 4]) -> Option<[i32; 4]> {
-    let narrow = i32::try_from(i64::from(height) * 16 / 9).ok()?;
-    (height > 0 && i64::from(narrow) * 101 < i64::from(width) * 100).then(|| [left + (width - narrow) / 2, top, narrow, height])
+/// The 16:9 in the middle of a place, if that is wider (1366x768 and its like are 16:9 but for a pixel) or all of an interface of the size `narrow`,
+/// which is narrower. (A small place in the interface may be narrow on purpose.)
+fn middle([left, top, width, height]: [i32; 4], narrow: Option<(u32, u32)>) -> Option<[i32; 4]> {
+    if narrow.is_some_and(|(w, h)| (i64::from(width), i64::from(height)) == (i64::from(w), i64::from(h))) {
+        let low = i32::try_from(i64::from(width) * 9 / 16).ok()?;
+        return Some([left, top + (height - low) / 2, width, low]);
+    }
+    let across = i32::try_from(i64::from(height) * 16 / 9).ok()?;
+    (height > 0 && i64::from(across) * 101 < i64::from(width) * 100).then(|| [left + (width - across) / 2, top, across, height])
 }
 
 #[cfg(test)]
@@ -92,17 +100,24 @@ mod tests {
 
     #[test]
     fn a_film_that_fills_a_wide_place_is_shown_whole_in_its_middle() {
-        assert_eq!(middle([0, 0, 7680, 2160]), Some([1920, 0, 3840, 2160]));
-        assert_eq!(middle([100, 20, 5160, 2160]), Some([760, 20, 3840, 2160]));
+        assert_eq!(middle([0, 0, 7680, 2160], None), Some([1920, 0, 3840, 2160]));
+        assert_eq!(middle([100, 20, 5160, 2160], None), Some([760, 20, 3840, 2160]));
+        // An interface that is narrower: what has all of it, and nothing else that is as narrow.
+        assert_eq!(middle([0, 0, 3840, 2400], Some((3840, 2400))), Some([0, 120, 3840, 2160]));
+        assert_eq!(middle([0, 0, 3840, 2880], Some((3840, 2880))), Some([0, 360, 3840, 2160]));
+        for not in [[0, 0, 3840, 2160], [0, 0, 1920, 1200], [40, 40, 300, 600]] {
+            assert_eq!(middle(not, Some((3840, 2400))), None, "{not:?}");
+        }
         for not in [[0, 0, 3840, 2160], [0, 0, 1366, 768], [0, 0, 2560, 1600], [0, 0, 0, 0], [0, 0, 1920, -1], [0, 0, i32::MAX, i32::MAX]] {
-            assert_eq!(middle(not), None, "{not:?}");
+            assert_eq!(middle(not, None), None, "{not:?}");
         }
         // (place, how it is fitted) to (the part, the flags, how it is fitted while it is laid out)
-        for (place, how, part, flags, during) in [
-            ([0, 0, 7680, 2160], FILLS, [1920, 0, 3840, 2160], 9 | IN_PART, WHOLE),
-            ([0, 0, 3840, 2160], FILLS, [0; 4], 9, FILLS),
-            ([0, 0, 7680, 2160], 0, [0; 4], 9, 0),
-            ([0, 0, 7680, 2160], 2, [0; 4], 9, 2),
+        for (place, narrow, how, part, flags, during) in [
+            ([0, 0, 7680, 2160], None, FILLS, [1920, 0, 3840, 2160], 9 | IN_PART, WHOLE),
+            ([0, 0, 3840, 2160], None, FILLS, [0; 4], 9, FILLS),
+            ([0, 0, 7680, 2160], None, 0, [0; 4], 9, 0),
+            ([0, 0, 7680, 2160], None, 2, [0; 4], 9, 2),
+            ([0, 0, 3840, 2400], Some((3840, 2400)), FILLS, [0, 120, 3840, 2160], 9 | IN_PART, WHOLE),
         ] {
             let mut film = [0u32; 64];
             film[PLACE / 4..PLACE / 4 + 4].copy_from_slice(&place.map(|v: i32| v as u32));
@@ -110,7 +125,7 @@ mod tests {
             let before = film;
             let seen = std::cell::Cell::new(None);
             // SAFETY: a film of the test's own, large enough for every field.
-            unsafe { fit(film.as_mut_ptr().cast(), |f| seen.set(Some(f.add(FIT).cast::<u32>().read()))) };
+            unsafe { fit(film.as_mut_ptr().cast(), narrow, |f| seen.set(Some(f.add(FIT).cast::<u32>().read()))) };
             assert_eq!(seen.get(), Some(during));
             assert_eq!(film[PART / 4..PART / 4 + 4], part.map(|v: i32| v as u32));
             assert_eq!((film[FLAGS / 4], film[FIT / 4]), (flags, how));
