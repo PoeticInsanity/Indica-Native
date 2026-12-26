@@ -438,10 +438,12 @@ pub(crate) mod tests {
     pub(crate) fn pack(name: &str, programs: &[(u64, u8, u8, Vec<u8>, Vec<u8>)]) -> Pack {
         let dir = std::env::temp_dir().join("darner_pc_render_test");
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!("{name}-{}.pack", std::process::id()));
+        // (Tests side by side may ask for the same name, and a file that is mapped cannot be written.)
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let path = dir.join(format!("{name}-{}-{}.pack", std::process::id(), MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::write(&path, written(programs)).unwrap();
         let pack = Pack::open(&path).unwrap();
-        // (Mapped, it cannot go: the next run of the test writes over it.)
+        // (Mapped, it may not go. It is a small one.)
         let _ = std::fs::remove_file(&path);
         pack
     }

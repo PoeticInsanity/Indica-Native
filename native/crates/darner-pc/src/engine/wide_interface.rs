@@ -80,10 +80,10 @@ unsafe fn fit(film: *mut u8, lay: impl Fn(*mut u8)) {
     }
 }
 
-/// The 16:9 in the middle of a place, if that is wider.
+/// The 16:9 in the middle of a place, if that is wider. (1366x768 and its like are 16:9 but for a pixel.)
 fn middle([left, top, width, height]: [i32; 4]) -> Option<[i32; 4]> {
     let narrow = i32::try_from(i64::from(height) * 16 / 9).ok()?;
-    (height > 0 && narrow < width).then(|| [left + (width - narrow) / 2, top, narrow, height])
+    (height > 0 && i64::from(narrow) * 101 < i64::from(width) * 100).then(|| [left + (width - narrow) / 2, top, narrow, height])
 }
 
 #[cfg(test)]
