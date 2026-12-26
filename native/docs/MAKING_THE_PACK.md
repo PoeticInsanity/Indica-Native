@@ -112,6 +112,11 @@ Our HLSL has no content of the game in it, so its compiled form may be handed ou
 `make-pack <the game's folder> <render.pack> [--check] [--against <a pack>] [--before <a pack>]`. With `--raw` it makes `render.raw.pack` alone: the raw forms of five programs
 for Ray Reconstruction (PC_RENDER.md), in a file of the same kind and under the same hashes.
 
+Programs that are in none of the game's files, because a mod brings them, come one start later: the renderer writes down each it was asked for and does
+not have (`render/met.rs`, `programs-wanted.bin` in the cache), and what is drawn or computed with it is left out in that session. The next start takes
+them over into `render.more.bin` beside the packs and converts them within seconds into `render.more.pack`, which the renderer opens behind the other
+(`Pack::with_more`): where both have a program, the game's own counts. One that cannot be converted is named in that start's log and stays out.
+
 1. Every container out of the game's files (`darner-archive`).
 2. Each through `darner-shader` with the renderer's heap (`set_view_heap_limit(999_999)`, `set_view_title_limit(606_782)`), constants at root views, no
    lists behind root views; a pixel program once more with the quad mask. Where `shaders/replace` has the program, our compiled code with the bindings of

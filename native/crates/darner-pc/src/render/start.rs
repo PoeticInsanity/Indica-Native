@@ -53,6 +53,13 @@ pub struct Places {
     pub pipelines: PathBuf,
 }
 
+impl Places {
+    /// The pack beside the other with what mods bring ([`Pack::with_more`]).
+    pub(super) fn more(&self) -> PathBuf {
+        self.programs.with_file_name("render.more.pack")
+    }
+}
+
 /// The folder for what is kept of pipelines (`DARNER_PC_RENDER_KEEP=0`: nothing is).
 pub(super) fn folder(places: &Places) -> Option<PathBuf> {
     let kept = !std::env::var("DARNER_PC_RENDER_KEEP").is_ok_and(|v| v.trim() == "0");
@@ -108,7 +115,7 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     let folder = folder(places);
     prepare::before_play(&device, places);
     let (compiled, drawn, before) = kept(&device, graphics, folder.as_deref());
-    let pack = Arc::new(Pack::open(&places.programs)?.with_others(std::env::var_os("DARNER_PC_RENDER_SWAP").map(Into::into)).with_raw(&places.programs.with_file_name("render.raw.pack")));
+    let pack = Arc::new(Pack::open(&places.programs)?.with_others(std::env::var_os("DARNER_PC_RENDER_SWAP").map(Into::into)).with_raw(&places.programs.with_file_name("render.raw.pack")).with_more(&places.more()));
     super::rr::raw_is_there(pack.any_raw());
     let most = std::env::var("DARNER_PC_RENDER_PIPELINES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or_else(kept_here);
     let pipelines = Pipelines::with(&device, pack.clone(), PIPELINE_THREADS, compiled)?.at_most(most).without(broken(&device, folder.as_deref())).guarded(without_it);
