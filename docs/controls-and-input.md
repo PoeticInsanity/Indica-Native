@@ -12,6 +12,8 @@ Started as Native (the default), the keyboard and mouse are played with **TrueKe
 
 **F1 → Controls → Keyboard and mouse controls** set to **Darner** brings back Darner's own controls with the key bindings page, from the next start. What follows is about those, and about Classic.
 
+**A mod that brings its own keyboard and mouse** (in the `mods` folder) has them instead: once it has taken the game's camera and input, TrueKeys and Darner's own controls stay off, and the button pictures are the mod's. Nothing has to be set for it. Controllers go through the mod too, and Frame Warp has no camera to turn. Keys the mod has for its own menu may be Darner's as well (F2 opens Darner's limits): change one of the two. The log says `a mod brings its own keyboard and mouse`. Mods that only read the controller, for a menu of theirs, get the pad and the keyboard from Darner's stand-in for the console's controller library.
+
 ### Capturing & Releasing the Mouse
 - In `auto`, an active physical controller takes priority. Keyboard/mouse mapping returns after the last active pad has been idle for 300 ms, or immediately when it disconnects. `mnk` keeps the configured bindings available regardless of past controller input.
 - While captured, a sampled short button/trigger press remains available to the next current pad reading for up to 100 ms. This does not change key bindings, extend mouse movement or generate repeated presses.

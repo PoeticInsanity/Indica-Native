@@ -186,6 +186,8 @@ fn set_up() -> Result<Option<usize>, String> {
     mods::load_mods();
     let image = darner_loader::own_program(own.info, at.game.join(title::PROGRAM)).map_err(said)?;
     let base = image.base();
+    // SAFETY: the program of this build, and nothing of it has run.
+    unsafe { darner_input::mods_are_in(base) };
     settings::load(at.data.join("settings.ini"));
     rows::begins(base, image.info().size_of_image as usize);
     darner_core::i18n::initialize(None);

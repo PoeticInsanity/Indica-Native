@@ -326,6 +326,52 @@ fn truekeys_finds_its_places_in_the_program() {
     assert!(after.len() > before.len() + 50, "{} places", after.len() - before.len());
 }
 
+/// A mod that brings its own keyboard and mouse was there first: nothing of ours is where it is, and nobody says that something is wrong.
+#[test]
+#[ignore = "needs the game's program"]
+fn a_mods_own_controls_stay_as_they_are() {
+    if !alone(concat!(module_path!(), "::a_mods_own_controls_stay_as_they_are"), &[("DARNER_MNK", &"1"), ("DARNER_PC_CONTROLS", &"truekeys")]) {
+        return;
+    }
+    let program = Program::read();
+    let (base, size) = map(&program);
+    // What such a mod changes: the camera, the input's update, and the map.
+    let theirs = [mouselook::camera().0, native_actions::update().0, 0x232_2EA0];
+    for place in theirs {
+        // SAFETY: code in the room.
+        unsafe { ((base + place) as *mut [u8; 5]).write_unaligned([0xE9, 1, 2, 3, 4]) };
+    }
+    let said = Warnings::default();
+    tracing::subscriber::with_default(said.clone(), || {
+        // SAFETY: the program is mapped at `base`, and none of it runs.
+        unsafe {
+            mods_are_in(base);
+            engine::install(base).unwrap();
+            truekeys::install(base, &std::env::temp_dir().join("no game here"));
+            playstation::install_hook(base, size);
+            haptics::install(base, size);
+            mouselook::install_asked(base);
+            vehicle::install(base);
+            native_actions::install(base);
+        }
+    });
+    assert!(library::controls_are_a_mods() && !truekeys::on() && !truekeys::takes_pads() && !mnk::enabled());
+    assert_eq!(*said.0.lock().unwrap(), [""; 0]);
+    let places = changed(&program, base);
+    for place in theirs {
+        // SAFETY: code in the room.
+        assert_eq!(unsafe { ((base + place) as *const [u8; 5]).read_unaligned() }, [0xE9, 1, 2, 3, 4]);
+    }
+    // Whatever else is changed is the engine's part or a pad's.
+    let (vehicle, map) = (0x7C_5EE1, 0x22B_F310..=0x232_3DF0);
+    let pads = CHANGED_TOO.into_iter().map(|(rva, size, _)| (rva, size)).filter(|(rva, _)| *rva != vehicle && !map.contains(rva) && !theirs.contains(rva));
+    let replaced = engine::replaced().into_iter().map(|function| (function.rva, function.entry.len()));
+    let known: Vec<_> = replaced.chain([(engine::UNUSED_CALL.0, 5)]).chain(pads).chain(theirs.map(|place| (place, 5))).collect();
+    let unknown: Vec<_> = places.iter().filter(|(begin, end)| !known.iter().any(|(rva, size)| rva <= begin && *end <= rva + size)).collect();
+    assert!(unknown.is_empty(), "{unknown:x?}");
+    assert!(places.len() > theirs.len() + 10, "{places:x?}");
+}
+
 /// The program's own functions share a rumble out between the motors as they always did, and as a PlayStation 5's do while a DualSense has the haptics.
 #[test]
 #[ignore = "needs the game's program"]

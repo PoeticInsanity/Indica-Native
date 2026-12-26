@@ -224,6 +224,11 @@ fn ptr_ok(at: u64) -> bool {
     at >= 0x1_0000 && (at >> 47) == 0 && (at & 3) == 0
 }
 
+/// Where the program turns the camera, and how that begins.
+pub(crate) fn camera() -> (usize, &'static [u8]) {
+    (LOOK_PULL, &LOOK_PULL_PROLOGUE)
+}
+
 /// The look hook is in: the mouse aims 1:1.
 pub fn installed() -> bool {
     BASE.load(Ordering::Acquire) != 0
@@ -242,7 +247,9 @@ pub(super) unsafe fn install_asked(base: usize) {
         tracing::info!("mouse aiming: through the right stick (NativeAim = 0)");
     }
     let Some(aim) = aim.filter(|aim| aim.native) else {
-        if !crate::truekeys::on() {
+        if crate::library::controls_are_a_mods() {
+            tracing::info!("camera: a mod turns it, so Frame Warp has nothing to turn");
+        } else if !crate::truekeys::on() {
             // SAFETY: the caller's promise.
             unsafe { watch(base) };
         }

@@ -1290,8 +1290,11 @@ fn controller_prompts(b: &Bindings) -> PromptMode {
     }
 }
 
-/// The player wants neither keyboard nor mouse: said by the variable, or in their file.
+/// The player wants neither keyboard nor mouse of this program: said by the variable, in their file, or by a mod that brings its own.
 pub(crate) fn turned_off() -> bool {
+    if crate::library::controls_are_a_mods() {
+        return true;
+    }
     let variable = std::env::var("DARNER_MNK").ok().and_then(|v| flag(&v));
     let (path, exists) = configured_path();
     let file = || exists.then(|| text_of(&path).ok()).flatten().and_then(|text| understood(&text, false).ok());
@@ -1315,6 +1318,10 @@ fn store() -> Option<&'static LiveStore> {
                 == Some(false)
             {
                 tracing::info!("mouse and keyboard: off (DARNER_MNK=0)");
+                return None;
+            }
+            if crate::library::controls_are_a_mods() {
+                tracing::info!("mouse and keyboard: a mod has them, and Darner's own controls are off");
                 return None;
             }
             if crate::truekeys::on() {

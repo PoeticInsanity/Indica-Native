@@ -314,7 +314,7 @@ pub(crate) fn next() -> Keys {
     let mut typed = match typed {
         Some(typed) => typed.pad,
         // (TrueKeys has the keys from the engine's table.)
-        None if reader.pad_used || crate::truekeys::on() => PadState::REST,
+        None if reader.pad_used || crate::truekeys::on() || crate::library::controls_are_a_mods() => PadState::REST,
         None => fallback(keyboard),
     };
     match crate::first_look((pad.buttons | typed.buttons) & A != 0, all.buttons & A != 0 || !down.is_empty()) {
@@ -336,9 +336,14 @@ pub(crate) fn next() -> Keys {
     if !pad.pressed() && (!keyboard.is_empty() || typed.pressed()) {
         note_input(LastInput::KeyboardMouse);
     }
+    let mut pad = with_keys(pad, &typed);
+    // (Mods that sit in the console's controller library have their say, but not while a panel of ours is open.)
+    if let Some(theirs) = crate::library::through(pad, keyboard).filter(|_| !out) {
+        (pad, keyboard) = theirs;
+    }
     {
         let mut shown = lock(&SHOWN);
-        shown.next(with_keys(pad, &typed));
+        shown.next(pad);
         shown.ours = ours;
     }
     drop(guard);
