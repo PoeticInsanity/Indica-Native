@@ -1242,6 +1242,8 @@
         "setting.bvh_quality.label": "Ray-tracing structure quality",
         "setting.color_temperature.about": "Makes the picture cooler or warmer, before the interface. Below 0% takes out yellow and adds blue, above 0% the other way round; grays stay as bright. 0% is the title's own look. Applies live and saves without restarting.",
         "setting.color_temperature.label": "Color temperature",
+        "setting.car_detail_distance.about": "How far cars keep their full detail, as a share of the game's own (10% to 150%). The game has a distance of its own for cars, which Draw distance and Object detail distance do not change. Lower helps most in fights and explosions with many cars or wrecks around, and little in normal play. At 50% small loose parts of wrecks go sooner; from 37.5% down cars further off get simpler lights and trim; at 25% and lower cars close by look blocky.",
+        "setting.car_detail_distance.label": "Car detail distance",
         "setting.crowd_density.about": "How many people walk the streets and sit at benches and stalls, as a share of the title's own (0% to 150%). Fewer people take load off the CPU in busy streets. Applies at once to the people who come next; those already there stay until they leave. Game build 1.0.2.1 only.",
         "setting.crowd_density.label": "Crowd density",
         "setting.damage_models_enabled.about": "Damage models of vehicles and objects.",

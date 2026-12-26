@@ -116,6 +116,8 @@ pub enum Target {
     CrowdDensity,
     /// Live road & parked vehicle traffic density multiplier (`darner_hle::population`).
     TrafficDensity,
+    /// How far cars keep their detail (`crate::engine::car_detail` of `darner-pc`), as a share of the title's own: 0.1 to 1.5.
+    CarDetailDistance,
     /// F9 performance overlay size relative to the monitor's text scale.
     PanelScale,
     /// Which top corner the F9 performance overlay sits in
@@ -203,7 +205,7 @@ impl Target {
             Target::WeatherLook => Some("game"),
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
-            Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
+            Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::CarDetailDistance | Target::PanelScale => Some("100%"),
             Target::PanelSide => Some("left"),
             Target::Ours(ours) => Some(ours.usual()),
         }
@@ -249,6 +251,7 @@ impl Target {
             | Target::Hdr
             | Target::CrowdDensity
             | Target::TrafficDensity
+            | Target::CarDetailDistance
             | Target::PanelScale
             | Target::PanelSide
             | Target::Ours(_) => false,
@@ -589,6 +592,8 @@ const MIP_BIASES: &[Choice] = &[
 
 /// The F9 overlay's corner.
 const PANEL_SIDES: &[Choice] = &[c("left", 0.0), c("right", 1.0)];
+
+const CAR_DETAIL: &[Choice] = &[c("12.5%", 0.125), c("25%", 0.25), c("37.5%", 0.375), c("50%", 0.5), c("62.5%", 0.625), c("75%", 0.75), c("100%", 1.0), c("125%", 1.25), c("150%", 1.5)];
 
 const DENSITY_SCALE: &[Choice] = &[
     c("0%", 0.0),
@@ -1368,6 +1373,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: DENSITY_SCALE,
         when: When::Now,
         env: Some("DARNER_TRAFFIC_DENSITY"),
+    },
+    Setting {
+        key: "car_detail_distance",
+        page: Page::Picture,
+        label: "Car detail distance",
+        about: "How far cars keep their full detail, as a share of the game's own (10% to 150%). The game has a distance of its own for cars, which Draw distance and Object detail distance do not change. Lower helps most in fights and explosions with many cars or wrecks around, and little in normal play. At 50% small loose parts of wrecks go sooner; from 37.5% down cars further off get simpler lights and trim; at 25% and lower cars close by look blocky.",
+        target: Target::CarDetailDistance,
+        choices: CAR_DETAIL,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "scaling_mode",

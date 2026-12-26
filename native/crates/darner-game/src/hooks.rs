@@ -1488,6 +1488,8 @@ pub struct Hooks {
     /// The aim and speed vignette's two blocks (`apps/darner` `hooks.rs` `aim_vignette`).
     pub aim_vignette: Option<AimVignette>,
     pub population: Option<Population>,
+    /// How far cars keep their detail, times the view's own scale (returns an `f32` in `xmm0`).
+    pub car_detail_distance: Option<Function>,
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -2506,6 +2508,12 @@ const HOOKS: &[Hooks] = &[Hooks {
             // test al, 40h; sete cl; or cl, bl; test cl, 1; jne +43h: SPOTMETER_fast's block.
             (0x49_6b47, &[0xa8, 0x40, 0x0f, 0x94, 0xc1, 0x08, 0xd9, 0xf6, 0xc1, 0x01, 0x75, 0x43]),
         ],
+    }),
+    // push rsi; sub rsp, 30h; vmovaps [rsp+20h], xmm6. The one reader of the f32 at +0x908F6E8 (0.8 on Series S).
+    car_detail_distance: Some(Function {
+        rva: 0x4E6_FB30,
+        entry: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x20],
+        rip_relative: &[],
     }),
     population: Some(Population {
         // sub rsp, 48h; vmovaps [rsp+30h], xmm7.
