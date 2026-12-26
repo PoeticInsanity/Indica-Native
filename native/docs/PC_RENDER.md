@@ -710,7 +710,7 @@ size the engine does not have gets into its list of sizes (`engine/shapes.rs`).
 `render/hdr.rs`. The engine asks once, as it starts, whether its picture goes out in high dynamic range. With the setting `hdr` (`DARNER_HDR`; off by
 itself) and HDR on in Windows for the screen the window is on, it is told so, with the screen's darkest and brightest. Then the window's buffers are
 HDR10 (ten bits a colour, PQ, BT.2020) until the program ends. Otherwise nothing changes, and the log says why. Windows' own switch is never touched.
-`DARNER_HDR_PAPER_WHITE` (80 to 500 nits, 150 by itself) is how bright the interface's white is, `DARNER_HDR_MAX_NITS` stands for the screen's brightest,
+`DARNER_HDR_PAPER_WHITE` (80 to 500 nits, 150 by itself; the menu changes it at once) is how bright the interface's white is, `DARNER_HDR_MAX_NITS` stands for the screen's brightest,
 `DARNER_HDR_MIN_NITS` (0.0001 to 10) for its darkest.
 
 ### Reflex

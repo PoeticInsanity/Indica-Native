@@ -266,6 +266,10 @@ impl State {
             return Ok(());
         }
         self.generated.worked = None;
+        // (The menu changes it while the game runs.)
+        if let Some(chain) = self.chain.as_mut().filter(|c| c.white > 0.0) {
+            chain.white = hdr::white();
+        }
         if self.chain.as_ref().is_some_and(|c| (c.size, c.format) != (size, shown)) {
             self.catch_up()?;
             self.settle()?;

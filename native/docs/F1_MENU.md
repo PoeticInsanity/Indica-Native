@@ -365,7 +365,7 @@ and for the RTX 20 and 30 `mods.rs`, which loads the other maker's file only whe
 | --- | --- | --- |
 | FULLSCREEN (NO BORDER) | menu `display_mode` | works |
 | HDR (TURN ON WINDOWS HDR) | menu `hdr` | works |
-| HDR PAPER WHITE | menu `hdr_paper_white` | nat-menu (the native program reads `DARNER_HDR_PAPER_WHITE` at its start; the row has to hand it over) |
+| HDR PAPER WHITE | menu `hdr_paper_white` | nat-menu (`DARNER_HDR_PAPER_WHITE` at the start, then at once: `render/hdr.rs` `set_white`); the interface only |
 | HDR PEAK BRIGHTNESS | menu `hdr_max_nits` | nat-menu (the native program reads `DARNER_HDR_MAX_NITS` at its start; the row has to hand it over) |
 | Sync interval | `sync_interval` | works |
 | TEARING (NO VSYNC) | menu `tearing` | nat-menu (the native program reads `DARNER_NO_TEARING` at its start; the row has to hand it over) |
@@ -613,7 +613,7 @@ and for the RTX 20 and 30 `mods.rs`, which loads the other maker's file only whe
 
 ## Trainer
 
-Cards, one a section; Enter opens its page. Each option can have a hotkey (keys or pad). 111 options in all; the engine part is missing in the native program as a whole (`trainer.rs`, `trainer/`, `scripthook.rs`).
+Cards, one a section; Enter opens its page. Each option can have a hotkey (keys or pad); what it did, or whether the switch is on now, is seen over the picture for a moment. 111 options in all; the engine part is missing in the native program as a whole (`trainer.rs`, `trainer/`, `scripthook.rs`).
 
 | Row | Setting key | Native program |
 | --- | --- | --- |

@@ -460,7 +460,7 @@ pub(super) const STARTS: &[Start] = &[
     },
     Start { key: "hdr", store: Store::Menu, values: OFF_ON, first: Some("DARNER_HDR") },
     // F1 > Display and info > Output: HDR's paper white (menus and HUD) and peak brightness,
-    // `DARNER_HDR_PAPER_WHITE` / `DARNER_HDR_MAX_NITS` (`crate::panels::f1::base::gpu::hdr`), from the next start.
+    // `DARNER_HDR_PAPER_WHITE` / `DARNER_HDR_MAX_NITS` (`crate::render::hdr`): the first at once, the second from the next start.
     Start {
         key: "hdr_paper_white",
         store: Store::Menu,
