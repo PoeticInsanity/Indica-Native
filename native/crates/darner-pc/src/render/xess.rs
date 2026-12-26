@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU32, Ordering::*};
+use std::time::Instant;
 
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D12::*;
@@ -322,6 +323,8 @@ struct Now {
     troubles: u32,
     trouble: String,
     first: bool,
+    /// When the frame before was told of.
+    told: Option<Instant>,
     /// Since the last line: presents, those told of, pictures it says it showed.
     figures: [u64; 3],
 }
@@ -400,7 +403,7 @@ impl Proxy {
             }
             HERE.store(properties.most.min(generate::MOST), Relaxed);
             tracing::info!("frame generation: the window's buffers are XeSS's, which makes up to {} to a frame here and shows them itself", properties.most);
-            let now = Now { id: 0, last: 0, count: 0, on: false, troubles: 0, trouble: String::new(), first: true, figures: Default::default() };
+            let now = Now { id: 0, last: 0, count: 0, on: false, troubles: 0, trouble: String::new(), first: true, told: None, figures: Default::default() };
             Ok((swap.cast().map_err(crate::d3d::err("XeSS's swap chain"))?, Proxy { api, flags, now: RefCell::new(now), fg, xell }))
         }
     }
@@ -450,6 +453,9 @@ impl Proxy {
             return;
         };
         let said = &work.inputs.said;
+        let at = Instant::now();
+        // (None before it, or a pause: it takes 0 for not known.)
+        let milliseconds = now.told.replace(at).filter(|_| now.on).map_or(0.0, |last| at.saturating_duration_since(last).as_secs_f32() * 1000.0);
         let told = (|| {
             if flags(said) != self.flags {
                 return Err(format!("its depth or movements are of another kind ({:#x}, not {:#x})", flags(said), self.flags));
@@ -478,7 +484,7 @@ impl Proxy {
                 vectors_scale: said.vectors_scale.map(|v| if v == 0.0 { 1.0 } else { v }),
                 // (What it had before a pause is of another time.)
                 reset: (said.reset || !now.on).into(),
-                milliseconds: 0.0,
+                milliseconds,
             };
             // SAFETY: a context of ours, a description that is there for the call.
             well("its camera", unsafe { (self.api.tell_constants)(self.fg.0, now.id, &constants) })?;
