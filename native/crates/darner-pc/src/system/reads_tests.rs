@@ -60,6 +60,18 @@ fn helpers_come_when_many_wait() {
 }
 
 #[test]
+fn a_small_processor_has_helpers_enough_for_its_drive() {
+    assert_eq!([2, 3, 4, 6].map(helpers), [4, 4, 4, 6]);
+}
+
+#[test]
+fn what_is_late_is_not_unpacked_behind_the_game() {
+    let (soon, late) = (LATE - Duration::from_millis(1), LATE);
+    assert_eq!([SOON, SOMETIME].map(|lane| unpacked_at(true, lane, soon)), [THREAD_PRIORITY_BELOW_NORMAL; 2]);
+    assert_eq!([(true, URGENT, soon), (true, SOON, late), (true, SOMETIME, late), (false, SOMETIME, soon)].map(|(h, l, w)| unpacked_at(h, l, w)), [THREAD_PRIORITY_NORMAL; 4]);
+}
+
+#[test]
 fn it_knows_what_is_being_read_into() {
     let mut places = Places::default();
     places.add(0x10_0000, 1, 0x1000);
