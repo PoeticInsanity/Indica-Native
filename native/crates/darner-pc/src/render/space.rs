@@ -1773,13 +1773,21 @@ impl Space {
         }
         if card != 0 && !self.copies {
             // (What does not fit is kept until the end: it fills the holes between others' addresses that the next would go to.)
-            let mut others = Vec::new();
-            while others.len() < 64 && (others.len() as u64 + 1) * (card + own) <= TRIED {
+            struct Discarded<'a>(&'a Space, u64, Vec<(Heap, Heap)>);
+            impl Drop for Discarded<'_> {
+                fn drop(&mut self) {
+                    if !self.2.is_empty() {
+                        self.0.counts.heaps.fetch_sub(self.2.len() as u64 * self.1, Relaxed);
+                    }
+                }
+            }
+            let mut others = Discarded(self, card + own, Vec::new());
+            while others.2.len() < 64 && (others.2.len() as u64 + 1) * (card + own) <= TRIED {
                 let (a, b) = (self.heap(card)?, self.heap_of(own, ordinary, D3D12_HEAP_FLAG_NONE)?);
                 if b.cpu == a.cpu + card as usize {
                     return Ok(vec![(card, a), (own, b)]);
                 }
-                others.push((a, b));
+                others.2.push((a, b));
             }
         }
         Ok(vec![(card + own, self.heap_of(card + own, ordinary, D3D12_HEAP_FLAG_NONE)?)])
