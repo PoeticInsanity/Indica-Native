@@ -1364,6 +1364,7 @@
         "setting.sync_interval.about": "Refrescos de pantalla por fotograma; fija la tasa solo con el límite de fotogramas en 0.",
         "setting.sync_interval.label": "Intervalo de sincronía",
         "setting.taa.about": "Antialiasing temporal del juego: 0 lo apaga, más de 0 lo enciende (1 es el del juego).",
+        "setting.taa.about.native": "El antialiasing temporal del juego. 0 lo apaga, pero solo con el escalador apagado: con DLSS y FSR se queda el valor del juego, porque sin él las hojas parpadean.",
         "setting.taa.label": "Antialiasing temporal",
         "setting.tessellation.about": "Nivel de teselado.",
         "setting.tessellation.label": "Teselado",

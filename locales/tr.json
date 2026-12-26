@@ -1363,6 +1363,7 @@
         "setting.sync_interval.about": "Kare başına ekran yenileme sayısı; yalnızca FPS sınırı 0 iken çalışır.",
         "setting.sync_interval.label": "VSync aralığı",
         "setting.taa.about": "Oyunun zamansal kenar yumuşatması: 0 kapalı, >0 açık (varsayılan 1).",
+        "setting.taa.about.native": "Oyunun kendi zamansal kenar yumuşatması. 0 kapatır, ama yalnızca yükseltici kapalıyken: DLSS ve FSR ile oyunun değeri kalır, yoksa yapraklar titrer.",
         "setting.taa.label": "Zamansal AA (TAA)",
         "setting.tessellation.about": "Mozaikleme (tessellation) seviyesi.",
         "setting.tessellation.label": "Mozaikleme",

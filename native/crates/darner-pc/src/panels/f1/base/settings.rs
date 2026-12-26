@@ -711,7 +711,7 @@ const DARNERS: &[Setting] = &[
         key: "taa",
         page: Page::Picture,
         label: "Temporal anti-aliasing",
-        about: "The title's temporal anti-aliasing: 0 turns it off, above 0 on. Under DLSS and FSR the title already runs its FidelityFX path instead of its own TAA2 pass, so leave it at default (the title's own value).",
+        about: "The title's temporal anti-aliasing: 0 turns it off, but only while the upscaler is off: under DLSS and FSR the title's own value stays, because leaves would flicker without it.",
         // graphics.taa: frame_settings_apply_sharpen_taa_fsr (> 0, == 1).
         target: field(0x4CC, Kind::I32),
         choices: &[c("0", 0.0), c("1", 1.0), c("2", 2.0)],

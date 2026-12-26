@@ -1386,6 +1386,7 @@
         "setting.sync_interval.about": "Display refreshes a frame; it sets the frame rate only while the frame-rate cap is 0.",
         "setting.sync_interval.label": "Sync interval",
         "setting.taa.about": "The title's temporal anti-aliasing: 0 turns it off, above 0 on (1 is the title's default).",
+        "setting.taa.about.native": "The game's own temporal anti-aliasing. 0 turns it off, but only while Upscaler is Off: under DLSS and FSR the game's own value stays, because leaves would flicker without it.",
         "setting.taa.label": "Temporal anti-aliasing",
         "setting.tessellation.about": "Tessellation level.",
         "setting.tessellation.label": "Tessellation",

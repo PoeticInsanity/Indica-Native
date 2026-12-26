@@ -1360,6 +1360,7 @@
     "setting.sync_interval.about": "Интервал вертикальной синхронизации; ограничивает FPS только при лимите FPS = 0.",
     "setting.sync_interval.label": "Интервал VSync",
     "setting.taa.about": "Временное сглаживание TAA самой игры: 0 — выкл, выше 0 — вкл (по умолчанию 1).",
+    "setting.taa.about.native": "Временное сглаживание самой игры. 0 выключает его, но только без апскейлера: с DLSS и FSR остаётся значение игры, иначе листва мерцает.",
     "setting.taa.label": "Сглаживание TAA",
     "setting.tessellation.about": "Уровень тесселяции геометрии.",
     "setting.tessellation.label": "Тесселяция",

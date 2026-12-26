@@ -1362,6 +1362,7 @@
         "setting.sync_interval.about": "Počet obnovení displeje na jeden snímek. Snímkovou frekvenci určuje pouze při nastavení limitu snímkové frekvence na 0.",
         "setting.sync_interval.label": "Interval synchronizace",
         "setting.taa.about": "Časové vyhlazování hran ve hře. Hodnota 0 jej vypne, vyšší hodnoty jej zapnou. Výchozí hodnota hry je 1.",
+        "setting.taa.about.native": "Časové vyhlazování hran ve hře. 0 jej vypne, ale jen když je upscaler vypnutý: s DLSS a FSR zůstává hodnota hry, protože jinak listí bliká.",
         "setting.taa.label": "Časové vyhlazování hran (TAA)",
         "setting.tessellation.about": "Úroveň teselace.",
         "setting.tessellation.label": "Teselace",

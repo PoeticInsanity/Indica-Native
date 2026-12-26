@@ -1366,6 +1366,7 @@
         "setting.sync_interval.about": "Rafraîchissements par image ; n'agit sur les IPS que si la limite est à 0.",
         "setting.sync_interval.label": "Intervalle VSync",
         "setting.taa.about": "Anticrénelage temporel du titre : 0 désactivé, >0 activé (1 par défaut).",
+        "setting.taa.about.native": "L'anticrénelage temporel du jeu. 0 le désactive, mais seulement sans upscaler : avec DLSS et FSR, la valeur du jeu reste, sinon les feuillages scintillent.",
         "setting.taa.label": "Anticrénelage TAA",
         "setting.tessellation.about": "Niveau de tessellation.",
         "setting.tessellation.label": "Tessellation",

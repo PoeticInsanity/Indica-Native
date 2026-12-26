@@ -1366,6 +1366,7 @@
         "setting.sync_interval.about": "每帧等待屏幕刷新的次数；仅在帧率上限为 0 时生效。",
         "setting.sync_interval.label": "垂直同步间隔",
         "setting.taa.about": "游戏的时间性抗锯齿：0 为关闭，大于 0 为开启（游戏默认 1）。",
+        "setting.taa.about.native": "游戏自带的时间性抗锯齿。0 为关闭，但仅在升频器关闭时有效：使用 DLSS 或 FSR 时保留游戏自己的值，否则树叶会闪烁。",
         "setting.taa.label": "时间性抗锯齿",
         "setting.tessellation.about": "曲面细分级别。",
         "setting.tessellation.label": "曲面细分",

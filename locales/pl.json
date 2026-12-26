@@ -1362,6 +1362,7 @@
         "setting.sync_interval.about": "Liczba odświeżeń ekranu na klatkę; ustala liczbę klatek tylko wtedy, gdy limit klatek wynosi 0.",
         "setting.sync_interval.label": "Interwał synchronizacji",
         "setting.taa.about": "Czasowe wygładzanie krawędzi w grze: 0 wyłącza, powyżej 0 włącza (domyślnie w grze 1).",
+        "setting.taa.about.native": "Czasowe wygładzanie krawędzi w grze. 0 je wyłącza, ale tylko przy wyłączonym upscalerze: z DLSS i FSR zostaje wartość gry, bo bez niej liście migoczą.",
         "setting.taa.label": "Wygładzanie TAA",
         "setting.tessellation.about": "Poziom teselacji.",
         "setting.tessellation.label": "Teselacja",

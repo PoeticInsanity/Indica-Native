@@ -40,6 +40,13 @@ impl Opt {
         self.env.or_else(|| self.pick.map(|i| self.def.choices[i].value))
     }
 
+    /// The value the engine is to have; none: its own stays. Without its temporal anti-aliasing the engine stops counting its pictures, and the grain it
+    /// cuts the edges of leaves with is the same in every one: DLSS and FSR average nothing then, and what moves flickers. So 0 is for the engine's own
+    /// upscaler alone (its pass for that does not run under DLSS and FSR anyway).
+    fn for_engine(&self, upscaled: bool) -> Option<f64> {
+        self.value().filter(|&v| !(upscaled && self.def.key == TAA && v == 0.0))
+    }
+
     /// A value as the file would have it.
     fn text(&self, v: f64) -> String {
         match (self.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4), self.def.target) {
@@ -51,6 +58,14 @@ impl Opt {
             _ => format!("{}", (v * 1000.0).round() / 1000.0),
         }
     }
+}
+
+/// The row of the engine's own temporal anti-aliasing ([`Opt::for_engine`]).
+const TAA: &str = "taa";
+
+/// Whether DLSS or FSR upscales, as far as the player's choice goes (nothing chosen: one of them does).
+fn upscaled(opts: &[Opt]) -> bool {
+    opts.iter().find(|o| o.def.target == Target::Upscaler).and_then(Opt::value) != Some(0.0)
 }
 
 struct State {
@@ -567,6 +582,12 @@ fn take(key: &str, pick: Option<usize>) -> Result<(PathBuf, &'static Setting), S
         }
         CHANGED.store(true, Release);
     }
+    // (What the engine gets of its own anti-aliasing depends on who upscales.)
+    if def.target == Target::Upscaler && s.opts.iter().any(|o| o.def.key == TAA && o.value() == Some(0.0)) {
+        s.changed.push(TAA);
+        *PICKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        CHANGED.store(true, Release);
+    }
     Ok((s.path.clone(), def))
 }
 
@@ -733,6 +754,7 @@ fn at_distance(key: &str, own: f64, scale: f64) -> Option<f64> {
 /// `block` is a block of the engine's settings, and nobody else is at it.
 unsafe fn applying(s: &mut State, block: Block) -> Option<String> {
     let first = s.output.is_none();
+    let upscaled = upscaled(&s.opts);
     let scale = s.opts.iter().find(|o| o.def.target == Target::DrawScale).and_then(Opt::value);
     let mut ours = Vec::new();
     // SAFETY: by contract; the places of the fields are the table's.
@@ -740,7 +762,10 @@ unsafe fn applying(s: &mut State, block: Block) -> Option<String> {
         for o in &mut s.opts {
             let Some(was) = block.has(o.def.target) else { continue };
             let own = *o.own.get_or_insert(was);
-            let now = o.value().or_else(|| at_distance(o.def.key, own, scale?));
+            let now = o.for_engine(upscaled).or_else(|| at_distance(o.def.key, own, scale?));
+            if now.is_none() && o.value().is_some() {
+                ours.push(format!("{} stays {} ({} is only for the engine's own upscaler)", o.def.key, o.text(was), o.text(o.value().unwrap_or_default())));
+            }
             if let Some(v) = now {
                 block.takes(o.def.target, v);
                 ours.push(format!("{} = {} (it had {})", o.def.key, o.text(v), o.text(was)));
@@ -768,13 +793,14 @@ unsafe fn applying(s: &mut State, block: Block) -> Option<String> {
 /// # Safety
 /// As for [`applying`]; it is only read.
 unsafe fn otherwise(s: &State, block: Block) -> String {
+    let upscaled = upscaled(&s.opts);
     let scale = s.opts.iter().find(|o| o.def.target == Target::DrawScale).and_then(Opt::value);
     let mut found = Vec::new();
     // (The size of the picture is ours to settle, and what the engine has not heard of yet is no difference.)
     for o in s.opts.iter().filter(|o| !o.def.at_launch() && !s.changed.contains(&o.def.key)) {
         // SAFETY: by contract; the places of the fields are the table's.
         let (Some(own), Some(is)) = (o.own, unsafe { block.has(o.def.target) }) else { continue };
-        let meant = o.value().or_else(|| at_distance(o.def.key, own, scale?)).unwrap_or(own);
+        let meant = o.for_engine(upscaled).or_else(|| at_distance(o.def.key, own, scale?)).unwrap_or(own);
         if (is - meant).abs() > 1e-3 {
             found.push(format!("{} = {} (F1 has {})", o.def.key, o.text(is), o.text(meant)));
         }
@@ -938,12 +964,13 @@ const BY_DISTANCE: [&str; 3] = ["object_detail_distance", "grass_lod", "small_cu
 unsafe fn changing(s: &mut State, block: Block) -> String {
     let changed = std::mem::take(&mut s.changed);
     let farther = changed.contains(&"draw_distance");
+    let upscaled = upscaled(&s.opts);
     let scale = s.opts.iter().find(|o| o.def.target == Target::DrawScale).and_then(Opt::value);
     let mut given = Vec::new();
     for o in &s.opts {
         let key = o.def.key;
         let Some(own) = o.own.filter(|_| changed.contains(&key) || (farther && BY_DISTANCE.contains(&key))) else { continue };
-        let v = o.value().or_else(|| at_distance(key, own, scale?)).unwrap_or(own);
+        let v = o.for_engine(upscaled).or_else(|| at_distance(key, own, scale?)).unwrap_or(own);
         // SAFETY: by contract.
         unsafe { block.takes(o.def.target, v) };
         if key == "object_detail_distance" {
@@ -1329,6 +1356,41 @@ mod tests {
         if std::env::var_os("DARNER_CONSOLE").is_none() {
             assert_eq!(of("resolution = 2560x1440\naspect_ratio = 21:9\n"), Some(((3440, 1440), None)));
             assert_eq!(of("resolution = 2560x1440\nsupersampling = 1.5\n"), Some(((3840, 2160), Some((2560, 1440)))));
+        }
+    }
+
+    #[test]
+    fn the_engine_keeps_counting_its_pictures_under_dlss_and_fsr() {
+        let Target::Field { at, kind } = setting("taa").target else { panic!() };
+        let mut bytes = vec![0u8; BLOCK_SIZE];
+        let b = Block(bytes.as_mut_ptr());
+        for (text, has) in [
+            ("taa = 0\n", 2.0),
+            ("taa = 0\nupscaler = dlss\n", 2.0),
+            ("taa = 0\nupscaler = fsr\n", 2.0),
+            ("taa = 0\nupscaler = off\n", 0.0),
+            ("taa = 1\nupscaler = dlss\n", 1.0),
+            ("upscaler = off\n", 2.0),
+        ] {
+            let mut s = State { path: PathBuf::new(), unread: None, turned_off: None, opts: opts(text), output: None, changed: Vec::new(), applied_lod: None };
+            opt(&mut s.opts, "upscaler").env = None;
+            // SAFETY: a block of this test's.
+            unsafe {
+                b.put(at, kind, 2.0);
+                let said = applying(&mut s, b).unwrap();
+                assert_eq!(b.get(at, kind), has, "{text}");
+                assert_eq!(said.contains("taa stays 2 (0 is only for the engine's own upscaler)"), text.starts_with("taa = 0") && has == 2.0, "{said}");
+                // (And what it kept is not somebody else's doing.)
+                assert!(!super::otherwise(&s, b).contains("taa"), "{text}");
+                // Another upscaler while the game runs: the same comes out of it.
+                let off = has == 0.0;
+                let o = opt(&mut s.opts, "upscaler");
+                o.pick = choice(o.def, if off { "dlss" } else { "off" }).unwrap();
+                s.changed.push("taa");
+                changing(&mut s, b);
+                let then = if !text.starts_with("taa") { 2.0 } else if text.starts_with("taa = 1") { 1.0 } else if off { 2.0 } else { 0.0 };
+                assert_eq!(b.get(at, kind), then, "{text} and the other upscaler");
+            }
         }
     }
 

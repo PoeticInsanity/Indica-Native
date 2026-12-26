@@ -1362,6 +1362,7 @@
         "setting.sync_interval.about": "Atualizações de tela por quadro; define a taxa de quadros somente enquanto o limite de taxa de quadros é 0.",
         "setting.sync_interval.label": "Intervalo de sincronização",
         "setting.taa.about": "O anti-aliasing temporal do jogo: 0 desativa, acima de 0 ativa (1 é o padrão do jogo).",
+        "setting.taa.about.native": "O anti-aliasing temporal do jogo. 0 desativa, mas só com o upscaler desligado: com DLSS e FSR fica o valor do jogo, porque sem ele as folhas piscam.",
         "setting.taa.label": "Anti-aliasing temporal",
         "setting.tessellation.about": "Nível de tesselação.",
         "setting.tessellation.label": "Tesselação",

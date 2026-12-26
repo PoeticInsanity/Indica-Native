@@ -1366,6 +1366,7 @@
         "setting.sync_interval.about": "Bildschirm-Refreshes pro Frame; wirkt nur bei FPS-Limit 0.",
         "setting.sync_interval.label": "Sync-Intervall",
         "setting.taa.about": "Temporales Anti-Aliasing des Titels: 0 aus, über 0 ein (Standard ist 1).",
+        "setting.taa.about.native": "Das temporale Anti-Aliasing des Spiels. 0 schaltet es aus, aber nur bei Upscaler „Aus“: Mit DLSS und FSR bleibt der Wert des Spiels, weil Blätter sonst flimmern.",
         "setting.taa.label": "Temporales AA",
         "setting.tessellation.about": "Tessellation-Stufe.",
         "setting.tessellation.label": "Tessellation",

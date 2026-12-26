@@ -1367,6 +1367,7 @@
         "setting.sync_interval.about": "Aggiornamenti dello schermo per frame; imposta il frame rate solo mentre il limite di frame rate è 0.",
         "setting.sync_interval.label": "Intervallo di sincronizzazione",
         "setting.taa.about": "L'anti-aliasing temporale del gioco: 0 lo disattiva, sopra 0 lo attiva (1 è il valore predefinito del gioco).",
+        "setting.taa.about.native": "L'anti-aliasing temporale del gioco. 0 lo disattiva, ma solo con l'upscaler spento: con DLSS e FSR resta il valore del gioco, altrimenti le foglie sfarfallano.",
         "setting.taa.label": "Anti-aliasing temporale",
         "setting.tessellation.about": "Livello di tessellazione.",
         "setting.tessellation.label": "Tessellazione",

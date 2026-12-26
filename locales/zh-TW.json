@@ -1365,6 +1365,7 @@
         "setting.sync_interval.about": "每幀等待螢幕更新的次數；僅在幀率上限為 0 時生效。",
         "setting.sync_interval.label": "垂直同步間隔",
         "setting.taa.about": "遊戲的時間性反鋸齒：0 為關閉，大於 0 為開啟（遊戲預設 1）。",
+        "setting.taa.about.native": "遊戲自帶的時間性反鋸齒。0 為關閉，但僅在升頻器關閉時有效：使用 DLSS 或 FSR 時保留遊戲自己的值，否則樹葉會閃爍。",
         "setting.taa.label": "時間性反鋸齒",
         "setting.tessellation.about": "曲面細分層級。",
         "setting.tessellation.label": "曲面細分",
