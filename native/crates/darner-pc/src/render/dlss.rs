@@ -386,9 +386,12 @@ fn halton(mut index: i32, base: i32) -> f32 {
     sum
 }
 
+const PHASES_WITH_RAYS: i32 = 32;
+
 /// How many such places there are for a width drawn and a width shown.
-fn phases(render: u32, output: u32) -> i32 {
-    (8 * u128::from(output).pow(2)).div_ceil(u128::from(render.max(1)).pow(2)).min(i32::MAX as u128) as i32
+fn phases(render: u32, output: u32, rays: bool) -> i32 {
+    let by_size = (8 * u128::from(output).pow(2)).div_ceil(u128::from(render.max(1)).pow(2)).min(i32::MAX as u128) as i32;
+    if rays { by_size.max(PHASES_WITH_RAYS) } else { by_size }
 }
 
 extern "system" fn query(context: *mut usize, desc: *mut u8) -> u32 {
@@ -414,7 +417,7 @@ extern "system" fn query(context: *mut usize, desc: *mut u8) -> u32 {
                 if out.is_null() {
                     return WRONG;
                 }
-                out.write(phases(field(desc, 0x10), field(desc, 0x14)));
+                out.write(phases(field(desc, 0x10), field(desc, 0x14), rr::on()));
             }
             0x1_0005 => {
                 let (index, count) = (field::<i32>(desc, 0x10), field::<i32>(desc, 0x14));
@@ -461,6 +464,17 @@ pub(crate) fn ask_model(model: Option<u32>) {
     MODEL.store(model.unwrap_or(OURS), Relaxed);
 }
 
+fn marks(flags: u32, auto_exposure: bool, rays: bool) -> i32 {
+    let marks = [
+        (flags & HDR != 0, 1),
+        (flags & VECTORS_AT_OUTPUT == 0, 2),
+        (flags & VECTORS_JITTERED != 0, 4),
+        (flags & DEPTH_INVERTED != 0, 8),
+        (auto_exposure && !rays, 64),
+    ];
+    marks.iter().map(|&(on, bit)| if on { bit } else { 0 }).sum()
+}
+
 /// The library is ours, and `list` is open.
 fn feature(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [u32; 2], auto_exposure: bool, rays: bool) -> Result<Feature, String> {
     let mut params = std::ptr::null_mut();
@@ -470,12 +484,11 @@ fn feature(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [
         return Err(format!("no parameters ({said:#x})"));
     }
     let map = Map(params);
-    let marks = [(flags & HDR != 0, 1), (flags & VECTORS_AT_OUTPUT == 0, 2), (flags & VECTORS_JITTERED != 0, 4), (flags & DEPTH_INVERTED != 0, 8), (auto_exposure, 64)];
     for (name, value) in [(c"CreationNodeMask", 1), (c"VisibilityNodeMask", 1), (c"Width", render[0]), (c"Height", render[1]), (c"OutWidth", output[0]), (c"OutHeight", output[1])] {
         map.u32(name, value);
     }
     map.i32(c"PerfQualityValue", quality(render[0] as f32 / output[0].max(1) as f32));
-    map.i32(c"DLSS.Feature.Create.Flags", marks.iter().map(|&(on, bit)| if on { bit } else { 0 }).sum());
+    map.i32(c"DLSS.Feature.Create.Flags", marks(flags, auto_exposure, rays));
     map.i32(c"DLSS.Enable.Output.Subrects", 0);
     map.i32(c"FreeMemOnReleaseFeature", 1);
     let model = if rays { rr::model() } else { MODEL.load(Relaxed) };
@@ -800,10 +813,19 @@ mod tests {
 
     #[test]
     fn places_within_a_pixel_are_as_many_as_the_guide_says() {
-        assert_eq!([phases(2560, 2560), phases(1280, 2560), phases(1707, 2560)], [8, 32, 18]);
+        assert_eq!([2560, 1280, 1707].map(|render| phases(render, 2560, false)), [8, 32, 18]);
+        assert_eq!([2560, 1280, 1707, 853].map(|render| phases(render, 2560, true)), [32, 32, 32, 73], "Ray Reconstruction wants no fewer than 32");
         let all: Vec<[f32; 2]> = (1..=8).map(|i| [halton(i, 2) - 0.5, halton(i, 3) - 0.5]).collect();
         assert!(all.iter().flatten().all(|v| (-0.5..0.5).contains(v)));
         assert_eq!(all[0][0], 0.0);
+    }
+
+    #[test]
+    fn ray_reconstruction_is_not_told_to_find_the_exposure() {
+        let flags = HDR | DEPTH_INVERTED;
+        assert_eq!([true, false].map(|auto_exposure| marks(flags, auto_exposure, false)), [1 | 2 | 8 | 64, 1 | 2 | 8]);
+        assert_eq!([true, false].map(|auto_exposure| marks(flags, auto_exposure, true)), [1 | 2 | 8; 2]);
+        assert_eq!(marks(VECTORS_AT_OUTPUT | VECTORS_JITTERED, false, true), 4);
     }
 
     #[test]
