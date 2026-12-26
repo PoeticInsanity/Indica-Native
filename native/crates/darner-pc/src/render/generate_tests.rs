@@ -121,12 +121,12 @@ fn the_menu_says_what_is_made_or_why_not() {
     assert_eq!(said(1, Generator::Dlss, Ok(0), false), "Frame generation rests while a cutscene plays");
     assert!(said(1, Generator::Fsr, Ok(1), true).starts_with("No frame generation: FSR refuses"));
     assert_eq!(said(1, Generator::Fsr, Err("FSR: no library".into()), true), "No frame generation: FSR: no library");
-    // Who chose Streamline hears why it is not there, too.
+    // Who would have it by Streamline hears why that is not there, too.
     let none = said(1, Generator::Dlss, Err("DLSS: this card has none".into()), false);
     assert_eq!(with_aside(none.clone(), None), "No frame generation: DLSS: this card has none");
     assert_eq!(
         with_aside(none, Some("its last start ended early".into())),
-        "No frame generation: DLSS: this card has none. Streamline was chosen, but is not used in this start: its last start ended early"
+        "No frame generation: DLSS: this card has none. Streamline is not used in this start: its last start ended early"
     );
     // The row's tag is there with each "No frame generation", and with nothing else.
     for (asked, wanted, refused) in

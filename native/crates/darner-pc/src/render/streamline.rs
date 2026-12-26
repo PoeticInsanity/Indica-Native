@@ -274,10 +274,14 @@ pub(crate) fn status() -> String {
     if why.is_empty() { AUTO.into() } else { format!("Darner's own, because: {why}. {AUTO}") }
 }
 
-/// Why it does nothing in this start though the player chose it by name.
+/// Why it does nothing in this start, if the player chose it by name or can change that with a switch of Windows'.
 pub(super) fn stood_aside() -> Option<String> {
     let why = held(&WHY);
-    (NAMED.load(Relaxed) && !live() && !why.is_empty()).then(|| why.clone())
+    (!live() && worth_saying(NAMED.load(Relaxed), &why)).then(|| why.clone())
+}
+
+fn worth_saying(named: bool, why: &str) -> bool {
+    !why.is_empty() && (named || why.contains(SWITCHED_OFF))
 }
 
 /// What it does now, for the row "Frame generation"; none: it is not the one who does it.
@@ -341,6 +345,15 @@ static CHECKED: OnceLock<LUID> = OnceLock::new();
 /// An answer of its functions, as an error if it is one.
 fn well(code: i32, what: &str) -> Result<(), String> {
     if code == abi::RESULT_OK { Ok(()) } else { Err(format!("{what}: {} ({code})", abi::result_name(code))) }
+}
+
+/// Windows' own switch is in its way: what a player can do about it.
+const SWITCHED_OFF: &str = "Hardware-accelerated GPU scheduling is off in Windows, and Streamline needs it. Turn it on in Windows' Settings > System > Display > Graphics and \
+     restart the PC";
+
+/// Its answer to whether it has `name` on this PC.
+fn has(code: i32, name: &str) -> Result<(), String> {
+    if code == abi::RESULT_OS_DISABLED_HWS { Err(SWITCHED_OFF.into()) } else { well(code, &format!("{name} is not to be had through it")) }
 }
 
 /// It did what it was asked for. (That the card's memory is full is a warning, which comes with any answer that is right: Windows gives this program no
@@ -459,7 +472,7 @@ fn begin(folder: &Path, folders: &[PathBuf], card: LUID) -> Result<(), String> {
     };
     for (feature, name) in [(abi::FEATURE_DLSS_G, "DLSS frame generation"), (abi::FEATURE_REFLEX, "Reflex")] {
         // SAFETY: as above.
-        let can = well(unsafe { (sl.is_feature_supported)(feature, &info) }, &format!("{name} is not to be had through it"));
+        let can = has(unsafe { (sl.is_feature_supported)(feature, &info) }, name);
         if can.is_err() {
             shut_down(sl);
         }

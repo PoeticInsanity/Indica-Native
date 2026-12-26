@@ -310,7 +310,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | Frame generation | `frame_generation` | works: DLSS up to 6x where the card makes so many, FSR 2x |
 | FRAME GEN TYPE | `frame_generator` | works: `dlss` and `fsr`; `xess` from an older version counts as the default |
 | Stay under the screen's rate | `stay_under_screen` | works; not in Classic |
-| Frame generation pacing | menu `fg_backend` | works from the next start on (`begin::rows`): `DARNER_FG_BACKEND`, `render/streamline.rs`; with `fsr` always our own |
+| Frame generation pacing | menu `fg_backend` | works from the next start on (`begin::rows`): `DARNER_FG_BACKEND`, `render/streamline.rs`; with `fsr` always our own. Where Windows' GPU scheduling is off, which Streamline needs, this row says so, and the one above if there is no frame generation then |
 | FSR 4 INT8 MODEL | menu `fsr4_int8` | works |
 | Frame gen paused in cutscenes | menu `cutscene_gate` | works |
 | FRAME GEN PAUSED IN MOVIES | menu `movie_gate` | nothing to do: always so |

@@ -143,10 +143,10 @@ pub(crate) fn status() -> String {
     with_aside(told(&stands, refused, super::mfg::is_left_off()), aside)
 }
 
-/// `aside`: why Streamline, which the player chose, is not there. What Darner's own way says of the card is not all there is to know then.
+/// `aside`: why Streamline is not there. What Darner's own way says of the card is not all there is to know then.
 fn with_aside(said: String, aside: Option<String>) -> String {
     match aside {
-        Some(why) => format!("{said}. Streamline was chosen, but is not used in this start: {why}"),
+        Some(why) => format!("{said}. Streamline is not used in this start: {why}"),
         None => said,
     }
 }

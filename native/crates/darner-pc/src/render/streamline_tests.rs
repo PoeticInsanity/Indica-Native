@@ -220,6 +220,19 @@ fn fewer_than_asked_for_is_named_whoever_holds_it_back() {
 }
 
 #[test]
+fn a_switch_of_windows_in_its_way_is_named() {
+    assert_eq!(has(abi::RESULT_OK, "Reflex"), Ok(()));
+    let off = has(abi::RESULT_OS_DISABLED_HWS, "DLSS frame generation").unwrap_err();
+    assert!(off.contains("Hardware-accelerated GPU scheduling is off") && off.contains("Display > Graphics and restart"), "{off}");
+    let other = has(abi::RESULT_ADAPTER_NOT_SUPPORTED, "DLSS frame generation").unwrap_err();
+    assert!(other.starts_with("DLSS frame generation is not to be had through it: ") && !other.contains("scheduling"), "{other}");
+    // Who left it to Darner hears of the switch, too; of the rest only who chose Streamline.
+    let said = [format!("Streamline: {off}"), format!("Streamline: {other}"), String::new()];
+    assert_eq!(said.each_ref().map(|why| worth_saying(false, why)), [true, false, false]);
+    assert_eq!(said.each_ref().map(|why| worth_saying(true, why)), [true, true, false]);
+}
+
+#[test]
 fn what_it_shows_is_counted_and_not_what_it_was_told() {
     let mut fewer = Fewer::default();
     // It shows what it was told, or does not say.
