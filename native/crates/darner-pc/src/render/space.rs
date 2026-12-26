@@ -1420,20 +1420,24 @@ impl Space {
 
     /// Heaps nothing was in for [`KEPT`] frames, or for too long by the clock ([`card::is_done_with`]), go back to the card, but for [`SPARE`].
     fn heaps_go(&self, b: &mut Backing, now: u64) {
+        let idle = |t: &Tiles| t.used == 0 && t.heap.is_some() && !t.shows.is_empty();
         let (mut going, mut spared) = (Vec::new(), Vec::new());
+        // (Counted once: there are thousands of heaps, and hundreds can run empty in one frame.)
+        let mut empty = None;
         while let Some(&(since, n, at)) = b.empty.front()
             && (since + KEPT <= now || card::is_done_with(at))
         {
             b.empty.pop_front();
-            let idle = |t: &Tiles| t.used == 0 && t.heap.is_some() && !t.shows.is_empty();
             // (Used again since: if it ran empty again, that is written down behind this one.)
             if !idle(&b.heaps[n as usize]) || b.empty.iter().any(|e| e.1 == n) {
                 continue;
             }
-            if excess_heaps(b.heaps.iter().filter(|t| idle(t)).count()) == 0 {
+            let empty = empty.get_or_insert_with(|| b.heaps.iter().filter(|t| idle(t)).count());
+            if excess_heaps(*empty) == 0 {
                 spared.push((now, n, Instant::now()));
                 continue;
             }
+            *empty -= 1;
             going.extend(self.nothing_leads_to(b, n));
         }
         b.empty.extend(spared);
