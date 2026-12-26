@@ -265,6 +265,7 @@
         "look.export_save.value": "Export",
         "look.fg_backend.darner": "darner (own pacing)",
         "look.fg_backend.now": "Running now: {0}.",
+        "look.fg_backend.two": "On an RTX 40 the built-in unlocker works with darner's own pacing. Through Streamline it stays at 2x. For 3x and more pick auto or darner.",
         "look.fg_backend.unlocker": "The MFG Unlocker works through Streamline only. With darner's own pacing it is left out, and an RTX 20 or 30 makes no DLSS frames. Pick auto or Streamline (Streamline's files are needed).",
         "look.file_refused": "Windows refused access to a file: the folder is protected, or another program is using it.",
         "look.folder.failed": "Could not save the folders.",

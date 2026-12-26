@@ -265,6 +265,7 @@
         "look.export_save.value": "Esporta",
         "look.fg_backend.darner": "darner (ritmo proprio)",
         "look.fg_backend.now": "In uso ora: {0}.",
+        "look.fg_backend.two": "Su una RTX 40 lo sblocco integrato funziona con il ritmo proprio di darner. Con Streamline si resta a 2x. Per 3x e oltre scegli automatico o darner.",
         "look.fg_backend.unlocker": "MFG Unlocker funziona solo tramite Streamline. Con il ritmo proprio di darner non viene caricato e una RTX 20 o 30 non genera frame DLSS. Scegli automatico o Streamline (servono i file di Streamline).",
         "look.file_refused": "Windows ha negato l’accesso a un file: la cartella è protetta o un altro programma lo sta usando.",
         "look.folder.failed": "Impossibile salvare le cartelle.",

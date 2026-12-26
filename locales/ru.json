@@ -262,6 +262,7 @@
     "look.export_save.value": "Экспорт",
     "look.fg_backend.darner": "darner (свой pacing)",
     "look.fg_backend.now": "Сейчас работает: {0}.",
+    "look.fg_backend.two": "На RTX 40 встроенная разблокировка работает с собственным темпом darner. Через Streamline остаётся 2x. Для 3x и больше выберите автоматический режим или darner.",
     "look.fg_backend.unlocker": "MFG Unlocker работает только через Streamline. С собственным темпом darner он не загружается, и RTX 20 или 30 не создаёт кадры DLSS. Выберите автоматический режим или Streamline (нужны файлы Streamline).",
     "look.file_refused": "Windows отказала в доступе к файлу: папка защищена или файл занят другой программой.",
     "look.folder.failed": "Не удалось сохранить папки.",

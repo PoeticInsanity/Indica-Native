@@ -268,6 +268,7 @@
         "look.export_save.value": "Exportieren",
         "look.fg_backend.darner": "darner (eigener Takt)",
         "look.fg_backend.now": "Läuft gerade: {0}.",
+        "look.fg_backend.two": "Auf einer RTX 40 wirkt der eingebaute Unlocker mit darners eigenem Takt. Über Streamline bleibt es bei 2x. Für 3x und mehr wähle auto oder darner.",
         "look.fg_backend.unlocker": "Der MFG Unlocker läuft nur über Streamline. Mit darners eigenem Takt bleibt er weg, und eine RTX 20 oder 30 erzeugt keine DLSS-Bilder. Wähle auto oder Streamline (die Streamline-Dateien werden gebraucht).",
         "look.file_refused": "Windows hat den Zugriff auf eine Datei verweigert: Der Ordner ist geschützt, oder ein anderes Programm benutzt sie.",
         "look.folder.failed": "Die Ordner konnten nicht gespeichert werden.",

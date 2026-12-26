@@ -264,6 +264,7 @@
         "look.export_save.value": "Eksportuj",
         "look.fg_backend.darner": "darner (własny)",
         "look.fg_backend.now": "Teraz działa: {0}.",
+        "look.fg_backend.two": "Na RTX 40 wbudowany unlocker działa z własnym tempem darner. Przez Streamline zostaje 2x. Aby mieć 3x i więcej, wybierz tryb automatyczny lub darner.",
         "look.fg_backend.unlocker": "MFG Unlocker działa tylko przez Streamline. Przy własnym tempie darner nie jest wczytywany, a RTX 20 lub 30 nie generuje klatek DLSS. Wybierz tryb automatyczny lub Streamline (potrzebne są pliki Streamline).",
         "look.file_refused": "Windows odmówił dostępu do pliku: folder jest chroniony albo używa go inny program.",
         "look.folder.failed": "Nie udało się zapisać folderów.",

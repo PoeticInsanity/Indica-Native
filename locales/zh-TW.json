@@ -267,6 +267,7 @@
         "look.export_save.value": "匯出",
         "look.fg_backend.darner": "darner（自帶節奏）",
         "look.fg_backend.now": "目前使用：{0}。",
+        "look.fg_backend.two": "在 RTX 40 上，內建的解鎖功能搭配 darner 自帶的影格節奏運作。透過 Streamline 時仍為 2x。要使用 3x 或更高，請選擇自動或 darner。",
         "look.fg_backend.unlocker": "MFG Unlocker 只能透過 Streamline 運作。使用 darner 自帶的影格節奏時不會載入它，RTX 20 或 30 也就不會生成 DLSS 影格。請選擇自動或 Streamline（需要 Streamline 的檔案）。",
         "look.file_refused": "Windows 拒絕存取某個檔案：資料夾受保護，或檔案正由其他程式使用。",
         "look.folder.failed": "無法儲存資料夾設定。",

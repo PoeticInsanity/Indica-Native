@@ -3607,6 +3607,9 @@ fn view(s: &State) -> View {
                 if o.values[at].0 == "darner" && crate::render::mfg::needs_streamline() {
                     notes.push(t("look.fg_backend.unlocker").to_owned());
                 }
+                if o.values[at].0 == "streamline" && crate::render::mfg::is_held_by_streamline() {
+                    notes.push(t("look.fg_backend.two").to_owned());
+                }
                 notes.push(crate::render::streamline::status());
             }
             if o.key == "pc_controls"
