@@ -185,6 +185,19 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
         };
         assert!(there() || (0..500).any(waited), "{}", kept());
     }
+    // F7 and the game's own prompt switch the view: the row says so when the menu is opened after that.
+    let view = option("first_person");
+    for (shown, line) in [(Some(1), "first_person = on"), (Some(0), "first_person = off")] {
+        menu::close(state().as_mut().unwrap());
+        crate::settings::change_first_person();
+        menu::open_now(state().as_mut().unwrap());
+        assert_eq!(state().as_ref().unwrap().opts[view].wanted, shown);
+        let waited = |_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            kept().contains(line)
+        };
+        assert!(kept().contains(line) || (0..500).any(waited), "{}", kept());
+    }
     // Raw reflections do nothing without Ray Reconstruction, so they take it with them; off, they leave it.
     let [rr, raw] = ["ray_reconstruction", "rr_raw"].map(|key| extra::start(key).unwrap());
     let both = || [rr, raw].map(|row| extra::current(state().as_ref().unwrap(), row));
