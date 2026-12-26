@@ -603,6 +603,12 @@ functions of both kinds of contexts), `shaders/rays.hlsl`.
   carried over goes on a list, and the function that works that list off is the only one that gives a structure of a file back. Ours are given back
   there and nowhere else (`hooks_rays.rs`). (Until 12-22 a structure was also given back when a new one came to the same entry: other builds
   got its memory while instances still named it, and in some runs a piece of far scenery stood over the street and kept the sky's light out.)
+* **As many materials as on the larger console.** The engine has a list of the materials of all that rays may hit in a frame: 16384 on the larger
+  console, 8192 on the smaller one. What finds no room there is left out of the frame, and its structure is given back; a frame later it may have
+  room again, and is built anew. In some places runs with the smaller console's settings built some 7000 structures of files a second for minutes
+  (with the other's hardly ever, and then for seconds), while something behind glass came and went from frame to frame. That this list was the
+  reason is likely, not proven. One function says how many fit (the tables are made by it as well); it says 16384 for both now. The log's line on
+  structures tells how full the lists were (`State::how_full`).
 * **Lists of instances are cleaned** all the same, as a guard: a card's builder may never come back from an instance whose address is no structure.
   The build takes a copy of the list, in which `instances` of `rays.hlsl` has struck out (address 0) every instance whose structure is not a
   built one of ours or that lies nowhere. The list of places tells: `all ones` is "no structure here", one less is "a structure without
