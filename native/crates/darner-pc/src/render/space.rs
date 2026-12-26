@@ -64,15 +64,15 @@ pub(crate) const STEP: u64 = 2 << 30;
 pub(crate) const GRANULE: u64 = 64 << 10;
 /// Granules between the beginnings of two windows.
 const PER: u64 = STEP / GRANULE;
-/// The size of a heap whose granules are dealt out one by one. Small: one granule in use keeps all of it. And it costs no more: memory of the
-/// card that the processor sees takes 0.35 ms to make for each MiB and 0.25 ms to give back, in heaps of whatever size.
-const HEAP: u64 = 4 << 20;
+/// One live granule keeps the entire heap. Deal from small heaps to limit unused space.
+/// Whole allocations such as the lasting copies of constants keep their own sizes.
+const HEAP: u64 = 1 << 20;
 /// Frames such a heap stays with nothing in it.
 const KEPT: u64 = 300;
 /// With fewer free granules than this, heaps are made ahead of need ...
 const LOW: usize = (32 << 20) / GRANULE as usize;
-/// ... and so many heaps with nothing in them stay for good.
-const SPARE: usize = 12;
+/// ... and up to 48 MiB of empty heaps stay for reuse.
+const SPARE: usize = (48 << 20) / HEAP as usize;
 /// The most blocks of the title's memory that the card is shown.
 const SHOWS: usize = 4096;
 /// How much is taken at the most until two kinds of memory lie in a row.
@@ -123,6 +123,11 @@ struct Heap {
     _whole: ID3D12Resource,
     /// (0: the processor does not see it.)
     cpu: usize,
+}
+
+/// Empty heaps above the reserve, regardless of their age.
+fn excess_heaps(empty: usize) -> usize {
+    empty.saturating_sub(SPARE)
 }
 
 /// A heap by its number.
@@ -1425,7 +1430,7 @@ impl Space {
             if !idle(&b.heaps[n as usize]) || b.empty.iter().any(|e| e.1 == n) {
                 continue;
             }
-            if b.heaps.iter().filter(|t| idle(t)).count() <= SPARE {
+            if excess_heaps(b.heaps.iter().filter(|t| idle(t)).count()) == 0 {
                 spared.push((now, n, Instant::now()));
                 continue;
             }
@@ -2322,8 +2327,17 @@ mod tests {
         }
         // Scattered tiles one by one, and all at once.
         {
-            let heap = space.heap_of(HEAP, UPLOAD, D3D12_HEAP_FLAG_CREATE_NOT_ZEROED).expect("a heap");
-            let rows: Vec<Row> = (0..32).map(|n| Row { to: 2 * n, from: 2 * n, tiles: 1 }).collect();
+            let rows: Vec<Row> = (0..32)
+                .map(|n| Row {
+                    to: 2 * n,
+                    from: 2 * n,
+                    tiles: 1,
+                })
+                .collect();
+            let bytes = 2 * rows.len() as u64 * GRANULE;
+            let heap = space
+                .heap_of(bytes, UPLOAD, D3D12_HEAP_FLAG_CREATE_NOT_ZEROED)
+                .expect("a heap");
             let took = |rows: &[Row]| {
                 let began = std::time::Instant::now();
                 for _ in 0..100 {
@@ -2367,6 +2381,33 @@ mod tests {
             (0..32).for_each(|n| drop(textures.of(0x1000 * (n + 1), &shape).expect("a texture")));
             println!("{name}: {:.0} us each; {}", began.elapsed().as_secs_f64() * 1e6 / 32.0, textures.line().chars().take(40).collect::<String>());
         }
+    }
+
+    #[test]
+    fn sparse_buffers_leave_one_mib_per_live_heap_and_48_mib_spare() {
+        // Fill 128 MiB in order, then leave only the first granule of each 4 MiB in use.
+        let mut runs = Runs::default();
+        let tiles = (HEAP / GRANULE) as u32;
+        for g in 0..((128 << 20) / GRANULE) as u32 {
+            runs.add(0, 0, g, (g / tiles, g % tiles));
+        }
+        let mut empty = 0usize;
+        let mut unused = 0;
+        for r in runs.0 {
+            let start = u64::from(r.to) * GRANULE;
+            if start.is_multiple_of(4 << 20) {
+                unused += (u64::from(r.tiles) - 1) * GRANULE;
+            } else {
+                empty += 1;
+            }
+        }
+        assert_eq!(unused, 30 << 20);
+        assert_eq!(LOW as u64 * GRANULE, 32 << 20);
+        let returned = excess_heaps(empty);
+        assert_eq!(excess_heaps(empty - returned), 0);
+        assert_eq!(excess_heaps(empty - returned + 1), 1);
+        assert_eq!(returned as u64 * HEAP, 48 << 20);
+        assert_eq!((empty - returned) as u64 * HEAP, 48 << 20);
     }
 
     #[test]
@@ -2418,7 +2459,7 @@ mod tests {
         assert_eq!(there(), (3, 0));
         gpu.run(|_| {});
         frames(1);
-        assert_eq!(there(), (1, 2), "two of the fourteen empty ones went");
+        assert_eq!(there(), (1, 2), "two empty heaps above the reserve went");
         for from in [b + GRANULE, before + GRANULE] {
             assert_eq!(seen(from, 64), vec![0; 64], "nothing is behind {from:#x}");
         }
@@ -2467,7 +2508,7 @@ mod tests {
         assert_eq!(now(), [2 * low, 1, 0]);
         work();
         assert_eq!(now(), [2 * low, 1, 2 * low + 1 - SPARE as u64]);
-        assert_eq!(c.heaps.load(Relaxed), SPARE as u64 * HEAP);
+        assert_eq!(c.heaps.load(Relaxed), 48 << 20);
         println!("{}", space.line());
         let said = gpu.complaints();
         assert!(said.is_empty(), "{said:?}");
