@@ -4,7 +4,7 @@ Made from Darner's source (`settings/look.rs`, `extra.rs`, `menu.rs`, `neural.rs
 
 The last column is the plan from before the menu was merged. Which rows are dim now, and what they say, is in `crates/darner-pc/src/panels/f1/base/ready.rs` (`not_ready`).
 
-Without Expert, tabs are joined: Picture (with Screen effects, Lighting, Shadows, Frame generation, Memory), Display (with Stats panel), Advanced (with Tools), and rows for experts are hidden; the search finds all. (FRAME GEN TYPE is hidden only as long as nobody chose there.) It takes words from an input method too, in the language shown or in English.
+Without Expert, tabs are joined: Picture (with Screen effects, Lighting, Shadows, Frame generation, Memory), Display (with Stats panel), Advanced (with Tools), and rows for experts are hidden; the search finds all. (FRAME GEN TYPE is hidden only as long as nobody chose there, MFG UNLOCKER only on cards it is not for: it shows on an RTX 20, 30 and 40.) It takes words from an input method too, in the language shown or in English.
 
 Rows in this list by state (QUICK counts twice): nat-ext 2, nat-f3 16, nat-hud 5, nat-keys 15, nat-menu 45, nat-nr 9, nothing to do 4, nobody 95, works 145.
 
@@ -556,6 +556,7 @@ and for the RTX 20 and 30 `mods.rs`, which loads the other maker's file only whe
 
 | Row | Setting key | Native program |
 | --- | --- | --- |
+| Benchmark and settings advisor |  | opens the advisor (T, Settings advisor), which the search does not reach otherwise |
 | Menu background transparency | menu `see` | nat-menu |
 | Interface text size | menu `text` | nat-menu |
 | Menu layout | menu `menu_layout` | nat-menu |

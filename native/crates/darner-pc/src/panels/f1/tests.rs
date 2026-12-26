@@ -122,6 +122,29 @@ fn words_of_an_input_method_reach_the_search(panels: &mut crate::panels::Panels)
 }
 
 /// (Part of the test below: the menu is open.)
+fn the_search_leads_to_the_benchmark(panels: &mut crate::panels::Panels) {
+    use crate::panels::Event;
+    let mut press = |vk| {
+        for down in [true, false] {
+            panels.turn(Some(Event::Key { vk, down }), std::time::Instant::now());
+        }
+    };
+    let advisor = || look::tools_open(state().as_ref().unwrap());
+    press(0xBF);
+    for letter in *b"BENCHMARK" {
+        press(letter);
+    }
+    let found = look::found(state().as_ref().unwrap());
+    assert_eq!(found, [i18n::text("look.benchmark.label").to_owned()]);
+    assert!(!advisor());
+    // Its page is there, and the search box has none of its keys.
+    press(0x0D);
+    assert!(advisor() && look::searched(state().as_ref().unwrap()).is_none() && !takes_text());
+    press(0x1B);
+    assert!(!advisor() && menu_open());
+}
+
+/// (Part of the test below: the menu is open.)
 fn the_mouse_reaches_the_lines_of_a_list(output: [u32; 2]) {
     use overlay::dmenu::{Hit, hit_at};
     let note = || state().as_ref().unwrap().menu.note.clone();
@@ -188,6 +211,7 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     // A key that goes down and up at once counts once, however long nobody looks.
     let mut panels = crate::panels::Panels::default();
     words_of_an_input_method_reach_the_search(&mut panels);
+    the_search_leads_to_the_benchmark(&mut panels);
     the_mouse_reaches_the_lines_of_a_list(output);
     let mut key = |vk, down| panels.turn(Some(crate::panels::Event::Key { vk, down }), std::time::Instant::now());
     let page = || look::page_now(state().as_ref().unwrap());

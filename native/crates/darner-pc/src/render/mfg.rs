@@ -625,6 +625,11 @@ fn most_with(native: u32, patched: Option<u32>) -> u32 {
     patched.map_or(native, |most| native.max(most)).clamp(1, super::generate::MOST)
 }
 
+/// Whether the card is one of those the unlockers are made for, ours or the other maker's.
+pub(crate) fn is_for_this_card() -> bool {
+    matches!(arch(), Arch::Ada | Arch::AmpereTuring)
+}
+
 /// The card is one it is for, and this start did not ask for it.
 pub(super) fn is_left_off() -> bool {
     arch() == Arch::Ada && !enabled()
