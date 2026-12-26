@@ -395,6 +395,8 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                     "+generic_pads",
                     "*pad_map",
                     "+hid_pads",
+                    "+sc_haptics",
+                    "+sc_gyro",
                 ],
             ),
             (

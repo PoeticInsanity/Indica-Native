@@ -114,7 +114,7 @@ With mouse and keyboard and Darner's own controls, Native does this by itself: a
 ### Vibration (`F1 → Controls → Vibration`)
 Every row applies at once and is kept in `controls.ini`; the defaults (100%, all on) leave vibration as before.
 
-- **Vibration strength** (0% to 100% in 1% steps): how strongly the grips vibrate — the game's rumble on any controller (Xbox, DualShock 4, DualSense) and a DualSense's USB / Bluetooth haptics. 0% turns the grips off.
+- **Vibration strength** (0% to 100% in 1% steps): how strongly the grips vibrate — the game's rumble on any controller (Xbox, DualShock 4, DualSense) and the haptics of a DualSense (USB / Bluetooth) and a Steam Controller of 2026. 0% turns the grips off.
 - **Trigger vibration strength** (0% to 100%): the trigger motors — an Xbox One / Series controller's impulse triggers (the game's trigger rumble and the vehicle feedback) and the trigger rumble a DualSense gets from the game. The triggers have their own row because they are felt under the fingers, apart from the grips. DualSense trigger resistance (adaptive triggers) is not vibration and keeps **DualSense trigger intensity**.
 - **Game rumble** (on / off): everything the game itself asks for, grips and triggers, and a DualSense's haptics. Off leaves only the vehicle feedback.
 - **Vehicle feedback** switches, one per case Darner's impulse triggers tell apart (Xbox One / Series controllers, build 1.0.2.1; see `DARNER_IMPULSE_TRIGGERS`):
@@ -212,6 +212,15 @@ Notes:
 - **Button prompts follow the last device used** with `DARNER_CONTROLS=auto`. A pad read through SDL cannot say it is a PlayStation pad, so it gets Xbox prompts unless a PlayStation pad was seen over HID at start; force the style you want in `launch.ps1`: `$env:DARNER_PROMPTS = 'playstation'`. With `DARNER_CONTROLS=mnk`, `pad` or `dualsense`, prompts stay those of the chosen device (key caps, Xbox, PlayStation).
 - **Input starts once pipeline compilation reaches 100 %**, the same as for any pad.
 - **A DualSense read by SDL gets no adaptive triggers or light bar effects** (see section 2). Leave `SDL3.dll` out if you only play with a PlayStation pad.
+
+### Steam Controller (2026)
+
+On its wireless dongle, read through `SDL3.dll`, with Steam closed. F1 > Controls > Controller, both at once and without an effect on any other pad:
+
+- **Steam Controller haptics** (`sc_haptics`, on): the grips play what a DualSense's actuators would, the two motors of ordinary rumble included, and the touchpads play the vibration of the adaptive triggers (their resistance is nothing a touchpad can do; **Adaptive triggers** off ends it as well). Off: SDL's ordinary rumble. **Vibration strength** and **Game rumble** count here too. (With **DualSense haptics** off at the start, `DARNER_DS_HAPTICS=0`, the engine's haptics are not taken for any pad.)
+- **Gyro aiming** (`sc_gyro`, 100 %): on foot or as a passenger, while the left trigger is held, the camera turns as far as the controller does, sideways and up and down. 25 to 300 %, or off, which also switches the controller's sensors off. The sticks and the mouse work beside it.
+
+By cable or over Bluetooth it is a pad like any other through SDL: neither has been tried there. The log names it (`grips: the Steam Controller's grips play the engine's haptics`, and once a minute how the stream went).
 
 ### Nintendo Layout: Buttons by Printed Letter Instead of Position
 

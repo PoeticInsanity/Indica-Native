@@ -271,6 +271,7 @@ pub(crate) fn next() -> Keys {
         reader.pad_used = true;
     }
     let mut pad = flight::pad(reader.game_pad(out, all));
+    crate::sdl::gyro::allow(focused && !out);
     if let Some(told) = crate::aim::told() {
         (told.stick)(pad.right_x, pad.right_y, crate::vehicle::seat() != crate::vehicle::Seat::None);
     }

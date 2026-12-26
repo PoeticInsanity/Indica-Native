@@ -135,6 +135,8 @@ fn native_playstation() -> bool {
     playstation::mode() != playstation::Mode::Off
 }
 
+pub(crate) mod gyro;
+
 type Gamepad = *mut c_void;
 type Export = unsafe extern "system" fn() -> isize;
 
@@ -174,6 +176,9 @@ api! {
     open_gamepad: c"SDL_OpenGamepad" => unsafe extern "C" fn(u32) -> Gamepad,
     close_gamepad: c"SDL_CloseGamepad" => unsafe extern "C" fn(Gamepad),
     gamepad_connected: c"SDL_GamepadConnected" => unsafe extern "C" fn(Gamepad) -> bool,
+    set_sensor: c"SDL_SetGamepadSensorEnabled" => unsafe extern "C" fn(Gamepad, c_int, bool) -> bool,
+    sensor_data: c"SDL_GetGamepadSensorData" => unsafe extern "C" fn(Gamepad, c_int, *mut f32, c_int) -> bool,
+    get_gamepad_path: c"SDL_GetGamepadPath" => unsafe extern "C" fn(Gamepad) -> *const c_char,
     get_gamepad_name: c"SDL_GetGamepadName" => unsafe extern "C" fn(Gamepad) -> *const c_char,
     get_gamepad_button: c"SDL_GetGamepadButton" => unsafe extern "C" fn(Gamepad, c_int) -> bool,
     get_gamepad_axis: c"SDL_GetGamepadAxis" => unsafe extern "C" fn(Gamepad, c_int) -> i16,
@@ -332,6 +337,8 @@ fn sdl() -> Result<(Api, String), String> {
 struct Pad {
     id: u32,
     gamepad: Gamepad,
+    /// How a Steam Controller of 2026 is turned.
+    motion: Option<gyro::Motion>,
     name: String,
     /// A PlayStation pad: its Back is Create ([`create_back`]).
     sony: bool,
@@ -411,6 +418,7 @@ pub(crate) fn run() -> String {
         Ok(started) => started,
         Err(why) => return why,
     };
+    darner_grips::begin(crate::playstation::touchpad_vibration);
     let mut thread = Thread {
         api,
         shared: &SHARED,
@@ -480,6 +488,8 @@ impl Thread {
                 }
                 None => tracing::info!(slot, "pads: disconnected: {}", pad.name),
             }
+            darner_grips::closed(pad.gamepad as usize);
+            crate::haptics::follow_grips();
             // SAFETY: an open gamepad, closed once.
             unsafe { (self.api.close_gamepad)(pad.gamepad) };
             self.pads[slot] = None;
@@ -522,9 +532,20 @@ impl Thread {
             tracing::info!(slot, "pads: connected: {name}");
             let sony = create_back(kind);
             let raw = Raw::read(&self.api, gamepad, sony);
+            let motion = darner_grips::is_one(vendor, product).then(|| {
+                // SAFETY: an open gamepad, and SDL's own text of where it is.
+                let path = unsafe {
+                    let path = (self.api.get_gamepad_path)(gamepad);
+                    (!path.is_null()).then(|| text(path))
+                };
+                darner_grips::opened(gamepad as usize, vendor, product, path);
+                crate::haptics::follow_grips();
+                gyro::Motion::new()
+            });
             self.pads[slot] = Some(Pad {
                 id,
                 gamepad,
+                motion,
                 name,
                 sony,
                 raw,
@@ -542,6 +563,10 @@ impl Thread {
                 continue;
             };
             let raw = Raw::read(&self.api, pad.gamepad, pad.sony);
+            if let Some(motion) = &mut pad.motion {
+                darner_grips::trigger_positions(pad.gamepad as usize, [raw.axes[4], raw.axes[5]]);
+                motion.read(&self.api, pad.gamepad, raw.axes[4]);
+            }
             if raw != pad.raw {
                 pad.raw = raw;
                 *shown = Some(raw.state());
@@ -565,15 +590,15 @@ impl Thread {
                 continue;
             };
             let stop = speeds == (0, 0);
-            // SAFETY: an open gamepad.
-            let sent = unsafe {
-                (self.api.rumble_gamepad)(
-                    pad.gamepad,
-                    low,
-                    high,
-                    if stop { 0 } else { RUMBLE_HOLD_MS },
-                )
+            let hold = if stop { 0 } else { RUMBLE_HOLD_MS };
+            // (A Steam Controller whose grips play has its rumble in that.)
+            let sdls = match darner_grips::rumble(pad.gamepad as usize, low, high, hold) {
+                darner_grips::Rumble::Pass => Some((low, high, hold)),
+                darner_grips::Rumble::StopOnce => Some((0, 0, 0)),
+                darner_grips::Rumble::Withhold => None,
             };
+            // SAFETY: an open gamepad.
+            let sent = sdls.is_none_or(|(low, high, hold)| unsafe { (self.api.rumble_gamepad)(pad.gamepad, low, high, hold) });
             if !sent && !self.rumble_refused {
                 self.rumble_refused = true;
                 tracing::warn!(

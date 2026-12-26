@@ -63,6 +63,12 @@ const OWN_TRIGGER_STRENGTHS: &[(&str, &str)] = &[
     ("19", "19"), ("20", "20"),
 ];
 
+/// How far the camera turns, of what the controller does.
+const GYRO_AIMS: &[(&str, &str)] = &[
+    ("100", "100%"), ("off", "menu.choice.off"), ("25", "25%"), ("50", "50%"), ("75", "75%"), ("125", "125%"), ("150", "150%"), ("200", "200%"), ("250", "250%"),
+    ("300", "300%"),
+];
+
 /// The light bar's colour while one of the two people is played.
 const OWN_LIGHTBARS: &[(&str, &str)] = &[
     ("same", "look.lightbar.follows"),
@@ -385,6 +391,8 @@ pub(super) const STARTS: &[Start] = &[
     Start { key: "ds_swipe_down_hold", store: Store::Menu, values: &swipes("off"), first: None },
     Start { key: "ds_swipe_left_hold", store: Store::Menu, values: &swipes("off"), first: None },
     Start { key: "ds_swipe_right_hold", store: Store::Menu, values: &swipes("off"), first: None },
+    Start { key: "sc_haptics", store: Store::Menu, values: ON_OFF, first: None },
+    Start { key: "sc_gyro", store: Store::Menu, values: GYRO_AIMS, first: None },
     Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("DARNER_MFG_UNLOCKER") },
     // Automatic (nothing kept): `crate::panels::f1::base::gpu::slfg` picks, Streamline on Windows when its files
     // are complete, else Darner's own path. Darner's path is kept as `darner`, not as the

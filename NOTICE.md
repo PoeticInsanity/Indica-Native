@@ -114,6 +114,10 @@ Darner is free software under the **GNU General Public License, version 3 or lat
   VODKA 0.9.2 (GPL-3.0-or-later), whose controller speaker comes from Chris346logo/dualsense-ps5-parity 1.3
   (GPL-3.0-or-later), with its integration and Bluetooth by twinsticks. The Bluetooth report with sound follows
   vingt-2/dualsense-companion (MIT); the haptics report was first worked out by egormanga/SAxense.
+- **Steam Controller of 2026** (native `darner-grips`, and `sdl/gyro.rs` of `darner-input`): the haptics of the grips, the
+  touchpads' trigger vibration and the gyro aiming are SMT's patch for Darner (GPL-3.0-or-later), adapted. What the
+  reports hold is known from iczero/steam-controller-stuff (MIT) and SDL's driver for the controller (zlib); no code
+  of either was copied.
 - **NVIDIA Reflex Frame Warp** (`darner_gpu::dlss::framewarp`): the runtime's NGX feature
   number, its parameter names and the order of its two cameras follow reflex2-framewarp-reshade
   by chasmlol (`github.com/chasmlol/reflex2-framewarp-reshade`, MIT, Copyright (c) 2026

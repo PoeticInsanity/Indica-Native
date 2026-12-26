@@ -120,6 +120,8 @@ static LOST: AtomicBool = AtomicBool::new(true);
 /// wanted, a DualSense's output is open, and it is not [`LOST`]. Only
 /// [`follow_pad`] sets it.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The same for the grips of a Steam Controller, which are no sound output of Windows'. Only [`follow_grips`] sets it.
+static GRIPS: AtomicBool = AtomicBool::new(false);
 static LIVE_DISABLED: AtomicBool = AtomicBool::new(false);
 static STOPPING: AtomicBool = AtomicBool::new(false);
 static LOG: AtomicBool = AtomicBool::new(false);
@@ -561,6 +563,15 @@ pub(super) fn dualsense_open(any: bool) {
     follow_pad(|| LOST.store(!any, Ordering::Release));
 }
 
+/// A Steam Controller came or went, or its row of the menu changed: whether the mixer's haptics go to its grips.
+pub(super) fn follow_grips() {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let wanted = HOOKED.load(Ordering::Acquire) && !STOPPING.load(Ordering::Acquire) && super::options::on(super::options::ControllerOption::GripHaptics);
+    darner_grips::ready(wanted);
+    GRIPS.store(wanted && darner_grips::has_pad(), Ordering::Release);
+}
+
 /// Whether the haptics go to the pad: the PS5's behaviour that goes with
 /// them (`engine_haptics`, `ps5_rumble`) is on only then. Not while another
 /// pad is the one in use: that one gets the title's own rumble.
@@ -744,10 +755,13 @@ extern "system" fn mixer_gate() {
     core::arch::naked_asm!(
         "cmp byte ptr [rip + {active}], 0",
         "jne {hook}",
+        "cmp byte ptr [rip + {grips}], 0",
+        "jne {hook}",
         "cmp dword ptr [rip + {armed}], 0",
         "jne {hook}",
         "jmp qword ptr [rip + {title}]",
         active = sym ACTIVE,
+        grips = sym GRIPS,
         armed = sym super::speaker::ARMED,
         hook = sym output_step,
         title = sym TRAMPOLINE,
@@ -762,7 +776,7 @@ unsafe extern "system" fn output_step(group: usize) -> usize {
     #[cfg(test)]
     STEPS.fetch_add(1, Ordering::Relaxed);
     let feedback = super::Feedback::current();
-    if feedback.enabled() && ACTIVE.load(Ordering::Relaxed) {
+    if feedback.enabled() && (ACTIVE.load(Ordering::Relaxed) || GRIPS.load(Ordering::Relaxed)) {
         let base = IMAGE.load(Ordering::Relaxed);
         // SAFETY: the title's group, on its mixer thread, after the frame's mix and effects.
         unsafe {
@@ -818,7 +832,11 @@ unsafe fn take(group: usize, feedback: super::Feedback) {
         }
         let left = std::slice::from_raw_parts(left, FRAME);
         let right = std::slice::from_raw_parts(right, FRAME);
-        if let Some(ring) = lock().as_mut()
+        if GRIPS.load(Ordering::Relaxed) && feedback.allows() && super::frame::focused() {
+            darner_grips::push(left, right, super::vibration::haptics_scale());
+        }
+        if ACTIVE.load(Ordering::Relaxed)
+            && let Some(ring) = lock().as_mut()
             && feedback.allows()
         {
             ring.push(left, right);
@@ -941,6 +959,7 @@ pub(super) fn clear_pending() {
 /// Safe and idempotent when called repeatedly or when haptics was never started.
 pub(super) fn stop() {
     STOPPING.store(true, Ordering::Release);
+    follow_grips();
     follow_pad(|| WANTED.store(false, Ordering::Release));
     clear_pending();
     wake_player();
@@ -1105,6 +1124,7 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize, exact: bool) {
         VirtualProtect(at as *const _, patch.len(), old, &mut old);
     }
     HOOKED.store(true, Ordering::Release);
+    follow_grips();
     if exact {
         // SAFETY: as this function's contract.
         unsafe { install_parts(base, size) };

@@ -312,6 +312,7 @@ extern "system" fn no_library(library: *mut usize) -> i32 {
 /// way out of the program, while its threads still run; more than once does no harm. A pad that does not answer is waited for a quarter of a
 /// second.
 pub fn shut_down() {
+    darner_grips::stop();
     haptics::stop();
     rumble::stop();
     impulse::stop();
