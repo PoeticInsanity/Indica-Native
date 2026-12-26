@@ -580,7 +580,7 @@ and for the RTX 20 and 30 `mods.rs`, which loads the other maker's file only whe
 
 | Row | Setting key | Native program |
 | --- | --- | --- |
-| Console add-ons owned | menu `dlc_owned` | nat-menu (the native program reads `DARNER_OWNED` at its start; the row has to hand it over) |
+| Find DLC | menu `dlc_owned` | nat-menu (the native program reads `DARNER_OWNED` at its start; the row has to hand it over) |
 
 ### Renderer
 
