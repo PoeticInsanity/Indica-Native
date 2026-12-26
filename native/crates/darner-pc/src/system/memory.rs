@@ -4,6 +4,7 @@
 //! range is a range: the heaps have memory at once, in pieces the card can be shown ([`pieces`]), what is streamed gets it as it comes
 //! ([`super::streamed`]), the heap both processors use as it is handed out, and the pool of the render targets has none: each of those is a
 //! texture on the card, and its address no more than a name.
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, OnceLock, PoisonError, RwLock};
@@ -100,12 +101,32 @@ fn again(mut gets: impl FnMut() -> bool, none: impl Fn() -> bool) -> bool {
     gets()
 }
 
+const HISTORY: usize = 256;
+
+fn repeats(recent: &mut VecDeque<(usize, usize)>, at: usize, bytes: usize) -> usize {
+    let count = recent.iter().filter(|&&range| range == (at, bytes)).count();
+    if recent.len() == HISTORY {
+        recent.pop_front();
+    }
+    recent.push_back((at, bytes));
+    count
+}
+
 /// Gives it back, and what was in it is gone.
 pub(super) fn empty(at: usize, bytes: usize) {
     let began = Instant::now();
     // SAFETY: pages of a range of ours that nobody uses any more (the caller's).
     if let Err(e) = unsafe { VirtualFree(at as *mut c_void, bytes, MEM_DECOMMIT) } {
-        tracing::error!("memory: {bytes:#x} bytes at {at:#x} did not go back: {e}");
+        static RECENT: Mutex<VecDeque<(usize, usize)>> = Mutex::new(VecDeque::new());
+        let prior = {
+            let mut recent = RECENT.lock().unwrap_or_else(PoisonError::into_inner);
+            repeats(&mut recent, at, bytes)
+        };
+        let held = crate::render::space::retained(at, bytes, began);
+        tracing::error!(
+            "memory: {bytes:#x} bytes at {at:#x} did not go back: {e}, \
+             same range in previous {HISTORY} failures: {prior}, retained address heaps: {held}"
+        );
     }
     slow::spent(On::Memory, began.elapsed());
 }
@@ -480,6 +501,22 @@ mod tests {
         let began = Instant::now();
         assert!(!again(&mut never, || true) && began.elapsed() < Duration::from_secs(1));
         assert!(asked > 3);
+    }
+
+    #[test]
+    fn decommit_repeats_are_for_the_same_range() {
+        let mut recent = VecDeque::new();
+        let mut failed = |at, bytes| repeats(&mut recent, at, bytes);
+        assert_eq!(failed(PAGE, PAGE), 0);
+        assert_eq!(failed(2 * PAGE, PAGE), 0);
+        assert_eq!(failed(PAGE, 2 * PAGE), 0);
+        assert_eq!(failed(PAGE, PAGE), 1);
+        assert_eq!(failed(PAGE, PAGE), 2);
+        for _ in 0..HISTORY {
+            failed(2 * PAGE, PAGE);
+        }
+        assert_eq!(failed(PAGE, PAGE), 0);
+        assert_eq!(recent.len(), HISTORY);
     }
 
     #[test]

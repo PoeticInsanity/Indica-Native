@@ -145,7 +145,8 @@ six frames after the last one went (frames that count, see below). It is card me
   shown. In streamed memory lie the dents of cars: the engine makes a mesh's vertices anew, in memory both processors use, when something hits it. They get
   a copy when the engine has filled them, like any other vertices (`Buffers::filled`). And a view of streamed memory that no buffer was announced for yet
   shows the place on the card where that will be. (Until 12-23 each such page was opened by its address. In the log that was "did not go back".)
-  What still is says so in the log ("opened by their address"), with who asked.
+  What still is says so in the log ("OpenExistingHeapFromAddress1"), with who asked and what came of it; memory that does not go back to
+  Windows names those of them that lie over it.
 * **A buffer of the card's alone takes their place** (`Space::hold`) unless a buffer that both use, or something named beside its bytes, lies in the same
   64 KiB. What was named within its bytes was this buffer, before the engine said so, or is gone: no two things lie at one address. The engine writes a
   buffer's views before it says that it made it; a view nobody has said anything about for 0.2 ms shows the title's memory until then

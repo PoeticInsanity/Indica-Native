@@ -95,6 +95,10 @@ pub(super) fn base() -> Option<usize> {
     STATE.get().map(|s| s.base)
 }
 
+pub(super) fn space() -> Option<&'static super::space::Space> {
+    STATE.get().map(|s| s.r.space.as_ref())
+}
+
 pub(super) fn pipelines_waiting() -> u64 {
     STATE.get().map_or(0, |s| s.r.programs.waiting())
 }

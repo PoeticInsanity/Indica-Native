@@ -287,6 +287,47 @@ struct Part {
     second: Box<[AtomicU32]>,
 }
 
+fn granules(address: u64, end: u64) -> (u64, u64) {
+    (address / GRANULE * GRANULE, end.next_multiple_of(GRANULE))
+}
+
+fn overlap(from: u64, to: u64, at: u64, end: u64) -> u64 {
+    to.min(end).saturating_sub(from.max(at))
+}
+
+/// Snapshot after a failed decommit. Only published blocks hold both the heap and its buffer.
+pub(crate) fn retained(at: usize, bytes: usize, began: Instant) -> String {
+    use std::fmt::Write;
+
+    let Some(space) = super::hooks::space() else {
+        return "no renderer".into();
+    };
+    let end = at.saturating_add(bytes) as u64;
+    let mut found = String::new();
+    for shown in space.shown.iter().map_while(OnceLock::get) {
+        let Some(opened) = shown.opened else { continue };
+        let (from, to) = (shown.from, shown.to);
+        let shared = overlap(from, to, at as u64, end);
+        if shared == 0 {
+            continue;
+        }
+        if !found.is_empty() {
+            found.push_str(", ");
+        }
+        let _ = write!(found, "[{from:#x}, {to:#x}) overlap={shared:#x}");
+        match began.checked_duration_since(opened) {
+            Some(age) => {
+                let _ = write!(found, " opened {} ms before decommit", age.as_millis());
+            }
+            None => found.push_str(" opened after decommit began"),
+        }
+    }
+    if found.is_empty() {
+        found.push_str("none");
+    }
+    found
+}
+
 /// A buffer over a block of the title's own memory.
 struct Shown {
     resource: ID3D12Resource,
@@ -296,6 +337,8 @@ struct Shown {
     /// The same without its first granule, and without the first two, for views of 12-byte texels.
     later: [OnceLock<ID3D12Resource>; 2],
     heap: ID3D12Heap,
+    /// When opening by address succeeded here. Pre-opened pieces have no timestamp.
+    opened: Option<Instant>,
     flags: D3D12_RESOURCE_FLAGS,
 }
 
@@ -982,40 +1025,62 @@ impl Space {
     /// Opens the title's memory with these bytes in it for the card.
     fn open(&self, address: u64, end: u64, asks: &dyn std::fmt::Debug) -> Result<Shown, String> {
         let device: ID3D12Device13 = self.device.cast().map_err(err("a device that opens memory in place"))?;
-        let (from, to, heap) = match pieces::around(address as usize) {
+        let (from, to, heap, opened) = match pieces::around(address as usize) {
             Some(piece) if end > piece.to as u64 => return Err(format!("bytes in two pieces of the title's memory at {address:#x}, {} bytes", end - address)),
             Some(pieces::Piece { from, to, heap: Some(heap) }) => {
                 // (It was opened when it was new, and let go until somebody wants to see it.)
                 let its = heap.cast::<ID3D12Pageable>().map_err(err("a heap that comes and goes"))?;
                 // SAFETY: a heap over memory that stays.
                 unsafe { device.MakeResident(&[Some(its)]) }.map_err(err("memory of the title's in reach of the card"))?;
-                (from as u64, to as u64, Ok(heap))
+                (from as u64, to as u64, heap, None)
             }
             // Memory that came from somewhere else: no more of it than somebody asks for, because of what that does to it (see [`pieces`]).
             _ => {
                 /// How many are told of; with `DARNER_PC_RENDER_SPACE=1` all.
                 const TOLD: u64 = 16;
                 let (from, to) = Self::committed(address, end)?;
-                if self.counts.by_address.fetch_add(1, Relaxed) < TOLD || says() {
-                    tracing::warn!("space: {} bytes at {address:#x} are opened by their address, and stay with this program: {asks:?}", end - address);
-                }
+                let tell = self.counts.by_address.fetch_add(1, Relaxed) < TOLD || says();
                 // SAFETY: committed memory of the title's, whole granules of one allocation.
-                (from, to, unsafe { device.OpenExistingHeapFromAddress1(from as *const _, (to - from) as usize) })
+                let heap: windows::core::Result<ID3D12Heap> = unsafe {
+                    device.OpenExistingHeapFromAddress1(from as *const _, (to - from) as usize)
+                };
+                let opened = Instant::now();
+                if tell {
+                    let result = match &heap {
+                        Ok(_) => "opened".to_string(),
+                        Err(e) => format!("failed: {e}"),
+                    };
+                    tracing::warn!(
+                        "space: OpenExistingHeapFromAddress1 [{from:#x}, {to:#x}): {result}, \
+                         {} bytes at {address:#x} for {asks:?}",
+                        end - address
+                    );
+                }
+                let heap = heap.map_err(err("opening memory in place"))?;
+                (from, to, heap, Some(opened))
             }
         };
-        let heap: ID3D12Heap = heap.map_err(err("opening memory in place"))?;
         // Memory the processor writes combined is for the card to read only.
         let both = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
         let made = |flags| self.over(&heap, 0, to - from, flags).map(|r| (r, flags));
         let (resource, flags) = made(both).or_else(|_| made(D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER))?;
         // SAFETY: a plain query.
         let va = unsafe { resource.GetGPUVirtualAddress() };
-        Ok(Shown { resource, va, from, to, later: Default::default(), heap, flags })
+        Ok(Shown {
+            resource,
+            va,
+            from,
+            to,
+            later: Default::default(),
+            heap,
+            opened,
+            flags,
+        })
     }
 
     /// The whole granules some bytes lie in, if there is memory behind them that was asked for at one time.
     fn committed(address: u64, end: u64) -> Result<(u64, u64), String> {
-        let (from, to) = (address / GRANULE * GRANULE, end.next_multiple_of(GRANULE));
+        let (from, to) = granules(address, end);
         let (mut at, mut allocation) = (from, None);
         while at < to {
             let mut m = MEMORY_BASIC_INFORMATION::default();
@@ -1789,6 +1854,21 @@ mod tests {
 
     use super::*;
     use crate::render::testgpu::Gpu;
+
+    #[test]
+    fn decommit_overlaps_only_the_opened_granules() {
+        let start = 2 << 20;
+        let (from, to) = granules(start, start + 2_058_240);
+        assert_eq!((from, to), (start, start + 32 * GRANULE));
+        let shared = |at, end| overlap(from, to, at, end);
+        assert_eq!(shared(from - GRANULE, from), 0);
+        assert_eq!(shared(to, to + GRANULE), 0);
+        assert_eq!(shared(from, to), 32 * GRANULE);
+        assert_eq!(shared(to - GRANULE, to), GRANULE);
+        assert_eq!(shared(from - GRANULE, from + GRANULE), GRANULE);
+        assert_eq!(shared(to - GRANULE, to + GRANULE), GRANULE);
+        assert_eq!(shared(from - GRANULE, to + GRANULE), 32 * GRANULE);
+    }
 
     /// Different bytes for every place: a command that takes a wrong one must not find the same.
     fn bytes_of(n: usize, len: u32) -> Vec<u8> {
