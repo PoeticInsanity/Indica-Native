@@ -1188,7 +1188,7 @@
         "preload.start.quit": "Wczytywanie zatrzymano; to, co utworzyło, zostaje. Gra nie startuje.",
         "setting.alpha_transmission.about": "Jakość światła przechodzącego przez cienkie powierzchnie (liście, tkaniny).",
         "setting.alpha_transmission.label": "Przenikanie światła",
-        "setting.async_compute_enabled.about": "Pozwala grze wykonywać pracę w kolejce obliczeń asynchronicznych.",
+        "setting.async_compute_enabled.about": "Pozwala grze pracować w kolejce obliczeń asynchronicznych. Działa tylko, gdy „Wątki nagrywania” są na 5 gry: przy większej liczbie, jak ustawia Darner, kolejka jest wyłączona.",
         "setting.async_compute_enabled.label": "Obliczenia asynchroniczne",
         "setting.bvh_quality.about": "Jakość struktur ray tracingu.",
         "setting.bvh_quality.label": "Struktury ray tracingu",

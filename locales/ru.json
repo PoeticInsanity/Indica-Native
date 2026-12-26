@@ -1186,7 +1186,7 @@
     "preload.start.quit": "Предзагрузка остановлена; созданное сохраняется. Игра не запускается.",
     "setting.alpha_transmission.about": "Качество прохождения света через тонкие поверхности (листва, ткань).",
     "setting.alpha_transmission.label": "Свет через листву/ткань",
-    "setting.async_compute_enabled.about": "Разрешает игре выполнять задачи в очереди асинхронных вычислений.",
+    "setting.async_compute_enabled.about": "Разрешает игре работать в очереди асинхронных вычислений. Действует, только если «Потоки записи» стоят на 5 игры: если их больше, как задаёт Darner, очередь выключена.",
     "setting.async_compute_enabled.label": "Асинхронные вычисления",
     "setting.bvh_quality.about": "Качество и детализация BVH-структур трассировки лучей.",
     "setting.bvh_quality.label": "Качество структур RT (BVH)",

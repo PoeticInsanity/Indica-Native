@@ -1188,7 +1188,7 @@
         "preload.start.quit": "O pré-carregamento foi parado; o que ele criou é mantido. O jogo não será iniciado.",
         "setting.alpha_transmission.about": "Qualidade da luz através de superfícies finas (folhas, tecido).",
         "setting.alpha_transmission.label": "Luz em superfícies finas",
-        "setting.async_compute_enabled.about": "Permite que o jogo execute trabalho na fila de computação assíncrona.",
+        "setting.async_compute_enabled.about": "Permite que o jogo use sua fila de computação assíncrona. Só faz algo com \"Threads de gravação\" nos 5 do jogo: com mais, como o Darner define, a fila fica desligada.",
         "setting.async_compute_enabled.label": "Computação assíncrona",
         "setting.bvh_quality.about": "Qualidade das estruturas de ray tracing.",
         "setting.bvh_quality.label": "Qualidade de estruturas RT",

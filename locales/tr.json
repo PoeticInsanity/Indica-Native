@@ -1189,7 +1189,7 @@
         "preload.start.quit": "Ön yükleme durduruldu; oluşturdukları korunur. Oyun başlatılmıyor.",
         "setting.alpha_transmission.about": "İnce yüzeylerden (yaprak, kumaş) geçen ışık kalitesi.",
         "setting.alpha_transmission.label": "İnce yüzey ışığı",
-        "setting.async_compute_enabled.about": "Oyunun eşzamansız hesaplama kuyruğunu kullanmasına izin verir.",
+        "setting.async_compute_enabled.about": "Oyunun eşzamansız hesaplama kuyruğunu kullanmasına izin verir. Yalnızca \"Kayıt iş parçacıkları\" oyunun 5'indeyken işe yarar: Darner'ın ayarladığı gibi daha fazlasında kuyruk kapalı kalır.",
         "setting.async_compute_enabled.label": "Eşzamansız hesaplama",
         "setting.bvh_quality.about": "Işın izleme yapılarının kalitesi.",
         "setting.bvh_quality.label": "Işın izleme yapısı",
