@@ -1114,7 +1114,8 @@ the reason in the log; the other goes on only if none was named. A size a librar
 * With `frame_generator = fsr` at the start Streamline is not begun: the window would be its own. Changed to that while Streamline runs, it counts from the next start.
 * On a screen in HDR FSR is told that the picture is in PQ, up to 10000 nits.
 * Intel's is another kind: a swap chain of its own that stands in place of the window's and makes the pictures at the present, and shows them at their times itself. So the
-  window's buffers are made anew when it is chosen or left, which it can be at any time. It needs Intel's library for low latency, and NVIDIA's Reflex rests as long. It is
+  window's buffers are made anew when it is chosen or left, which it can be at any time. It needs Intel's library for low latency (XeLL), and NVIDIA's Reflex rests as long. That
+  library is told of the frames in Reflex's place, and holds a tick of the game back before it reads the pads: the line "XeLL: N sleeps before a tick" says for how long. It is
   only taken by name. Frame Warp stands aside and `sync_interval` does not count. With black
   beside the picture in the window it is told where the picture lies, and leaves the rest as it is.
 * `DARNER_FG_RECT=<top>,<bottom>` (pixels, or `%` of the height) has FSR make only what is between those rows, for a picture with bars.
@@ -1153,7 +1154,7 @@ first one, and with the figures how many there were and how it stands. Nobody ha
 
 ## Not done yet
 
-* XeSS as the upscaler. Its frame generation is there, and has not been seen in the game yet.
+* XeSS as the upscaler. Its frame generation is there; in the game it has been tried on one NVIDIA card (2x, no HDR), and on none of AMD's or Intel's.
 * Frame generation through Streamline has not been seen in the game yet.
 * HDR and Reflex are there, but only their parts are tested: nobody has yet seen the game run with them.
 * What Darner tells Ray Reconstruction besides: smudges of glass, colours before what is seen through.

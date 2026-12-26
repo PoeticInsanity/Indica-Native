@@ -620,6 +620,13 @@ fn a_library_makes_pictures_between_those_of_a_window() {
     let show = |planes: &[Plane]| unsafe { screen.show(planes.len() as u32, planes.as_ptr()) };
     let planes = [plane(&scene, 0), plane(&over, 0)];
     for n in 0..40u64 {
+        // (Now and then a tick's frame is never drawn, and a menu's have none.)
+        if intels && !(20..30).contains(&n) {
+            if n % 7 == 3 {
+                super::super::reflex::a_tick(false);
+            }
+            super::super::reflex::a_tick(true);
+        }
         // (Ten in the middle are a menu's.)
         if !(20..30).contains(&n) {
             let mut inputs = None;
@@ -644,6 +651,9 @@ fn a_library_makes_pictures_between_those_of_a_window() {
         println!("{} of the engine's, {shown:?} shown in the last second; {:?}; {:?}; {}", s.shown, s.whys, s.chain.as_ref().and_then(|c| c.intel.as_ref()).map(xess::Proxy::line), generate::status());
         assert!(s.shown == 40 && s.whys.is_empty() && s.chain.as_ref().is_some_and(|c| c.intel.is_some()), "{:?}", s.whys);
         drop(s);
+        let told = super::super::reflex::line();
+        println!("{told:?}");
+        assert!(told.is_some_and(|l| l.starts_with("XeLL: ") && l.ends_with("; 0 calls refused")));
         // Another one is chosen, and it again: the window's buffers are made anew each time.
         for who in [2, 5, 2, 5] {
             generate::ask_generator(Some(who));

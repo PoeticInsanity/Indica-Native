@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
 use windows::Win32::Foundation::{HMODULE, HWND};
@@ -52,18 +52,6 @@ const ONLY_NOW: u32 = 1;
 const WARNINGS: u32 = 2;
 /// Our textures between lists: `D3D12_RESOURCE_STATE_COMMON` ([`generate::Lie::Home`]).
 const HOME: i32 = 0;
-
-/// `xell_latency_marker_type_t`.
-#[derive(Clone, Copy)]
-#[repr(u32)]
-enum Mark {
-    SimulationStart = 0,
-    SimulationEnd = 1,
-    SubmitStart = 2,
-    SubmitEnd = 3,
-    PresentStart = 4,
-    PresentEnd = 5,
-}
 
 #[repr(C)]
 struct Init {
@@ -258,18 +246,43 @@ impl Drop for Context {
     }
 }
 
+/// Its low latency (XeLL), which holds a tick of the game back and is told where a frame's parts begin and end: [`super::reflex`] sees to both, on the
+/// threads that do them.
+pub(super) struct Latency {
+    api: &'static Api,
+    of: Context,
+}
+
+// SAFETY: the library is made to be told of a frame by the thread each part runs on.
+unsafe impl Send for Latency {}
+// SAFETY: as above.
+unsafe impl Sync for Latency {}
+
+impl Latency {
+    /// Before anything of `frame` begins: returns when it may.
+    pub(super) fn sleep(&self, frame: u64) -> i32 {
+        // SAFETY: a context of ours.
+        unsafe { (self.api.xell_sleep)(self.of.0, frame as u32) }
+    }
+
+    /// `kind`: `xell_latency_marker_type_t`, whose first six are numbered as NVIDIA's.
+    pub(super) fn mark(&self, frame: u64, kind: u32) -> i32 {
+        // SAFETY: as above.
+        unsafe { (self.api.xell_mark)(self.of.0, frame as u32, kind) }
+    }
+}
+
 struct Now {
-    /// The next present's number.
+    /// The number of the present that comes, which its markers have too, and the highest there was.
     id: u32,
-    /// The number that was slept for last.
-    slept: Option<u32>,
+    last: u32,
     count: u32,
     on: bool,
     troubles: u32,
     trouble: String,
     first: bool,
-    /// Since the last line: presents, those told of, pictures it says it showed, milliseconds slept.
-    figures: ([u64; 3], f64),
+    /// Since the last line: presents, those told of, pictures it says it showed.
+    figures: [u64; 3],
 }
 
 /// Its swap chain's keeper. Whoever has buffers of that lets them go first, and then this. Used under the window's lock.
@@ -279,7 +292,7 @@ pub(super) struct Proxy {
     now: RefCell<Now>,
     // (In this order: the one makes use of the other.)
     fg: Context,
-    xell: Context,
+    xell: Arc<Latency>,
 }
 
 // SAFETY: one thread at a time has the window's lock, and the library does not ask for a certain one.
@@ -315,13 +328,13 @@ impl Proxy {
         unsafe {
             let mut handle = null_mut();
             let code = (api.xell_create)(device.as_raw(), &mut handle);
-            let xell = Context(made("XeLL", handle, code)?, api.xell_destroy);
-            well("XeLL's mode", (api.xell_mode)(xell.0, &SleepMode { least_us: 0, bits: 1 }))?;
+            let xell = Arc::new(Latency { api, of: Context(made("XeLL", handle, code)?, api.xell_destroy) });
+            well("XeLL's mode", (api.xell_mode)(xell.of.0, &SleepMode { least_us: 0, bits: 1 }))?;
             let mut handle = null_mut();
             let code = (api.create)(device.as_raw(), &mut handle);
             let fg = Context(made("a context", handle, code)?, api.destroy);
             (api.says)(fg.0, WARNINGS, says, null_mut());
-            well("XeLL with it", (api.latency)(fg.0, xell.0))?;
+            well("XeLL with it", (api.latency)(fg.0, xell.of.0))?;
             let init = Init {
                 swap_chain: null_mut(),
                 flags,
@@ -346,25 +359,13 @@ impl Proxy {
             }
             HERE.store(properties.most.min(generate::MOST), Relaxed);
             tracing::info!("frame generation: the window's buffers are XeSS's, which makes up to {} to a frame here and shows them itself", properties.most);
-            let now = Now { id: 0, slept: None, count: 0, on: false, troubles: 0, trouble: String::new(), first: true, figures: Default::default() };
+            let now = Now { id: 0, last: 0, count: 0, on: false, troubles: 0, trouble: String::new(), first: true, figures: Default::default() };
             Ok((swap.cast().map_err(crate::d3d::err("XeSS's swap chain"))?, Proxy { api, flags, now: RefCell::new(now), fg, xell }))
         }
     }
 
-    fn mark(&self, id: u32, mark: Mark) {
-        // SAFETY: a context of ours.
-        unsafe { (self.api.xell_mark)(self.xell.0, id, mark as u32) };
-    }
-
-    /// Low latency's wait before the frame that comes, once for each.
-    fn sleeps(&self, now: &mut Now) {
-        if now.slept.replace(now.id) == Some(now.id) {
-            return;
-        }
-        let began = std::time::Instant::now();
-        // SAFETY: a context of ours.
-        unsafe { (self.api.xell_sleep)(self.xell.0, now.id) };
-        now.figures.1 += began.elapsed().as_secs_f64() * 1000.0;
+    pub(super) fn latency(&self) -> &Arc<Latency> {
+        &self.xell
     }
 
     fn switch(&self, now: &mut Now, on: bool) -> Result<(), String> {
@@ -390,14 +391,16 @@ impl Proxy {
         }
     }
 
-    /// The next present shows the frame `work` says; none: one that nothing can be made of (a menu, a film, a load).
+    /// The next present shows the frame `work` says, whose number in the markers is `id`; none: one that nothing can be made of (a menu, a film, a load).
     ///
     /// # Safety
     /// `list` is open and draws the window's buffer; the textures are at home, and live until it has run.
-    pub(super) unsafe fn tells(&self, list: &ID3D12GraphicsCommandList7, work: Option<Work>) {
+    pub(super) unsafe fn tells(&self, list: &ID3D12GraphicsCommandList7, id: u64, work: Option<Work>) {
         let now = &mut *self.now.borrow_mut();
-        self.sleeps(now);
-        [Mark::SimulationStart, Mark::SimulationEnd, Mark::SubmitStart].into_iter().for_each(|mark| self.mark(now.id, mark));
+        now.id = id as u32;
+        // (A picture no tick made may have come between two that one did, with a number above the second's: the library wants them to rise.)
+        let work = work.filter(|_| now.id > now.last);
+        now.last = now.last.max(now.id);
         let of = work.and_then(|work| work.inputs.view.filter(|_| work.each > 0).map(|view| (work, view)));
         let Some((work, view)) = of else {
             if let Err(why) = self.switch(now, false) {
@@ -438,7 +441,7 @@ impl Proxy {
             };
             // SAFETY: a context of ours, a description that is there for the call.
             well("its camera", unsafe { (self.api.tell_constants)(self.fg.0, now.id, &constants) })?;
-            now.figures.0[1] += 1;
+            now.figures[1] += 1;
             self.switch(now, true)
         })();
         if let Err(why) = told {
@@ -448,22 +451,17 @@ impl Proxy {
 
     /// Right before the window's present.
     pub(super) fn present_begins(&self) {
-        let now = self.now.borrow();
-        self.mark(now.id, Mark::SubmitEnd);
         // SAFETY: a context of ours.
-        unsafe { (self.api.present_is)(self.fg.0, now.id) };
-        self.mark(now.id, Mark::PresentStart);
+        unsafe { (self.api.present_is)(self.fg.0, self.now.borrow().id) };
     }
 
     /// Right after it: how many pictures there were besides the frame's own.
     pub(super) fn present_ends(&self) -> u32 {
         let now = &mut *self.now.borrow_mut();
-        self.mark(now.id, Mark::PresentEnd);
         let mut shown = Shown::default();
         // SAFETY: a context of ours, a place for the answer.
         let code = unsafe { (self.api.shown)(self.fg.0, &mut shown) };
-        now.id = now.id.wrapping_add(1);
-        now.figures.0[0] += 1;
+        now.figures[0] += 1;
         let made = if now.on { between(code, &shown) } else { Ok(0) };
         match made {
             Err(why) => self.has_trouble(now, why),
@@ -474,10 +472,9 @@ impl Proxy {
                         tracing::info!("frame generation: the first pictures by XeSS: {n} to a frame");
                     }
                 }
-                now.figures.0[2] += u64::from(n) + 1;
+                now.figures[2] += u64::from(n) + 1;
             }
         }
-        self.sleeps(now);
         made_or_none(code, &shown, now.on)
     }
 
@@ -489,14 +486,22 @@ impl Proxy {
     /// For the log's figures.
     pub(super) fn line(&self) -> String {
         let now = &mut *self.now.borrow_mut();
-        let ([presents, told, shown], slept) = std::mem::take(&mut now.figures);
-        format!("XeSS: {presents} presents, {told} with what pictures are made of, {shown} pictures shown by its own count; XeLL waited {:.1} ms each; {}", slept / presents.max(1) as f64, if now.on { "on" } else { "off" })
+        let [presents, told, shown] = std::mem::take(&mut now.figures);
+        format!("XeSS: {presents} presents, {told} with what pictures are made of, {shown} pictures shown by its own count; {}", if now.on { "on" } else { "off" })
     }
 }
 
 impl Drop for Proxy {
     fn drop(&mut self) {
         tracing::info!("frame generation: XeSS's swap chain goes; {}", self.line());
+        // (A tick may just be held back by it. The next one is made only after this one is gone.)
+        super::reflex::by_intel(None);
+        for _ in 0..100 {
+            if Arc::strong_count(&self.xell) == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 }
 

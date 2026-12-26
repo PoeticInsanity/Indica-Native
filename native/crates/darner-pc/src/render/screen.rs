@@ -267,7 +267,7 @@ impl State {
         }
         self.generated.worked = None;
         let intels = self.chain.as_ref().is_some_and(|c| c.intel.is_some());
-        reflex::rests(intels);
+        reflex::by_intel(self.chain.as_ref().and_then(|c| c.intel.as_ref()).map(xess::Proxy::latency));
         // (The menu changes it while the game runs.)
         if let Some(chain) = self.chain.as_mut().filter(|c| c.white > 0.0) {
             chain.white = hdr::white();
@@ -387,7 +387,9 @@ impl State {
             barrier(&list, buffer, now, Use::Shown);
             if let Some(intel) = &chain.intel {
                 let of = inputs.as_ref().zip(plain.as_ref());
-                intel.tells(&list, of.map(|(inputs, plain)| xess::Work { inputs, plain: &plain.0, canvas, each }));
+                // (Its buffers may be new since the frame began.)
+                reflex::by_intel(Some(intel.latency()));
+                intel.tells(&list, reflex::next_present(), of.map(|(inputs, plain)| xess::Work { inputs, plain: &plain.0, canvas, each }));
                 flight.keeps.extend(inputs.as_ref().map(|i| Box::new(i.copies.clone()) as _));
             }
             read
@@ -415,11 +417,11 @@ impl State {
             intel.present_begins();
         }
         let done = chain.present(if through { streamline::on() } else { intels || self.generated.on() });
+        reflex::present_end(marked);
         let by_intel = chain.intel.as_ref().map_or(0, xess::Proxy::present_ends);
         if intels && let Err(why) = &done {
             generate::give_up(generate::Generator::Xess, why.clone());
         }
-        reflex::present_end(marked);
         if through && let Err(why) = &done {
             streamline::retire(why.clone());
         }
