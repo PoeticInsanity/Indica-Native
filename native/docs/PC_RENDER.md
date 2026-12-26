@@ -264,6 +264,9 @@ One of them, `0aa7934094794dbf` (animation graphs, worked out in rounds), does s
 `ROUNDS_ON_RADV`; `card.rs` says which card it is). It is in no pack: a pack knows the card, but not Wine.
 `renewed/rounds.rs` runs it on this PC's card and on WARP against the same sums done by the processor.
 
+Twenty are the sun's ray traced shadows (`RTShadowTrace32*`), which cut leaves out of their cards (`sun_uv_alpha.hlsli`; `renewed/leaves.rs` runs
+that test on this PC's card). They must bind nothing new, or the pack's run on.
+
 ## The files' textures
 
 `files.rs` (the books), `files_card.rs` (memory, textures, the queue that copies), `files_tiles.rs` (how a texture lies in its bytes).

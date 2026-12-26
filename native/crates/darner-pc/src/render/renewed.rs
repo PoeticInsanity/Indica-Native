@@ -13,6 +13,9 @@
 //! * their two filters: the sum of nine values, where their mean was meant, does not fit the atlas's byte;
 //! * the masks of materials: the surface's specular colour by the game's own curve.
 //!
+//! Ours, from `shaders/replace` too:
+//! * the sun's ray traced shadows, twenty programs: leaves are cut out of their cards (`sun_uv_alpha.hlsli`).
+//!
 //! And one that a single kind of PC runs ([`ROUNDS_ON_RADV`]): the program that works out animation graphs in rounds. On AMD cards under
 //! vkd3d-proton RADV can read old values between two rounds, which deforms faces; ours keeps the first 4096 words in group memory. Nobody
 //! has seen the fault on another PC, and the pack's stays there. Its source is beside it in `shaders/programs`.
@@ -26,7 +29,7 @@ use super::desc::Stage;
 const AMD: u32 = 0x1002;
 
 /// Compute programs by hash, each in the forms a pack may have it in.
-static RENEWED: [(u64, &[&[u8]]); 9] = [
+static RENEWED: [(u64, &[&[u8]]); 29] = [
     (0x002e_93a6_cc2a_a355, &[include_bytes!("../../shaders/programs/002e93a6cc2aa355.dxil")]),
     (0x07c9_3bfb_77fe_cebb, &[include_bytes!("../../shaders/programs/07c93bfb77fecebb.dxil")]),
     (0x0e64_f14f_ae06_0d04, &[include_bytes!("../../shaders/programs/0e64f14fae060d04.dxil")]),
@@ -36,6 +39,26 @@ static RENEWED: [(u64, &[&[u8]]); 9] = [
     (0xb1eb_5db3_61c1_0621, &[include_bytes!("../../shaders/programs/b1eb5db361c10621.tabled.dxil"), include_bytes!("../../shaders/programs/b1eb5db361c10621.dxil")]),
     (0xc078_2359_1d4c_66c0, &[include_bytes!("../../shaders/programs/c07823591d4c66c0.tabled.dxil"), include_bytes!("../../shaders/programs/c07823591d4c66c0.dxil")]),
     (0xf0c9_1b4d_2578_f5bf, &[include_bytes!("../../shaders/programs/f0c91b4d2578f5bf.tabled.dxil"), include_bytes!("../../shaders/programs/f0c91b4d2578f5bf.dxil")]),
+    (0x1250_dc06_56b3_c091, &[include_bytes!("../../shaders/programs/1250dc0656b3c091.dxil")]),
+    (0x2219_25bf_9ed4_e06e, &[include_bytes!("../../shaders/programs/221925bf9ed4e06e.dxil")]),
+    (0x22f3_f0f7_4693_bff9, &[include_bytes!("../../shaders/programs/22f3f0f74693bff9.dxil")]),
+    (0x43ce_3255_529b_200a, &[include_bytes!("../../shaders/programs/43ce3255529b200a.dxil")]),
+    (0x534b_3645_dd34_4ab2, &[include_bytes!("../../shaders/programs/534b3645dd344ab2.dxil")]),
+    (0x693d_1d78_7d4a_22eb, &[include_bytes!("../../shaders/programs/693d1d787d4a22eb.dxil")]),
+    (0x7ec1_22fc_9eed_f367, &[include_bytes!("../../shaders/programs/7ec122fc9eedf367.dxil")]),
+    (0x8137_8347_8ebb_80e6, &[include_bytes!("../../shaders/programs/813783478ebb80e6.dxil")]),
+    (0x8816_46f6_29ed_5b13, &[include_bytes!("../../shaders/programs/881646f629ed5b13.dxil")]),
+    (0x9701_445d_b7a7_e2f9, &[include_bytes!("../../shaders/programs/9701445db7a7e2f9.dxil")]),
+    (0x9ad3_5778_22ed_8af2, &[include_bytes!("../../shaders/programs/9ad3577822ed8af2.dxil")]),
+    (0xa41f_0b55_3a07_e79d, &[include_bytes!("../../shaders/programs/a41f0b553a07e79d.dxil")]),
+    (0xa96b_b7e1_9625_fc8d, &[include_bytes!("../../shaders/programs/a96bb7e19625fc8d.dxil")]),
+    (0xb1e1_f8b5_8b12_a8bb, &[include_bytes!("../../shaders/programs/b1e1f8b58b12a8bb.dxil")]),
+    (0xc2d3_fdef_fa83_9418, &[include_bytes!("../../shaders/programs/c2d3fdeffa839418.dxil")]),
+    (0xd50c_03da_6d93_5d87, &[include_bytes!("../../shaders/programs/d50c03da6d935d87.dxil")]),
+    (0xe9c3_9e7e_fe3c_508d, &[include_bytes!("../../shaders/programs/e9c39e7efe3c508d.dxil")]),
+    (0xf656_e96a_62bb_116b, &[include_bytes!("../../shaders/programs/f656e96a62bb116b.dxil")]),
+    (0xfb51_5ca9_5d69_4c18, &[include_bytes!("../../shaders/programs/fb515ca95d694c18.dxil")]),
+    (0xffd9_788b_a9fe_c033, &[include_bytes!("../../shaders/programs/ffd9788ba9fec033.dxil")]),
 ];
 
 /// For AMD cards under Wine alone. (Of the size of a wave it asks nothing: it goes by the group's own numbers, and has no operation on waves.)
@@ -106,6 +129,8 @@ fn on(radv: bool, hash: u64, stage: Stage, code: &[u8]) -> Option<&'static [u8]>
 }
 
 #[cfg(test)]
+mod leaves;
+#[cfg(test)]
 mod rounds;
 #[cfg(test)]
 mod skin;
@@ -133,7 +158,7 @@ mod tests {
     #[test]
     fn a_program_that_traces_takes_no_place_of_one_that_does_not() {
         let tracing: Vec<_> = RENEWED.iter().filter(|(_, forms)| traces(forms[0])).collect();
-        assert_eq!(tracing.len(), 5);
+        assert_eq!(tracing.len(), 25);
         for (hash, forms) in tracing {
             let mut without = forms[0].to_vec();
             let wants = part(&without, b"SFI0").unwrap().as_ptr() as usize - without.as_ptr() as usize;
