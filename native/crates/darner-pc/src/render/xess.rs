@@ -159,7 +159,7 @@ fn folder() -> &'static Result<PathBuf, String> {
 }
 
 /// `darner.exe`, which can fetch them: it leaves word where it is ("..|..", as for `rr/made.rs`), and else is in the folder above this program's.
-fn fetcher() -> Option<PathBuf> {
+pub(super) fn fetcher() -> Option<PathBuf> {
     let said = std::env::var("DARNER_NATIVE_RAW_BY").ok().and_then(|by| Some(PathBuf::from(by.split('|').next()?)));
     let above = || Some(std::env::current_exe().ok()?.parent()?.parent()?.join("darner.exe"));
     said.filter(|exe| exe.is_file()).or_else(|| above().filter(|exe| exe.is_file()))
@@ -172,23 +172,27 @@ pub(crate) fn to_fetch() -> bool {
 
 /// Has them fetched, which takes as long as the download does. The game knows of them from its next start on.
 pub(crate) fn fetch() -> Result<(), String> {
-    fetched_by(&fetcher().ok_or("darner.exe was not found")?, std::time::Duration::from_secs(900))?;
+    fetched_by(&fetcher().ok_or("darner.exe was not found")?, "get-xess", PATIENCE)?;
     files::first(&files::places_of_intels(files::home().as_deref())).map(|_| ()).map_err(|looked| format!("they are not there: {looked}"))
 }
 
-fn fetched_by(exe: &Path, patience: std::time::Duration) -> Result<(), String> {
+/// How long a download may take.
+pub(super) const PATIENCE: std::time::Duration = std::time::Duration::from_secs(900);
+
+/// Has `exe` do `what`, its word for fetching somebody's files.
+pub(super) fn fetched_by(exe: &Path, what: &str, patience: std::time::Duration) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let none = Stdio::null;
     let mut other = Command::new(exe);
-    other.arg("get-xess").stdin(none()).stdout(none()).stderr(none()).creation_flags(CREATE_NO_WINDOW);
+    other.arg(what).stdin(none()).stdout(none()).stderr(none()).creation_flags(CREATE_NO_WINDOW);
     let mut other = other.spawn().map_err(|e| format!("starting {}: {e}", exe.display()))?;
     let since = std::time::Instant::now();
     loop {
         match other.try_wait().map_err(|e| e.to_string())? {
             Some(ended) if ended.success() => return Ok(()),
-            Some(ended) => return Err(format!("`darner get-xess` ended with {ended}")),
+            Some(ended) => return Err(format!("`darner {what}` ended with {ended}")),
             None if since.elapsed() >= patience => {
                 let _ = other.kill();
                 let _ = other.wait();

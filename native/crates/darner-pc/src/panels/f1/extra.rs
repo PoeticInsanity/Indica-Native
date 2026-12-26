@@ -1402,41 +1402,64 @@ pub(super) fn restart() -> bool {
     restart_then(None)
 }
 
-/// Whether Intel's files are on their way ([`fetch_xess_and_restart`]).
-static FETCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Files of somebody else's that a choice in the menu needs, and that `darner.exe` fetches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Files {
+    Amd,
+    Intel,
+}
 
-pub(super) fn fetches_xess() -> bool {
+impl Files {
+    /// The restart that fetches them first.
+    pub(super) const fn restart(self) -> &'static str {
+        match self {
+            Files::Amd => "look.fetch_fsr",
+            Files::Intel => "look.fetch_xess",
+        }
+    }
+
+    pub(super) fn of(restart: &str) -> Option<Files> {
+        [Files::Amd, Files::Intel].into_iter().find(|files| files.restart() == restart)
+    }
+
+    /// Whether that was tried in this run, and nothing came of it.
+    pub(super) fn failed(self) -> bool {
+        FETCH_FAILED[self as usize].load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Whether files are on their way ([`fetch_and_restart`]), and by kind whether that came to nothing.
+static FETCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FETCH_FAILED: [std::sync::atomic::AtomicBool; 2] = [const { std::sync::atomic::AtomicBool::new(false) }; 2];
+
+pub(super) fn fetches() -> bool {
     FETCHING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Whether that was tried in this run, and nothing came of it.
-static FETCH_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub(super) fn xess_fetch_failed() -> bool {
-    FETCH_FAILED.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Has Intel's files for XeSS fetched behind the game and starts it again once they are there. Without them it goes on, and the player is told.
+/// Has the files fetched behind the game and starts it again once they are there. Without them it goes on, and the player is told.
 /// False if there is nobody to do it.
-pub(super) fn fetch_xess_and_restart() -> bool {
+pub(super) fn fetch_and_restart(files: Files) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     if FETCHING.swap(true, Relaxed) {
         return true;
     }
-    let work = || {
-        let said = crate::render::xess::fetch();
+    let work = move || {
+        let (said, name) = match files {
+            Files::Amd => (crate::render::fsr::fetch(), "FSR"),
+            Files::Intel => (crate::render::xess::fetch(), "XeSS"),
+        };
         match &said {
-            Ok(()) => tracing::info!("settings       menu: Intel's files for XeSS were fetched"),
-            Err(why) => tracing::warn!("settings       menu: Intel's files for XeSS were not fetched: {why}"),
+            Ok(()) => tracing::info!("settings       menu: the files for {name} were fetched"),
+            Err(why) => tracing::warn!("settings       menu: the files for {name} were not fetched: {why}"),
         }
-        FETCH_FAILED.store(said.is_err(), Relaxed);
+        FETCH_FAILED[files as usize].store(said.is_err(), Relaxed);
         FETCHING.store(false, Relaxed);
         if said.is_err() || !restart() {
-            let key = if said.is_err() { "look.fetch_xess.failed" } else { "look.save_restart.failed" };
-            crate::panels::lasting_notice("XeSS", crate::panels::f1::base::core::i18n::text(key));
+            let key = if said.is_err() { format!("{}.failed", files.restart()) } else { "look.save_restart.failed".to_owned() };
+            crate::panels::lasting_notice(name, crate::panels::f1::base::core::i18n::text(&key));
         }
     };
-    let begun = std::thread::Builder::new().name("fetches XeSS".into()).spawn(work).is_ok();
+    let begun = std::thread::Builder::new().name("fetches files".into()).spawn(work).is_ok();
     if !begun {
         FETCHING.store(false, Relaxed);
     }

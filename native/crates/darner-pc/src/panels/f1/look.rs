@@ -8,6 +8,7 @@
 //! classic panel is shown instead.
 
 use super::base::ready::not_ready;
+use super::extra::Files;
 use std::sync::Arc;
 #[path = "studio.rs"]
 pub(super) mod studio;
@@ -312,7 +313,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.frames",
         &[
-            ("look.section.generation", &["frame_generation", "frame_generator", "*fetch_xess", "stay_under_screen", "+fg_backend", "+fsr4_int8", "+cutscene_gate", "+movie_gate"]),
+            ("look.section.generation", &["frame_generation", "frame_generator", "*fetch", "stay_under_screen", "+fg_backend", "+fsr4_int8", "+cutscene_gate", "+movie_gate"]),
             ("look.section.compat", &["+mfg_unlocker", "+force_mfg_rtx40"]),
         ],
     ),
@@ -1082,8 +1083,8 @@ fn tabs(s: &State) -> Vec<Tab> {
                             if k == "*text" {
                                 return Some(Item::Text);
                             }
-                            if k == "*fetch_xess" {
-                                return lacks_xess(s).then_some(Item::Restart("look.fetch_xess"));
+                            if k == "*fetch" {
+                                return lacks(s).map(|files| Item::Restart(files.restart()));
                             }
                             if k == "*heap" {
                                 return Some(Item::Heap);
@@ -1773,15 +1774,25 @@ fn pick(s: &mut State, entry: Option<Entry>, armed: bool) {
     }
 }
 
-/// Whether XeSS is picked and Intel's files are still to be fetched for it.
-fn lacks_xess(s: &State) -> bool {
-    opt_of(s, "frame_generator").and_then(value_of) == Some(5.0) && crate::render::xess::to_fetch()
+/// The files that what is picked for frame generation needs and that are still to be fetched.
+fn lacks(s: &State) -> Option<Files> {
+    let picked = opt_of(s, "frame_generator").and_then(value_of);
+    if picked == Some(2.0) && crate::render::fsr::to_fetch() {
+        Some(Files::Amd)
+    } else if picked == Some(5.0) && crate::render::xess::to_fetch() {
+        Some(Files::Intel)
+    } else {
+        None
+    }
 }
 
-/// The restart an entry stands for. Who picks XeSS and takes the usual one wants its files as well (one player restarted, and had none); once they
-/// could not be fetched, the usual one is the usual one again.
-fn restart_of(key: &'static str, lacks_xess: bool, failed: bool) -> &'static str {
-    if key == "look.save_restart" && lacks_xess && !failed { "look.fetch_xess" } else { key }
+/// The restart an entry stands for. Who picks FSR or XeSS and takes the usual one wants its files as well (one player restarted, and had none);
+/// once they could not be fetched, the usual one is the usual one again.
+fn restart_of(key: &'static str, lacks: Option<Files>, failed: fn(Files) -> bool) -> &'static str {
+    match lacks {
+        Some(files) if key == "look.save_restart" && !failed(files) => files.restart(),
+        _ => key,
+    }
 }
 
 /// Does what the action's old button did; `armed`: a restart was pressed once already.
@@ -1791,7 +1802,7 @@ fn run_action(s: &mut State, item: Item, armed: bool) {
         return;
     }
     let item = match item {
-        Item::Restart(key) => Item::Restart(restart_of(key, lacks_xess(s), super::extra::xess_fetch_failed())),
+        Item::Restart(key) => Item::Restart(restart_of(key, lacks(s), Files::failed)),
         other => other,
     };
     match item {
@@ -1799,20 +1810,20 @@ fn run_action(s: &mut State, item: Item, armed: bool) {
         Item::Import => s.menu.note = Some(super::share::start_import(s)),
         Item::ExportControls => s.menu.note = Some(super::share::export_controls(s)),
         Item::ImportControls => s.menu.note = Some(super::share::start_import_controls(s)),
-        Item::Restart("look.fetch_xess") if super::extra::fetches_xess() => s.menu.note = Some(t("look.fetch_xess.running").to_owned()),
+        Item::Restart(key) if Files::of(key).is_some() && super::extra::fetches() => s.menu.note = Some(t(&format!("{key}.running")).to_owned()),
         Item::Restart(key) if !armed => s.menu.note = Some(t(&format!("{key}.again")).to_owned()),
         Item::Restart(key) => {
             let done = match key {
-                "look.preload" => super::extra::restart_to_preload(),
-                "look.clear_shaders" => super::extra::restart_to_clear_shaders(),
-                "look.fetch_xess" => {
+                key if let Some(files) = Files::of(key) => {
                     super::tools::save_now(s);
-                    let begun = super::extra::fetch_xess_and_restart();
+                    let begun = super::extra::fetch_and_restart(files);
                     if begun {
-                        s.menu.note = Some(t("look.fetch_xess.running").to_owned());
+                        s.menu.note = Some(t(&format!("{key}.running")).to_owned());
                     }
                     begun
                 }
+                "look.preload" => super::extra::restart_to_preload(),
+                "look.clear_shaders" => super::extra::restart_to_clear_shaders(),
                 "look.save_restart" => {
                     super::tools::save_now(s);
                     super::extra::restart()
@@ -2533,7 +2544,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     let subject = if s.menu.look.bar.is_some() { bar_subject(s) } else { list.get(at).copied() };
     let armed = match subject {
         Some(Item::Restart(key)) => {
-            let key = restart_of(key, lacks_xess(s), super::extra::xess_fetch_failed());
+            let key = restart_of(key, lacks(s), Files::failed);
             s.menu.note.as_deref() == Some(t(&format!("{key}.again")))
         }
         Some(Item::ResetControls) => s.menu.note.as_deref() == Some(t("look.reset_controls.again")),
@@ -4399,14 +4410,18 @@ fn text_box_view(s: &State) -> Option<dmenu::TextBox> {
 
 #[cfg(test)]
 mod memory_tests {
-    use super::{memory_full, restart_of};
+    use super::{Files, memory_full, restart_of};
 
     #[test]
-    fn the_usual_restart_fetches_xess_where_that_is_picked_and_not_there() {
-        assert_eq!(restart_of("look.save_restart", true, false), "look.fetch_xess");
-        assert_eq!(restart_of("look.save_restart", true, true), "look.save_restart");
-        assert_eq!(restart_of("look.save_restart", false, false), "look.save_restart");
-        assert_eq!(restart_of("look.clear_shaders", true, false), "look.clear_shaders");
+    fn the_usual_restart_fetches_the_files_what_is_picked_needs() {
+        for files in [Files::Amd, Files::Intel] {
+            assert_eq!(restart_of("look.save_restart", Some(files), |_| false), files.restart());
+            assert_eq!(restart_of("look.save_restart", Some(files), |_| true), "look.save_restart");
+            assert_eq!(restart_of("look.clear_shaders", Some(files), |_| false), "look.clear_shaders");
+            assert_eq!(Files::of(files.restart()), Some(files));
+        }
+        assert_eq!(restart_of("look.save_restart", None, |_| false), "look.save_restart");
+        assert_eq!(Files::of("look.save_restart"), None);
     }
 
     #[test]
