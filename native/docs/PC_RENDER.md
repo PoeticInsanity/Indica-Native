@@ -266,6 +266,17 @@ One of them, `0aa7934094794dbf` (animation graphs, worked out in rounds), does s
 `ROUNDS_ON_RADV`; `card.rs` says which card it is). It is in no pack: a pack knows the card, but not Wine.
 `renewed/rounds.rs` runs it on this PC's card and on WARP against the same sums done by the processor.
 
+### Textures nobody writes
+
+The engine gives up few of the textures it draws into: what the map, a photograph or a lamp in some room once needed keeps its memory. In long sessions of
+players their number grows (1268 MiB after five minutes, 1794 after 95 on a card with 6 GB). The log's line of the textures says how many nobody wrote for
+3,600 frames and which sizes have most of it (`stale.rs`), and how much is surely over with: another one was written since in the same memory of the engine's,
+or it is as large as the pictures of a frame and none of them. The others may be read without being written, as maps of shadows are.
+
+Nothing is done about them so far. With one player long frames became more the fuller the card was (0.3 in five seconds at nine tenths of its limit, 2.6 above
+it); with another neither they nor the time for a frame did, up to 1.08 of it. To let these textures count least for Windows (`SetResidencyPriority`) is
+written and tried in tests (tag `wip-stale`), and waits for a log that shows how much there is of them.
+
 ## The files' textures
 
 `files.rs` (the books), `files_card.rs` (memory, textures, the queue that copies), `files_tiles.rs` (how a texture lies in its bytes).
