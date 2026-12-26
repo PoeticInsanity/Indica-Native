@@ -997,6 +997,8 @@
         "look.start.thin.label": "Thin lists",
         "look.start.vehicle_auto_center.about": "The camera turns back behind the vehicle after the mouse moves it.",
         "look.start.vehicle_auto_center.label": "VEHICLE AUTO-CENTER",
+        "look.start.view_key.about": "The F7 key switches between first and third person. OFF: the key does nothing; First-person view and the controller buttons still switch it. Changes at once.",
+        "look.start.view_key.label": "F7 CHANGES THE VIEW",
         "look.start.view_notice.about": "The words at the bottom of the screen that name the view when it changes between first and third person (F7 or a controller button). HIDDEN: the view changes without them. Changes at once.",
         "look.start.view_notice.label": "VIEW CHANGE NOTICE",
         "look.start.vignette.about": "Off: the picture's vignette is left out. Shaders are translated again, once.",

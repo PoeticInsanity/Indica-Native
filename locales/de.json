@@ -960,6 +960,8 @@
         "look.start.thin.label": "Dünne Listen",
         "look.start.vehicle_auto_center.about": "Die Kamera dreht nach Mausbewegung zurück hinter das Fahrzeug.",
         "look.start.vehicle_auto_center.label": "Kamera beim Fahren automatisch zentrieren",
+        "look.start.view_key.about": "Die Taste F7 wechselt zwischen Ego- und Verfolgerperspektive. AUS: Die Taste tut nichts; die Zeile für die Ego-Ansicht und die Controller-Tasten wechseln sie weiterhin. Wirkt sofort.",
+        "look.start.view_key.label": "F7 wechselt die Ansicht",
         "look.start.view_notice.about": "Der Text unten im Bild, der beim Wechsel zwischen Ego- und Verfolgerperspektive (F7 oder eine Controller-Taste) die neue Ansicht nennt. AUSGEBLENDET: Die Ansicht wechselt ohne Hinweis. Wirkt sofort.",
         "look.start.view_notice.label": "Hinweis beim Ansichtswechsel",
         "look.start.vignette.about": "Aus: die Vignette des Bildes entfällt. Shader werden einmal neu übersetzt.",

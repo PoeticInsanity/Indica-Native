@@ -476,6 +476,7 @@ and for the RTX 20 and 30 `mods.rs`, which loads the other maker's file only whe
 | --- | --- | --- |
 | First-person view | `first_person` | works |
 | VIEW CHANGE NOTICE | menu `view_notice` | works |
+| F7 CHANGES THE VIEW | menu `view_key` | works (at once; the controller's buttons and the row above go on) |
 | First-person FOV on foot | `first_person_fov` | works |
 | First-person FOV in vehicles | `first_person_vehicle_fov` | to be tested |
 | Third-person FOV on foot | `third_person_fov` | to be tested |

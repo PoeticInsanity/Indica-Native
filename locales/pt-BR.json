@@ -956,6 +956,8 @@
         "look.start.thin.label": "Listas finas",
         "look.start.vehicle_auto_center.about": "A câmera volta para trás do veículo depois que o mouse a move.",
         "look.start.vehicle_auto_center.label": "Centralizar a câmera ao dirigir",
+        "look.start.view_key.about": "A tecla F7 alterna entre primeira e terceira pessoa. DESLIGADO: a tecla não faz nada; a opção de visão em primeira pessoa e os botões do controle continuam funcionando. Vale na hora.",
+        "look.start.view_key.label": "F7 muda a visão",
         "look.start.view_notice.about": "O texto na parte de baixo da tela que informa a visão ao alternar entre primeira e terceira pessoa (F7 ou um botão do controle). OCULTO: a visão muda sem aviso. Vale na hora.",
         "look.start.view_notice.label": "Aviso de mudança de visão",
         "look.start.vignette.about": "Desligado: a vinheta da imagem é retirada. Os shaders são traduzidos de novo, uma vez.",

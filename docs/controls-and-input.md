@@ -375,7 +375,7 @@ Darner reads controllers one of two ways, and `play.log` says which (`host pads:
 | **F4** | Shows or hides the FPS line at the top (FPS and, with frame generation, FG), until the next start; F1 > Display and info > FPS at the top sets whether it shows at start. |
 | **F5** | With mouse and keyboard: keys act as on foot at the wheel, until pressed again (section 1). |
 | **F6** | With mouse and keyboard: captures or releases the mouse. |
-| **F7** | First / third person (also Create + touchpad click). Game build b99f876b only. |
+| **F7** | First / third person (also Create + touchpad click). F1 > Controls > `F7 changes the view` Off leaves the key alone. Game build b99f876b only. |
 | **F8** | With mouse and keyboard: vehicle camera auto-center on or off. |
 | **F9** | Cycles the performance panel: small, medium, off. In the Darner layout with mouse and keyboard on, F9 captures or releases the mouse instead. |
 

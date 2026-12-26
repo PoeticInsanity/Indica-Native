@@ -610,6 +610,17 @@ pub(crate) fn words_for_the_view(first: bool) -> Option<&'static str> {
     SAYS_THE_VIEW.load(Acquire).then_some(if first { "First person" } else { "Third person" })
 }
 
+/// Whether F7 changes the view.
+static F7: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn let_f7(on: bool) {
+    F7.store(on, Release);
+}
+
+pub(crate) fn f7_counts() -> bool {
+    F7.load(Acquire)
+}
+
 /// The player looks through the eyes of the person played, or does not any more; the file keeps it.
 pub fn change_first_person() {
     let on = !engine::first_person::on();

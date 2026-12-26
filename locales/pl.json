@@ -956,6 +956,8 @@
         "look.start.thin.label": "Cienkie listy",
         "look.start.vehicle_auto_center.about": "Kamera wraca za pojazd po obróceniu jej myszą.",
         "look.start.vehicle_auto_center.label": "Automatyczne centrowanie kamery w pojeździe",
+        "look.start.view_key.about": "Klawisz F7 przełącza między pierwszą a trzecią osobą. WYŁ.: klawisz nic nie robi; opcja widoku z pierwszej osoby i przyciski kontrolera nadal działają. Działa od razu.",
+        "look.start.view_key.label": "F7 zmienia widok",
         "look.start.view_notice.about": "Napis u dołu ekranu, który podaje widok po przełączeniu między pierwszą a trzecią osobą (F7 lub przycisk kontrolera). UKRYTE: widok zmienia się bez napisu. Działa od razu.",
         "look.start.view_notice.label": "Komunikat o zmianie widoku",
         "look.start.vignette.about": "Wył.: winieta obrazu zostaje pominięta. Shadery są tłumaczone ponownie, raz.",

@@ -957,6 +957,8 @@
         "look.start.thin.label": "Liste sottili",
         "look.start.vehicle_auto_center.about": "La telecamera torna dietro al veicolo dopo che il mouse l'ha spostata.",
         "look.start.vehicle_auto_center.label": "Centra automaticamente la telecamera in guida",
+        "look.start.view_key.about": "Il tasto F7 passa dalla prima alla terza persona e viceversa. NO: il tasto non fa nulla; l'opzione della visuale in prima persona e i pulsanti del controller funzionano ancora. Ha effetto subito.",
+        "look.start.view_key.label": "F7 cambia la visuale",
         "look.start.view_notice.about": "Il testo in basso sullo schermo che indica la visuale quando si passa tra prima e terza persona (F7 o un pulsante del controller). NASCOSTO: la visuale cambia senza avviso. Ha effetto subito.",
         "look.start.view_notice.label": "Avviso al cambio di visuale",
         "look.start.vignette.about": "Off: la vignettatura dell'immagine è tolta. Gli shader vengono tradotti di nuovo, una volta.",
