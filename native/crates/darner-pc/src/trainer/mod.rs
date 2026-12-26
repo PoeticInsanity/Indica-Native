@@ -1424,6 +1424,52 @@ struct Landing {
     ground: Option<(f32, Instant)>,
     /// Where it was put last.
     held: Option<[f32; 3]>,
+    /// Since when it waits for the map or the pause menu to be closed.
+    waits: Option<Instant>,
+}
+
+impl Landing {
+    /// Whether it has to wait at `now`, as the world stands still (`still`). The time it waited is none of the time it takes.
+    fn wait(&mut self, still: bool, now: Instant) -> bool {
+        if still {
+            self.waits.get_or_insert(now);
+        } else if let Some(since) = self.waits.take() {
+            let waited = now.duration_since(since);
+            self.started += waited;
+            self.step_at += waited;
+            if let Some((_, found)) = &mut self.ground {
+                *found += waited;
+            }
+        }
+        still
+    }
+}
+
+/// How long after the map or the pause menu the world counts as standing still.
+const AFTER_PAUSE: Duration = Duration::from_millis(500);
+/// Updates so far apart had something between them: the title may not run its scripts at all while it is paused.
+const NO_UPDATES: Duration = Duration::from_millis(250);
+
+/// Whether the world stands still at `now`, or did until a moment ago. `shown`: the map or the pause menu is open.
+fn stands_still(t: &mut Thread, shown: bool, now: Instant) -> bool {
+    let apart = t.ticked.replace(now).is_some_and(|last| now.duration_since(last) >= NO_UPDATES);
+    if shown || apart {
+        t.paused_at = Some(now);
+    }
+    t.paused_at.is_some_and(|at| now.duration_since(at) < AFTER_PAUSE)
+}
+
+/// The actions that put the player somewhere else.
+fn moves() -> u128 {
+    ACTIONS.iter().enumerate().filter(|(_, d)| d.section == Section::Teleport && !d.toggle && d.key != "save_position").fold(0, |m, (i, _)| m | 1 << i)
+}
+
+/// Of the actions `asked` for, those to run now, and those for later: nobody is put somewhere else while the world stands still behind the map or the
+/// pause menu. (A key for it can be pressed there. A player's game ended several times just as the map closed, and only when they had teleported; that
+/// this was the reason is not proven.)
+fn now_and_later(asked: u128, still: bool) -> (u128, u128) {
+    let later = if still { asked & moves() } else { 0 };
+    (asked & !later, later)
 }
 
 /// Heights tried while the ground loads, and how long each.
@@ -1437,6 +1483,11 @@ struct Thread {
     done: u128,
     sticky_at: Option<Instant>,
     landing: Option<Landing>,
+    /// When the map or the pause menu was seen open last, and the actions that wait for its end.
+    paused_at: Option<Instant>,
+    waiting: u128,
+    /// The update before this one.
+    ticked: Option<Instant>,
     back: Option<[f32; 3]>,
     weather_seen: u32,
     weather_check: Option<Instant>,
@@ -1496,6 +1547,13 @@ pub(crate) fn tick() {
     hold_waves();
     hold_sea();
     let t = guard.get_or_insert_with(Thread::default);
+    let still = stands_still(t, darner_input::paused(), Instant::now());
+    let (asked, later) = now_and_later(asked, still);
+    if later & !t.waiting != 0 {
+        tracing::info!("trainer: a teleport waits for the map or the pause menu to be closed");
+    }
+    t.waiting = later;
+    ASKED.with(|b| *b |= later);
     (|mut t: &mut Thread| {
         if on == 0 && t.done == 0 && asked == 0 && t.landing.is_none() && WEATHER.load(Ordering::Relaxed) == 0 && t.more.idle() && t.spawning.is_none() && t.untrack.is_none() && spawn == 0 && give == 0 && !loadout && pick == usize::MAX {
             return;
@@ -1547,10 +1605,10 @@ pub(crate) fn tick() {
                 restore(d.key, &c, on);
             }
         }
-        if on >> idx("auto_waypoint") & 1 == 1 {
-            auto_waypoint(&mut t, &c);
-        } else {
+        if on >> idx("auto_waypoint") & 1 == 0 {
             t.waypoint_seen = None;
+        } else if !still {
+            auto_waypoint(&mut t, &c);
         }
         t.done = on;
         more::frame(&mut t.more, &c, on, now);
@@ -1561,7 +1619,9 @@ pub(crate) fn tick() {
             set_weather(&mut t, pick);
         }
         hold_weather(&mut t, now);
-        landing_step(&mut t, now);
+        if !t.landing.as_mut().is_some_and(|l| l.wait(still, now)) {
+            landing_step(&mut t, now);
+        }
     })(t);
 }
 
@@ -1880,7 +1940,7 @@ fn start_landing(t: &mut Thread, c: &Ctx, x: f32, y: f32) -> &'static str {
     let now = Instant::now();
     tracing::info!(from = format_args!("{:.0} {:.0}", home[0], home[1]), to = format_args!("{x:.0} {y:.0}"), car = c.veh.is_some(), "trainer: a teleport begins");
     ent(N::FreezeEntityPosition, e, &[1]);
-    t.landing = Some(Landing { e, car: c.veh.is_some(), x, y, home, started: now, step: 0, step_at: now, ground: None, held: None });
+    t.landing = Some(Landing { e, car: c.veh.is_some(), x, y, home, started: now, step: 0, step_at: now, ground: None, held: None, waits: None });
     "trainer.done.teleporting"
 }
 
@@ -2501,6 +2561,39 @@ mod tests {
         assert!(must_put(Some(at), at, None));
         // The ground is found a little higher.
         assert!(must_put(Some([120.0, -340.0, 6.0]), [120.0, -340.0, 6.4], Some([120.0, -340.0, 6.0])));
+    }
+
+    #[test]
+    fn a_teleport_waits_until_the_world_goes_on() {
+        let bit = |key: &str| 1u128 << idx(key);
+        let asked = bit("waypoint") | bit("go_back") | bit("heal") | bit("save_position");
+        assert_eq!(now_and_later(asked, false), (asked, 0));
+        assert_eq!(now_and_later(asked, true), (bit("heal") | bit("save_position"), bit("waypoint") | bit("go_back")));
+        for key in ["waypoint", "objective", "nearest_road", "nearest_vehicle", "forward_5", "go_back", "load_position"] {
+            assert_eq!(now_and_later(bit(key), true), (0, bit(key)), "{key}");
+        }
+        assert_eq!(moves().count_ones(), 7);
+
+        // The map is open, or no script ran for a while; and a moment longer.
+        let begun = Instant::now();
+        let at = |ms: u64| begun + Duration::from_millis(ms);
+        let mut t = Thread::default();
+        for (ms, shown, still) in [(0, false, false), (16, false, false), (32, true, true), (48, false, true), (290, false, true), (531, false, true), (540, false, false),
+            (9000, false, true), (9200, false, true), (9400, false, true), (9510, false, false)] {
+            assert_eq!(stands_still(&mut t, shown, at(ms)), still, "{ms}");
+        }
+
+        // One that has begun: the time behind the map is none of its own.
+        let mut l = Landing {
+            e: [1, 2], car: false, x: 0.0, y: 0.0, home: [0.0; 3], started: begun, step: 1, step_at: at(100), ground: Some((5.0, at(200))), held: None, waits: None,
+        };
+        assert!(!l.wait(false, at(300)));
+        assert_eq!((l.started, l.step_at), (begun, at(100)));
+        assert!(l.wait(true, at(400)) && l.wait(true, at(20_000)));
+        assert!(!l.wait(false, at(30_400)));
+        assert_eq!((l.started, l.step_at, l.ground), (at(30_000), at(30_100), Some((5.0, at(30_200)))));
+        assert!(!l.wait(false, at(30_500)));
+        assert_eq!(l.started, at(30_000));
     }
 
     #[test]
