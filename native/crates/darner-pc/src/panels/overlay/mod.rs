@@ -240,6 +240,21 @@ impl Facts {
                 rows.push(metric("GAME RAM", format!("{:.1} GB", gigabytes(m.game)), theme::TEXT));
                 rows.push(small("COMMIT", format!("{:.1} GB", gigabytes(m.committed)), theme::MUTED));
             }
+            let cache = crate::render::host_cache::stats();
+            if cache.limit > 0 || cache.used > 0 || cache.entries > 0 {
+                let pct = if cache.limit > 0 { (cache.used.saturating_mul(100) / cache.limit).min(100) } else { 0 };
+                let value = format!("{:.2}/{:.2} GB ({pct}%)", gigabytes(cache.used), gigabytes(cache.limit));
+                let colour = if cache.limit == 0 { theme::MUTED } else if pct >= 90 { theme::AMBER } else { theme::TEXT };
+                rows.push(metric("RAM CACHE", value, colour));
+                let saved = if cache.saved >= 1 << 30 { format!("{:.1} GB", gigabytes(cache.saved)) } else { format!("{} MiB", cache.saved >> 20) };
+                let restores = if cache.restores >= 10_000 { format!("{}k", cache.restores / 1000) } else { cache.restores.to_string() };
+                let errors = if cache.errors > 0 { format!(" · {} ERR", cache.errors) } else { String::new() };
+                rows.push(small("CACHE SAVED", format!("{saved} · {restores} restores{errors}"), if cache.errors > 0 { theme::AMBER } else { theme::MUTED }));
+                if cache.captures > 0 || cache.expired > 0 {
+                    let late = if cache.expired_asked > 0 { format!(" · {} late", cache.expired_asked) } else { String::new() };
+                    rows.push(small("CACHE KEPT", format!("{} captured · {} expired{late}", cache.captures, cache.expired), theme::MUTED));
+                }
+            }
             if let Some([own, beside]) = self.card {
                 let of = |[used, given]: [u64; 2]| format!("{:.1}/{:.1} GB", gigabytes(used), gigabytes(given));
                 // (What only stays for later goes as soon as anything needs the room: with it alone the card is not full.)
