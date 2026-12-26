@@ -35,7 +35,7 @@
 //! and a window's beginning is no multiple of 12. So the windows can begin one or two granules earlier as well ([`Space::on_twelve`]): a
 //! granule is 4 bytes more than a multiple of 12, and one of the three fits.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
@@ -88,6 +88,8 @@ const BLOCK: u16 = NAMED - 1;
 pub(crate) const SHORT: u64 = 0x7fff_0000;
 /// `MEM_TOP_DOWN`: from the highest free addresses on (low ones are what the title gets for its own 32-bit requests).
 const MEM_TOP_DOWN: u32 = 0x10_0000;
+/// We leave alone what lies below this.
+const LOWEST: u64 = 256 << 20;
 /// How much of them we ask for, the first that is to be had.
 const SECOND: [u64; 5] = [1 << 30, 768 << 20, 512 << 20, 256 << 20, 128 << 20];
 
@@ -378,10 +380,24 @@ pub(super) fn buffer_desc(bytes: u64, flags: D3D12_RESOURCE_FLAGS) -> D3D12_RESO
     }
 }
 
+/// The stretch [`keep_low`] took, until there is a space for it.
+static TAKEN: Mutex<Option<Second>> = Mutex::new(None);
+
+/// Takes the low addresses as the program begins. Where Windows deals addresses out from the lowest on (a PC on which its randomizing of them is
+/// switched off), all that drivers and the engine take while the game starts lies there, and nothing is left when the renderer asks.
+pub(crate) fn keep_low() {
+    *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = low_addresses();
+}
+
 /// Takes a stretch of low addresses out of the process: nobody else is given them as long as it lives.
 #[cfg(not(test))]
 fn second() -> Option<Second> {
-    low_addresses()
+    let taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let found = taken.or_else(low_addresses);
+    if found.is_none() {
+        tracing::error!("PC renderer: no low addresses are to be had: {}", who_has(LOWEST, SHORT));
+    }
+    found
 }
 
 /// The same for tests, of which many have a space at the same time, more than there are low addresses for: it waits until one of them is through.
@@ -397,10 +413,37 @@ fn second() -> Option<Second> {
     }
 }
 
+/// How much of the addresses between these two is free, how much of it in one piece, and what lies in the rest: the largest, for the log.
+fn who_has(from: u64, to: u64) -> String {
+    const MIB: u64 = 1 << 20;
+    let (mut free, mut most, mut others) = (0, 0, BTreeMap::<u64, (u64, u32)>::new());
+    let mut at = from;
+    while at < to {
+        let mut m = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: a plain query into our own structure.
+        if unsafe { VirtualQuery(Some(at as *const _), &mut m, size_of_val(&m)) } == 0 {
+            break;
+        }
+        let end = (m.BaseAddress as u64 + m.RegionSize as u64).min(to);
+        if m.State == MEM_FREE {
+            (free, most) = (free + (end - at), most.max(end - at));
+        } else {
+            others.entry(m.AllocationBase as u64).or_insert((0, m.Type.0)).0 += end - at;
+        }
+        at = end.max(at + 1);
+    }
+    let count = others.len();
+    let mut others: Vec<_> = others.into_iter().collect();
+    others.sort_by_key(|&(_, (bytes, _))| std::cmp::Reverse(bytes));
+    let kind = |of: u32| if of == MEM_IMAGE.0 { "a program" } else if of == MEM_MAPPED.0 { "a file" } else { "memory" };
+    let largest: Vec<_> = others.iter().take(6).map(|&(at, (bytes, of))| format!("{} MiB at {at:#x} ({})", bytes / MIB, kind(of))).collect();
+    format!("{} MiB of {} are free, {} in one piece; {count} others have the rest: {}", free / MIB, (to - from) / MIB, most / MIB, largest.join(", "))
+}
+
 fn low_addresses() -> Option<Second> {
     for bytes in SECOND {
         let mut within =
-            MEM_ADDRESS_REQUIREMENTS { LowestStartingAddress: (256 << 20) as *mut _, HighestEndingAddress: (SHORT - 1) as *mut _, Alignment: 0 };
+            MEM_ADDRESS_REQUIREMENTS { LowestStartingAddress: LOWEST as *mut _, HighestEndingAddress: (SHORT - 1) as *mut _, Alignment: 0 };
         let mut parameter = MEM_EXTENDED_PARAMETER::default();
         parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements.0 as u64;
         parameter.Anonymous2.Pointer = (&raw mut within).cast();
@@ -1750,6 +1793,18 @@ mod tests {
     /// Different bytes for every place: a command that takes a wrong one must not find the same.
     fn bytes_of(n: usize, len: u32) -> Vec<u8> {
         (0..len).map(|i| (i.wrapping_mul(31).wrapping_add(n as u32 * 0x9e37) >> 3) as u8 ^ n as u8).collect()
+    }
+
+    #[test]
+    fn the_log_names_who_has_the_low_addresses() {
+        const BYTES: u64 = 8 << 20;
+        // SAFETY: a plain reservation, which goes again below.
+        let at = unsafe { VirtualAlloc(None, BYTES as usize, MEM_RESERVE, PAGE_NOACCESS) } as u64;
+        assert_ne!(at, 0);
+        assert_eq!(who_has(at, at + BYTES), format!("0 MiB of 8 are free, 0 in one piece; 1 others have the rest: 8 MiB at {at:#x} (memory)"));
+        // SAFETY: the reservation above, with nothing in it.
+        unsafe { VirtualFree(at as *mut _, 0, MEM_RELEASE) }.unwrap();
+        assert!(who_has(LOWEST, SHORT).contains("MiB of 1791 are free"), "{}", who_has(LOWEST, SHORT));
     }
 
     #[test]

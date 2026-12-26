@@ -197,7 +197,9 @@ six frames after the last one went (frames that count, see below). It is card me
 64 MiB, 2.1 ms for the title's gigabyte. One such question for each word a queue waits for, under a lock, brought the game from 50 to 10 frames a
 second. `files::word` reads one without asking.
 
-The programs name constants by an address below 2 GiB. Constants above get a second, short address that shows the same memory.
+The programs name constants by an address below 2 GiB. Constants above get a second, short address that shows the same memory. The stretch for those is
+taken as the program begins (`space::keep_low`): where Windows deals addresses out from the lowest on, a PC on which its randomizing of them is switched
+off, the drivers and the engine fill it while the game starts. If there is none, the log says what lies there.
 
 The space spans 47 bits; only stretches that hold something are reserved. A view must begin at a multiple of its element, counted from its buffer's
 beginning. That is given by where the buffers begin for all elements but one: **texels of 12 bytes** (three floats). For those there are more windows

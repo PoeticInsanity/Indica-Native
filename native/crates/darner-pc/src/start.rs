@@ -19,6 +19,8 @@ use crate::{achievements, advice, engine, impulse, mods, online, panels, player,
 /// Everything of ours is in place when this comes back: with where the thread goes on, at the engine's own entry point. If the game cannot start, the
 /// process ends here and says why.
 pub fn begin() -> usize {
+    // (Before anybody else is given an address.)
+    render::space::keep_low();
     darner_core::logging::init();
     tracing::info!("the game's PC version, build {}", option_env!("DARNER_BUILD_ID").unwrap_or("dev"));
     let why = match std::panic::catch_unwind(set_up) {
