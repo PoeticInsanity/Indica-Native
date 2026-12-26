@@ -191,9 +191,15 @@ impl Tried {
 
 /// Whether the card reads ordinary memory otherwise than the processor wrote it. (An NVIDIA card under Wine had 19 of 4096 pages as they were before,
 /// others at every start. Dispatches took their sizes from such memory, and it hung.) Only asked under Wine.
+///
+/// An NVIDIA card is not even asked there: one had 188, 2304, 17, 0, 124 and 76 pages wrong in six starts, so that none in a try says nothing.
 pub(super) fn ordinary_is_wrong(device: &ID3D12Device) -> bool {
     if !crate::panels::on_wine() {
         return false;
+    }
+    if never_sure(super::figures::card_ids().map(|(maker, ..)| maker)) {
+        tracing::info!("PC renderer: the frames' data does not go to ordinary memory: under Wine an NVIDIA card does not always read that right");
+        return true;
     }
     match tried(device, cvv::ORDINARY, BYTES) {
         Ok((first, _)) if first.whole < first.pages => {
@@ -206,6 +212,11 @@ pub(super) fn ordinary_is_wrong(device: &ID3D12Device) -> bool {
             false
         }
     }
+}
+
+/// Whether one try that went well says nothing about a card of this maker's under Wine.
+fn never_sure(maker: Option<u32>) -> bool {
+    maker == Some(super::driver_profile::NVIDIA)
 }
 
 /// Makes `bytes` of one kind of memory, writes there, and lets the card copy it from both.
@@ -360,6 +371,12 @@ mod tests {
                 None => std::thread::yield_now(),
             }
         }
+    }
+
+    #[test]
+    fn a_try_that_went_well_is_not_enough_for_an_nvidia_card() {
+        assert!(never_sure(Some(0x10de)));
+        assert!(!never_sure(Some(0x1002)) && !never_sure(Some(0x8086)) && !never_sure(None));
     }
 
     #[test]
