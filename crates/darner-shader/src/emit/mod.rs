@@ -169,8 +169,17 @@ pub(crate) struct SampleCycle {
     pub frame_sgpr: u8,
 }
 
+static NO_RR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_no_rr() {
+    NO_RR.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// `DARNER_RR=1`: Ray Reconstruction is active.
-pub(crate) fn rr_enabled() -> bool {
+pub fn rr_enabled() -> bool {
+    if NO_RR.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
     static RR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *RR.get_or_init(|| std::env::var_os("DARNER_RR").is_some_and(|v| v == "1"))
 }

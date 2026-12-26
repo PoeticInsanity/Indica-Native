@@ -182,6 +182,7 @@ pub fn set_card(card: Card) {
     emit::set_view_heap_limit(LAST_VIEW);
     emit::set_view_title_limit(NULL_VIEW);
     emit::set_no_root_lists();
+    emit::set_no_rr();
     emit::set_host_nvidia(card.nvidia);
     emit::set_host_amd(card.amd);
     emit::set_radeon(card.amd.then_some(if card.rdna2 { emit::Radeon::Rdna2 } else { emit::Radeon::Later }));
