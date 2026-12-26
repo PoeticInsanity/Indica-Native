@@ -58,7 +58,7 @@ struct State {
     /// Why nothing of what stands in the file counts.
     unread: Option<String>,
     /// What was turned off because the card was lost with it, and what to say of that.
-    turned_off: Option<(&'static str, String)>,
+    turned_off: Option<(Vec<&'static str>, String)>,
     opts: Vec<Opt>,
     /// The size of the pictures the engine makes, once its first settings are current.
     output: Option<(u32, u32)>,
@@ -296,15 +296,21 @@ fn loss(path: &Path) -> PathBuf {
     path.with_file_name("lost-with.txt")
 }
 
-/// The card's device is gone, and this option, which is on or raised, may be why: the next start turns it off, or has it at its default where it has no
-/// "off". (The program ends now.)
-pub(crate) fn off_after_loss(key: &str) {
+/// The card's device is gone, and an option that is on or raised may be why: the next start turns it off, or has it at its default where it has no
+/// "off". Each of `rows` names some that go together, and only those of the first row with one that is on or raised count. (The program ends now.)
+pub(crate) fn off_after_loss(rows: &[&str]) {
     // (Whoever has the settings now may never give them back.)
     let Some(path) = STATE.try_lock().ok().and_then(|s| s.as_ref().map(|s| loss(&s.path))) else { return };
-    match std::fs::write(&path, key) {
-        Ok(()) => tracing::warn!("settings: the card was lost with {key} on or raised: the next start is without it"),
-        Err(e) => tracing::warn!("settings: the card was lost with {key} on, which the next start does not know: {e}"),
+    match std::fs::write(&path, rows.join("\n")) {
+        Ok(()) => tracing::warn!("settings: the card was lost at something that only {} can bring: the next start is without what is on or raised of it", rows.join(", or ")),
+        Err(e) => tracing::warn!("settings: the card was lost at something that only {} can bring, which the next start does not know: {e}", rows.join(", or ")),
     }
+}
+
+/// Whether there is an option of this name.
+#[cfg(test)]
+pub(crate) fn is_one(key: &str) -> bool {
+    SETTINGS.iter().any(|d| d.key == key)
 }
 
 /// Beside the settings: how many starts are still to write down what the card is at.
@@ -332,27 +338,31 @@ fn watched_start(path: &Path) -> bool {
 }
 
 /// Turns off what the last run lost the card with, in the file too: which, and what to say of it.
-fn without_what_lost_the_card(path: &Path, opts: &mut [Opt]) -> Option<(&'static str, String)> {
-    let key = std::fs::read_to_string(loss(path)).ok()?;
+fn without_what_lost_the_card(path: &Path, opts: &mut [Opt]) -> Option<(Vec<&'static str>, String)> {
+    let rows = std::fs::read_to_string(loss(path)).ok()?;
     if let Err(e) = std::fs::remove_file(loss(path)) {
         tracing::warn!("settings: {} stays: {e}", loss(path).display());
     }
-    let o = opts.iter_mut().find(|o| o.def.key == key.trim() && o.value() != Some(0.0) && o.value().is_some())?;
-    let (to, said) = match choice(o.def, "off") {
-        Some(off) => {
-            o.pick = off;
-            ("off", format!("{} is off: the graphics card stopped with it on in the last run. You can turn it on again here.", o.def.label))
+    let raised = |o: &Opt, row: &str| row.split_whitespace().any(|key| key == o.def.key) && o.value() != Some(0.0) && o.value().is_some();
+    let row = rows.lines().find(|row| opts.iter().any(|o| raised(o, row)))?;
+    let (mut keys, mut said) = (Vec::new(), Vec::new());
+    for o in opts.iter_mut().filter(|o| raised(o, row)) {
+        let off = choice(o.def, "off");
+        o.pick = off.flatten();
+        let (to, what) = match off {
+            Some(_) => ("off", format!("{} is off: the graphics card stopped with it on in the last run. You can turn it on again here.", o.def.label)),
+            None => {
+                ("default", format!("{} is back at its default: the graphics card stopped with it raised in the last run. You can raise it again here.", o.def.label))
+            }
+        };
+        tracing::warn!("settings: {what}");
+        if let Err(e) = keep(path, o.def, to) {
+            tracing::warn!("settings: {} = {to} is not kept: {e}", o.def.key);
         }
-        None => {
-            o.pick = None;
-            ("default", format!("{} is back at its default: the graphics card stopped with it raised in the last run. You can raise it again here.", o.def.label))
-        }
-    };
-    tracing::warn!("settings: {said}");
-    if let Err(e) = keep(path, o.def, to) {
-        tracing::warn!("settings: {} = {to} is not kept: {e}", o.def.key);
+        keys.push(o.def.key);
+        said.push(what);
     }
-    Some((o.def.key, said))
+    Some((keys, said.join(" ")))
 }
 
 // ---- What is ours -------------------------------------------------------------------------------------------------------------------------
@@ -547,7 +557,7 @@ fn take(key: &str, pick: Option<usize>) -> Result<(PathBuf, &'static Setting), S
     }
     o.pick = pick;
     let def = o.def;
-    s.turned_off.take_if(|(of, _)| *of == key);
+    s.turned_off.take_if(|(of, _)| of.contains(&key));
     tracing::info!("settings: {key} = {}", pick.map_or("default", |i| def.choices[i].text));
     tell(o);
     if def.target.in_block() && !matches!(def.when, When::Start(_)) {
@@ -1311,7 +1321,7 @@ mod tests {
         };
         assert_eq!(start(), (None, Some(1.0)));
         std::fs::write(loss(&path), "neural_rendering").unwrap();
-        assert_eq!(start(), (Some("neural_rendering"), Some(0.0)));
+        assert_eq!(start(), (Some(vec!["neural_rendering"]), Some(0.0)));
         // The file has it, and the player may turn it on again.
         assert_eq!(start(), (None, Some(0.0)));
         keep(&path, SETTINGS.iter().find(|d| d.key == "neural_rendering").unwrap(), "on").unwrap();
@@ -1326,10 +1336,26 @@ mod tests {
             (off, opts.iter().find(|o| o.def.key == "rt_local_shadows").unwrap().value())
         };
         let (off, value) = start();
-        assert!(off.is_some_and(|(key, said)| key == "rt_local_shadows" && said.contains("back at its default")) && value.is_none());
+        assert!(off.is_some_and(|(keys, said)| keys == ["rt_local_shadows"] && said.contains("back at its default")) && value.is_none());
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("rt_local_shadows = default") && text.contains("vignette = on"), "{text}");
         assert_eq!(start(), (None, None));
+        // Several may be why: all of the first row with one that is raised, and those of the rows behind it stay.
+        let rows = ["rt_local_shadows rt_directional_shadows", "shadow_soft_shadows shadow_alpha_tinted_shadows"].join("\n");
+        let start = |settings: &str| {
+            std::fs::write(&path, settings).unwrap();
+            std::fs::write(loss(&path), &rows).unwrap();
+            let mut opts = options(&path, &file::File::parse(settings));
+            let off = without_what_lost_the_card(&path, &mut opts).map(|(keys, _)| keys);
+            (off, std::fs::read_to_string(&path).unwrap())
+        };
+        let (off, text) = start("rt_directional_shadows = medium\nrt_local_shadows = high\nshadow_soft_shadows = high\n");
+        assert_eq!(off.map(|mut keys| { keys.sort(); keys }), Some(vec!["rt_directional_shadows", "rt_local_shadows"]));
+        assert!(text.contains("rt_directional_shadows = default") && text.contains("rt_local_shadows = default") && text.contains("shadow_soft_shadows = high"), "{text}");
+        let (off, text) = start("shadow_soft_shadows = high\nrt_local_shadows = default\nshadow_alpha_tinted_shadows = on\n");
+        assert_eq!(off.map(|mut keys| { keys.sort(); keys }), Some(vec!["shadow_alpha_tinted_shadows", "shadow_soft_shadows"]));
+        assert!(text.contains("shadow_soft_shadows = default") && text.contains("shadow_alpha_tinted_shadows = off"), "{text}");
+        assert_eq!(start("vignette = on\n").0, None);
         std::fs::remove_dir_all(&at).unwrap();
     }
 
