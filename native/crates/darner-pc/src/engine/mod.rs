@@ -16,6 +16,7 @@ pub mod effects;
 pub mod first_person;
 mod instance_list;
 pub(crate) mod jobs;
+pub mod map_cursor;
 pub(crate) mod order;
 pub mod rain;
 mod rain_range;

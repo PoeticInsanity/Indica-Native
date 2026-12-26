@@ -1084,6 +1084,10 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
             engine::shapes::fit(base, w, h)?;
             if engine::budget::wide() {
                 engine::wide_interface::install(base)?;
+                // (A mod may have its own there. The map works without it.)
+                if let Err(why) = engine::map_cursor::install(base, engine::budget::interface_size(w, h)) {
+                    tracing::warn!("{why}");
+                }
             }
             crate::render::canvas::set_smaller(smaller);
             if let Some((sw, sh)) = smaller {
