@@ -153,6 +153,8 @@ fn mark(page: u64) -> (u64, Word) {
 }
 
 const PAGE: u64 = 4096;
+/// How much of each kind is tried.
+const BYTES: u64 = 64 << 20;
 
 impl Tried {
     fn of(pages: &[u64], window: &[Word], whole: &[Word]) -> Tried {
@@ -184,6 +186,25 @@ impl Tried {
             format!(" (of those wrong {nothing} read as nothing, {elsewhere} as another page, {both} alike through the window; the first: {first:?})")
         };
         format!("{what}: of {pages} pages {window} through a window{which}, {whole} in a buffer of its own{own}")
+    }
+}
+
+/// Whether the card reads ordinary memory otherwise than the processor wrote it. (An NVIDIA card under Wine had 19 of 4096 pages as they were before,
+/// others at every start. Dispatches took their sizes from such memory, and it hung.) Only asked under Wine.
+pub(super) fn ordinary_is_wrong(device: &ID3D12Device) -> bool {
+    if !crate::panels::on_wine() {
+        return false;
+    }
+    match tried(device, cvv::ORDINARY, BYTES) {
+        Ok((first, _)) if first.whole < first.pages => {
+            tracing::warn!("PC renderer: the frames' data does not go to ordinary memory, for the card reads that wrong: {}", first.says("ordinary memory"));
+            true
+        }
+        Ok(_) => false,
+        Err(why) => {
+            tracing::warn!("PC renderer: whether the card reads ordinary memory right is not known: {why}");
+            false
+        }
     }
 }
 
@@ -271,7 +292,6 @@ fn tried(device: &ID3D12Device, properties: D3D12_HEAP_PROPERTIES, bytes: u64) -
 
 /// Each kind of memory is tried by itself, and the log says what came of it.
 fn trial(device: &ID3D12Device, kinds: &[(&str, D3D12_HEAP_PROPERTIES)]) {
-    const BYTES: u64 = 64 << 20;
     for (what, properties) in kinds {
         match tried(device, *properties, BYTES) {
             Ok((t, None)) => tracing::info!("PC renderer: at the start the card reads what was written: {}", t.says(what)),
