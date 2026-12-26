@@ -751,12 +751,23 @@ options are left out.
 `screen.rs` (`Front`), `screen_generated.rs`, `Pace` in `generate.rs`. While we make the pictures ourselves, the window's buffers belong to a queue of their
 own with a high priority. On the engine's queue a picture whose time has come would wait for all the engine has sent since, and with a card that has all it
 can do, that is a frame or two. A thread of ours shows a frame's pictures at even steps from when the card has made them; the steps are as long as the
-card takes for a frame lately. Up to three frames wait, each with textures of its own. What is not generated (a menu, a film) goes by the same queue, behind
+card takes for a frame lately. A high priority does not break off what the card is at: a long piece of work (a large effect, neural rendering) keeps a
+picture waiting for what is left of it, and at 6x a step is only 7 ms. So each picture is drawn into the window's next buffer as soon as the one before is
+shown (`draws_ahead`), and only handed over at its time. If another one is due by then, that one is drawn over it. Up to three frames wait, each with textures of its own. What is not generated (a menu, a film) goes by the same queue, behind
 the engine's drawing and before what it draws next. Without generated pictures, and with Streamline, there is no such queue. The buffers are made anew when
 that changes, but not for a cutscene.
 
 The test `generated_pictures_come_evenly_on_a_busy_card` measures it: with 26 ms of work a frame and the processor two frames ahead, half of the pictures
-came right behind the one before when all went by one queue, and none do now. (Copies are its work, not the game's own drawing.)
+came right behind the one before when all went by one queue, and none do now. (Copies are its work, not the game's own drawing.) Half of the work is
+programs of 5 ms each, or of `HUSTLER_DLSSG_LONG`. On an NVIDIA card at 6x with 38 ms a frame, the middle eight of ten pictures came so far apart:
+
+| pieces of | drawn at their time | drawn ahead |
+|---|---|---|
+| 2 ms | 4.2 to 9.1 ms | 6.7 to 7.5 ms |
+| 5 ms | 0.0 to 12.3 ms, a fifth right behind the one before | 6.8 to 7.6 ms, none |
+| 10 ms | 0.0 to 17.6 ms, a third | 4.7 to 10.0 ms, one in twelve |
+
+The log says it every ten seconds (`even.rs`), and for how many pictures the card was not through when their time came.
 
 ### Frame generation through Streamline
 
