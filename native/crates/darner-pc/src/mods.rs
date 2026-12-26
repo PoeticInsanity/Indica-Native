@@ -272,7 +272,7 @@ pub fn load_mods() {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModEvent, dirs_of, load_folders, proxies, unlocker_places};
+    use super::{ModEvent, dirs_of, load_folders, misplaced, proxies, unlocker_places};
     use std::path::{Path, PathBuf};
 
     #[test]

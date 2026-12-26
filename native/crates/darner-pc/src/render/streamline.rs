@@ -277,8 +277,8 @@ pub(super) fn does() -> Option<String> {
     live().then(|| {
         let state = held(&STATE);
         match () {
-            () if state.on => match state.fewer.holds() {
-                Some(makes) => format!("Frame generation: {}x asked for, {}x shown by Streamline", state.generated + 1, makes + 1),
+            () if state.on => match state.less() {
+                Some([asked, shown]) => format!("Frame generation: {asked}x asked for, {shown}x shown by Streamline"),
                 None => format!("Frame generation: {}x, by Streamline", state.generated + 1),
             },
             () if state.focus.held => "Frame generation (Streamline) rests while another window is in front".into(),
@@ -815,11 +815,15 @@ struct State {
     troubles: u32,
     presents: u64,
     with: u64,
+    /// By its own count, and at so many presents of ours, since the last line in the log.
     shown: u64,
+    over: u64,
     status: u32,
     /// It said that the card's memory is full, and the log has it.
     full: bool,
     fewer: Fewer,
+    /// So many pictures to a frame are wanted, whatever the card or its driver allows.
+    asked: u32,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -837,9 +841,11 @@ static STATE: Mutex<State> = Mutex::new(State {
     presents: 0,
     with: 0,
     shown: 0,
+    over: 0,
     status: 0,
     full: false,
     fewer: Fewer { told: 0, row: 0, makes: 0 },
+    asked: 0,
 });
 
 /// A frame that is about to be shown.
@@ -1051,6 +1057,7 @@ impl State {
                 tries(|t| t.pictures += 1);
             }
         }
+        self.asked = count;
         let count = count.min(self.most.number);
         let retain = generate::asked_of_streamline() > 0;
         let lets_go = count == 0 && !retain && self.retained;
@@ -1080,11 +1087,29 @@ impl State {
     }
 }
 
+/// Of `asked` pictures to a frame it is told to make `told`, and by its own count makes `makes` (none: it does not say).
+fn short(asked: u32, told: u32, makes: Option<u32>) -> Option<[u32; 2]> {
+    let makes = makes.unwrap_or(told);
+    (makes < asked).then_some([asked + 1, makes + 1])
+}
+
+impl State {
+    /// [`less`].
+    fn less(&self) -> Option<[u32; 2]> {
+        if self.on { short(self.asked, self.generated, self.fewer.holds()) } else { None }
+    }
+}
+
 unsafe extern "C" fn present_failed(error: *const i32) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     // SAFETY: the number for the call.
     let code = unsafe { error.as_ref() }.copied().unwrap_or(0);
     ONCE.call_once(|| tracing::warn!("Streamline: a present of its own failed: {:#x}", code as u32));
+}
+
+/// How many pictures there are to a frame, the frame's own with them: those asked for, and those shown, if that is fewer.
+pub(crate) fn less() -> Option<[u32; 2]> {
+    if live() { held(&STATE).less() } else { None }
 }
 
 /// It generates at this present, and sees to the times.
@@ -1115,6 +1140,7 @@ pub(super) fn after_present() -> u32 {
     // SAFETY: a structure to fill.
     let code = unsafe { (f.get_state)(&abi::ViewportHandle::new(0), &mut said, std::ptr::null()) };
     state.shown += u64::from(said.num_frames_actually_presented);
+    state.over += 1;
     if code == abi::RESULT_WARN_OUT_OF_VRAM && !state.full {
         state.full = true;
         tracing::info!("Streamline: it says that the card's memory is full; it goes on");
@@ -1155,9 +1181,9 @@ pub(super) fn off() {
 pub(super) fn line() -> Option<String> {
     live().then(|| {
         let mut state = held(&STATE);
-        let [presents, with, shown] = [state.presents, state.with, state.shown];
-        state.shown = 0;
-        format!("Streamline: {presents} presents, {with} with what pictures are made of; {shown} shown by its own count since the last line; now {}x, status {:#x}", state.generated + 1, state.status)
+        let [presents, with, shown, over] = [state.presents, state.with, state.shown, state.over];
+        (state.shown, state.over) = (0, 0);
+        format!("Streamline: {presents} presents, {with} with what pictures are made of; {shown} shown by its own count since the last line, at {over} presents; now {}x, status {:#x}", state.generated + 1, state.status)
     })
 }
 

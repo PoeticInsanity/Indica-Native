@@ -211,6 +211,15 @@ fn another_window_in_front_holds_it_and_two_presents_bring_it_back() {
 }
 
 #[test]
+fn fewer_than_asked_for_is_named_whoever_holds_it_back() {
+    // The card or its driver makes one to a frame, and it is not told to make more.
+    assert_eq!(short(2, 1, None), Some([3, 2]));
+    // It is told, and by its own count makes fewer.
+    assert_eq!(short(3, 3, Some(1)), Some([4, 2]));
+    assert_eq!([short(1, 1, None), short(3, 3, None)], [None, None]);
+}
+
+#[test]
 fn what_it_shows_is_counted_and_not_what_it_was_told() {
     let mut fewer = Fewer::default();
     // It shows what it was told, or does not say.

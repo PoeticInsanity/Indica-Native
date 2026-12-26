@@ -499,6 +499,7 @@ impl Panels {
             let all = figures == 2;
             let mut numbers = Figures::of_frames(&render::frames::last_minute());
             numbers.shown = render::frames::with_generated();
+            numbers.less = render::streamline::less();
             if all || limits {
                 self.load.get_or_insert_with(Load::default).fill(&mut numbers, now);
             }
