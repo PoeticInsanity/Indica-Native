@@ -143,6 +143,26 @@ fn the_search_leads_to_the_benchmark(panels: &mut crate::panels::Panels) {
     assert!(!advisor() && menu_open());
 }
 
+/// (Part of the test below: the menu is open.) In the middle and at a side.
+fn the_logs_zip_is_in_the_simple_footer(output: [u32; 2], pictures: Option<&Path>) {
+    use overlay::dmenu::{BarSpot, Hit, hit_at};
+    for place in ["middle", "left"] {
+        menu::set_value(state().as_mut().unwrap(), "menu_layout", Some(place));
+        menu::show(state().as_ref().unwrap());
+        let pane = overlay::painted((output[0], output[1])).unwrap();
+        if let Some(to) = pictures {
+            png(&to.join(format!("footer-{place}.png")), output, &pane);
+        }
+        let all: Vec<Hit> = (0..pane.size[1]).step_by(6).flat_map(|y| (0..pane.size[0]).step_by(12).map(move |x| (x, y))).filter_map(|(x, y)| hit_at((pane.at[0] + x, pane.at[1] + y))).collect();
+        for button in [Hit::Bar(BarSpot::Zip), Hit::More, Hit::Bar(BarSpot::Close), Hit::Bar(BarSpot::Save), Hit::Bar(BarSpot::SaveMore)] {
+            assert!(all.contains(&button), "{place}: {button:?}");
+        }
+    }
+    menu::set_value(state().as_mut().unwrap(), "menu_layout", None);
+    menu::show(state().as_ref().unwrap());
+    overlay::painted((output[0], output[1])).unwrap();
+}
+
 /// (Part of the test below: the menu is open.)
 fn the_mouse_reaches_the_lines_of_a_list(output: [u32; 2]) {
     use overlay::dmenu::{Hit, hit_at};
@@ -208,6 +228,8 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
         }
         press(NEXT_PAGE);
     }
+
+    the_logs_zip_is_in_the_simple_footer(output, pictures.as_deref());
 
     // A key that goes down and up at once counts once, however long nobody looks.
     let mut panels = crate::panels::Panels::default();

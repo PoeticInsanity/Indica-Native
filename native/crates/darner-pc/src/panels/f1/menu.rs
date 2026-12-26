@@ -855,7 +855,7 @@ pub(super) fn setting_about(def: &crate::panels::f1::base::game::settings::Setti
 
 /// The menu as it stands, shown from the next present: the new look, or
 /// the classic panel if it is chosen or the new look cannot be painted.
-fn show(s: &State) {
+pub(super) fn show(s: &State) {
     super::look::show(s);
 }
 

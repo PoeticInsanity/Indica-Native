@@ -1669,10 +1669,10 @@ fn profile_spot() -> BarSpot {
 }
 
 /// The simple view's footer, left to right: the profile playing (its menu: switch, add),
-/// the tools, Close, Save changes and its chevron (save and restart, save and quit).
-fn footer() -> [dmenu::Hit; 6] {
+/// the save data, the zip of the logs, the tools, Close, Save changes and its chevron (save and restart, save and quit).
+fn footer() -> [dmenu::Hit; 7] {
     use dmenu::Hit::{Bar, More};
-    [Bar(profile_spot()), Bar(save_data_spot()), More, Bar(BarSpot::Close), Bar(BarSpot::Save), Bar(BarSpot::SaveMore)]
+    [Bar(profile_spot()), Bar(save_data_spot()), Bar(BarSpot::Zip), More, Bar(BarSpot::Close), Bar(BarSpot::Save), Bar(BarSpot::SaveMore)]
 }
 
 /// The Save data menu's place: in the simple footer too, so importing a save is found
@@ -2220,7 +2220,7 @@ fn hover(s: &mut State, point: Option<(u32, u32)>) -> bool {
                 changed = true;
             }
         }
-        Some(target @ (dmenu::Hit::Optimize | dmenu::Hit::More | dmenu::Hit::Bar(BarSpot::Close | BarSpot::Save | BarSpot::SaveMore | BarSpot::Menu(_))))
+        Some(target @ (dmenu::Hit::Optimize | dmenu::Hit::More | dmenu::Hit::Bar(BarSpot::Zip | BarSpot::Close | BarSpot::Save | BarSpot::SaveMore | BarSpot::Menu(_))))
             if !s.menu.look.expert && s.menu.look.bar.is_none() && !searching(s) => {
                 changed |= s.menu.look.shortcut != Some(target);
                 s.menu.look.shortcut = Some(target);
@@ -2394,7 +2394,7 @@ fn click_inner(s: &mut State, hit: dmenu::Hit) {
                 s.menu.note = None;
             }
             if !s.menu.look.expert && s.menu.look.bar.is_none() && !searching(s)
-                && matches!(spot, BarSpot::Close | BarSpot::Save)
+                && matches!(spot, BarSpot::Zip | BarSpot::Close | BarSpot::Save)
             {
                 s.menu.look.choosing = None;
                 run_action(s, spot_item(spot).unwrap(), false);
@@ -2573,8 +2573,8 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         let footer = footer();
         if act & CONFIRM != 0 {
             click(s, target);
-            // The switch and the save button keep the focus, so a second press is at hand.
-            if matches!(target, Expert | Bar(BarSpot::Save)) && s.menu.look.bar.is_none() {
+            // The switch, the zip and the save button keep the focus, so a second press is at hand.
+            if matches!(target, Expert | Bar(BarSpot::Zip | BarSpot::Save)) && s.menu.look.bar.is_none() {
                 s.menu.look.shortcut = Some(target);
             }
         } else if act & (PREV_PAGE | NEXT_PAGE) != 0 {
@@ -3982,6 +3982,7 @@ fn view(s: &State) -> View {
         let (name, help) = match target {
             dmenu::Hit::Optimize => ("Auto Optimize", "Choose a graphics goal or test which quality setting can hold 30 FPS."),
             dmenu::Hit::More => ("More actions", "Open the settings advisor, profiles, history and other tools."),
+            dmenu::Hit::Bar(BarSpot::Zip) => (t("look.zip_logs.label"), t("look.zip_logs.about")),
             dmenu::Hit::Bar(BarSpot::Close) => ("Close", "Return to the game."),
             dmenu::Hit::Expert => ("Expert", "Show every setting, or only the main ones. Search always finds every setting."),
             dmenu::Hit::Bar(BarSpot::SaveMore) => ("Save options", "Save and restart the game, or save and close it."),
