@@ -90,7 +90,10 @@ fn lines_of(text: &str) -> BTreeMap<(String, String), String> {
             section = name.split(']').next().unwrap_or("").trim().to_ascii_lowercase();
         } else if let Some((name, what)) = line.split_once('=').filter(|_| section != "mouse") {
             let what = what.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
-            lines.insert((section.clone(), name.trim().to_ascii_lowercase()), what);
+            // (A key may have several lines: on foot, in a car, in the menus.)
+            let all: &mut String = lines.entry((section.clone(), name.trim().to_ascii_lowercase())).or_default();
+            all.push_str(&what);
+            all.push('\n');
         }
     }
     lines
@@ -111,7 +114,7 @@ fn unlike(theirs: &str) -> Option<String> {
         [some @ .., last] if some.len() < 8 => format!(" ({}{}{last})", some.join(", "), if some.is_empty() { "" } else { ", " }),
         _ => format!(" ({} …)", of[..8].join(", ")),
     };
-    Some(format!("of its {} lines {} are missing{} and {} say something else{}", usual.len(), missing.len(), some(&missing), other.len(), some(&other)))
+    Some(format!("of its {} keys {} are missing{} and {} say something else{}", usual.len(), missing.len(), some(&missing), other.len(), some(&other)))
 }
 
 /// A file made before the usual one had it, with the horn's action beside the boost's: alone, as a key of the game's own, the boost does nothing.
@@ -348,10 +351,13 @@ mod tests {
         let map = USUAL.lines().find(|line| line.starts_with("M = MAP")).expect("the map's key");
         let total = lines_of(USUAL).len();
         assert!(total > 50, "{total}");
-        let gone = USUAL.replacen(map, "", 1);
-        let changed = USUAL.replacen(map, "M = SOMETHING", 1);
-        assert!(unlike(&gone).is_some_and(|how| how.starts_with(&format!("of its {total} lines 1 are missing ([")) && how.ends_with("m) and 0 say something else")));
-        assert!(unlike(&changed).is_some_and(|how| how.contains(" 0 are missing and 1 say something else ([") && how.ends_with("m)")));
+        // One of the key's lines, the others are there: it says something else.
+        for other in ["", "M = SOMETHING"] {
+            assert_eq!(unlike(&USUAL.replacen(map, other, 1)).as_deref(), Some(&*format!("of its {total} keys 0 are missing and 1 say something else ([native] m)")));
+        }
+        // Without any it is missing.
+        let gone: String = USUAL.lines().filter(|line| !line.starts_with("M =")).map(|line| format!("{line}\n")).collect();
+        assert!(unlike(&gone).is_some_and(|how| how.contains("[native] m") && how.ends_with(") and 0 say something else")), "{:?}", unlike(&gone));
         let empty = unlike("").expect("everything is missing");
         assert!(empty.contains(&format!("{total} are missing (")) && empty.contains(" …)") && empty.len() < 600, "{empty}");
     }
