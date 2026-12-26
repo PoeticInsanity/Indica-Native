@@ -1,7 +1,7 @@
 //! Base FOV at the title's final camera handoff, build 1.0.2.1: one angle each through the
 //! character's eyes and from behind, on foot and in a vehicle (`darner_game::settings::Fov`).
 //! The view is the title's actual mode (2 first person, 0 third person); in a vehicle is
-//! `darner_input::in_vehicle`, read only when the two angles of that view differ.
+//! `darner_input::player_in_vehicle`, read only when the two angles of that view differ.
 //!
 //! References (MIT, no code imported): ChuangHoward902/gta6-fov-wheel,
 //! 83a740dc, README (nominal vertical FOV and lens scaling), and
@@ -231,7 +231,7 @@ unsafe extern "C" fn before_publish(regs: *mut Regs) {
     }
     // SAFETY: checked publisher call, during the camera update.
     if let Some((native, mode)) = unsafe { gameplay_lens(base) } {
-        let horizontal = angle_for(mode, asked, darner_input::in_vehicle);
+        let horizontal = angle_for(mode, asked, darner_input::player_in_vehicle);
         if horizontal == 0.0 {
             return;
         }
