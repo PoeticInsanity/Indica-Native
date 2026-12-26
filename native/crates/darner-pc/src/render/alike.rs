@@ -132,13 +132,19 @@ impl Look {
 }
 
 /// What the card read of memory that the processor wrote just before: how many pages were looked at, how many were right through the window and in
-/// the buffer of its own, and how many were wrong through the window of each of a tile's 16 pages.
+/// the buffer of its own, and how many were wrong through the window of each of a tile's 16 pages. Then what stood in the buffer of its own where that
+/// was wrong, and how many were wrong in both.
 #[derive(Debug, PartialEq, Default)]
 struct Tried {
     pages: usize,
     window: usize,
     whole: usize,
     wrong: [usize; 16],
+    nothing: usize,
+    elsewhere: usize,
+    both: usize,
+    /// The first few wrong pages.
+    first: Vec<u64>,
 }
 
 /// What stands in a page of the trial's, and where.
@@ -156,23 +162,38 @@ impl Tried {
             all.window += usize::from(*through == word);
             all.whole += usize::from(*own == word);
             all.wrong[page as usize % 16] += usize::from(*through != word);
+            if *own != word {
+                all.nothing += usize::from(*own == [0; 2]);
+                // (Another page's mark: the card has that page's memory here.)
+                all.elsewhere += usize::from(!own[1] < 1 << 32 && mark(!own[1]).1 == *own);
+                all.both += usize::from(through == own);
+                if all.first.len() < 8 {
+                    all.first.push(page);
+                }
+            }
         }
         all
     }
 
     fn says(&self, what: &str) -> String {
-        let Tried { pages, window, whole, wrong } = self;
+        let Tried { pages, window, whole, wrong, nothing, elsewhere, both, first } = self;
         let which = if window == pages { String::new() } else { format!(" (wrong by the page of a tile: {wrong:?})") };
-        format!("{what}: of {pages} pages {window} through a window{which}, {whole} in a buffer of its own")
+        let own = if whole == pages {
+            String::new()
+        } else {
+            format!(" (of those wrong {nothing} read as nothing, {elsewhere} as another page, {both} alike through the window; the first: {first:?})")
+        };
+        format!("{what}: of {pages} pages {window} through a window{which}, {whole} in a buffer of its own{own}")
     }
 }
 
 /// Makes `bytes` of one kind of memory, writes there, and lets the card copy it from both.
-fn tried(device: &ID3D12Device, properties: D3D12_HEAP_PROPERTIES, bytes: u64) -> Result<Tried, String> {
+fn tried(device: &ID3D12Device, properties: D3D12_HEAP_PROPERTIES, bytes: u64) -> Result<(Tried, Option<Tried>), String> {
     /// Where in the window it lies, in tiles.
     const TO: u64 = 0x2aa1;
     /// One of so many tiles is looked at, with all its pages.
     const ONE_OF: u64 = 4;
+    const LATER: std::time::Duration = std::time::Duration::from_millis(500);
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: bytes,
         Properties: properties,
@@ -214,23 +235,37 @@ fn tried(device: &ID3D12Device, properties: D3D12_HEAP_PROPERTIES, bytes: u64) -
             list.CopyBufferRegion(&back, (pages.len() as u64 + n) * EACH, &whole, at, EACH);
         }
         list.Close().map_err(err("a list"))?;
-        queue.ExecuteCommandLists(&[Some(list.cast().map_err(err("a list"))?)]);
-        queue.Signal(&fence, 1).map_err(err("a signal"))?;
-        let since = std::time::Instant::now();
-        while fence.GetCompletedValue() == 0 {
-            if since.elapsed().as_secs() > 20 {
-                std::mem::forget((heap, whole, window, back, queue, allocator, list, fence));
-                return Err("the card did not get to it in 20 seconds".into());
+        let list: ID3D12CommandList = list.cast().map_err(err("a list"))?;
+        let mut found = Vec::new();
+        // Once more a little later, if something was wrong: whether it only came late.
+        for turn in 1..=2 {
+            queue.ExecuteCommandLists(&[Some(list.clone())]);
+            queue.Signal(&fence, turn).map_err(err("a signal"))?;
+            let since = std::time::Instant::now();
+            while fence.GetCompletedValue() < turn {
+                if since.elapsed().as_secs() > 20 {
+                    std::mem::forget((heap, whole, window, back, queue, allocator, list, fence));
+                    return Err("the card did not get to it in 20 seconds".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            if fence.GetCompletedValue() != turn {
+                return Err("the device is gone".into());
+            }
+            let mut at = std::ptr::null_mut();
+            back.Map(0, None, Some(&mut at)).map_err(err("what was read back"))?;
+            let (through, own) = std::slice::from_raw_parts(at.cast::<Word>(), 2 * pages.len()).split_at(pages.len());
+            let all = Tried::of(&pages, through, own);
+            back.Unmap(0, None);
+            let right = all.window == all.pages && all.whole == all.pages;
+            found.push(all);
+            if right {
+                break;
+            }
+            std::thread::sleep(LATER);
         }
-        if fence.GetCompletedValue() != 1 {
-            return Err("the device is gone".into());
-        }
-        let mut at = std::ptr::null_mut();
-        back.Map(0, None, Some(&mut at)).map_err(err("what was read back"))?;
-        let (through, own) = std::slice::from_raw_parts(at.cast::<Word>(), 2 * pages.len()).split_at(pages.len());
-        Ok(Tried::of(&pages, through, own))
+        let mut found = found.into_iter();
+        Ok((found.next().ok_or("nothing was read")?, found.next()))
     }
 }
 
@@ -239,8 +274,11 @@ fn trial(device: &ID3D12Device, kinds: &[(&str, D3D12_HEAP_PROPERTIES)]) {
     const BYTES: u64 = 64 << 20;
     for (what, properties) in kinds {
         match tried(device, *properties, BYTES) {
-            Ok(t) if t.window == t.pages && t.whole == t.pages => tracing::info!("PC renderer: at the start the card reads what was written: {}", t.says(what)),
-            Ok(t) => tracing::warn!("PC renderer: at the start the card does NOT read what was written: {}", t.says(what)),
+            Ok((t, None)) => tracing::info!("PC renderer: at the start the card reads what was written: {}", t.says(what)),
+            Ok((t, Some(later))) => {
+                tracing::warn!("PC renderer: at the start the card does NOT read what was written: {}", t.says(what));
+                tracing::warn!("PC renderer: the same half a second later: {}", later.says(what));
+            }
             Err(why) => tracing::info!("PC renderer: {what} could not be tried at the start: {why}"),
         }
     }
@@ -311,9 +349,10 @@ mod tests {
         let kinds = space.kinds();
         assert_eq!(kinds.last().map(|k| k.0), Some("ordinary memory"));
         for (what, properties) in kinds {
-            let t = tried(&gpu.device, properties, 8 << 20).expect(what);
+            let (t, later) = tried(&gpu.device, properties, 8 << 20).expect(what);
+            assert_eq!(later, None, "{what}: right at once, so not looked at again");
             println!("{}", t.says(what));
-            assert_eq!(t, Tried { pages: 512, window: 512, whole: 512, wrong: [0; 16] }, "{what}");
+            assert_eq!(t, Tried { pages: 512, window: 512, whole: 512, ..Default::default() }, "{what}");
         }
     }
 
@@ -326,6 +365,12 @@ mod tests {
         assert_eq!((t.window, t.whole, t.wrong[0], t.wrong[1], t.wrong[15]), (2, 32, 0, 2, 2));
         assert!(t.says("it").starts_with("it: of 32 pages 2 through a window (wrong by the page of a tile: [0, 2, 2,"), "{}", t.says("it"));
         assert_eq!(Tried::of(&pages, &right, &right).says("it"), "it: of 32 pages 32 through a window, 32 in a buffer of its own");
+        // What stands there instead: nothing, another page's mark, something else.
+        let mut own = right.clone();
+        (own[2], own[5], own[9]) = ([0; 2], right[6], [7; 2]);
+        let t = Tried::of(&pages, &own, &own);
+        assert_eq!((t.window, t.whole, t.nothing, t.elsewhere, t.both, &t.first[..]), (29, 29, 1, 1, 3, &[pages[2], pages[5], pages[9]][..]));
+        assert!(t.says("it").contains("29 in a buffer of its own (of those wrong 1 read as nothing, 1 as another page, 3 alike through the window"), "{}", t.says("it"));
         // Every mark stays in its page, and in what is looked at later too.
         assert!((0..32).all(|p| mark(p).0 / PAGE == p && (mark(p).0 + EACH - 1) / PAGE == p));
     }
