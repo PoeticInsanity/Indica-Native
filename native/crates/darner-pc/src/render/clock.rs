@@ -13,9 +13,9 @@ use windows::Win32::Graphics::Direct3D12::*;
 use super::recorder::Open;
 use crate::d3d::err;
 
-/// Timestamps of a list at most: what comes behind the last but one counts for the kind before. (With 64, long lists of dispatches gave their second half
-/// to one program, and the structures for rays had no line.)
-const MARKS: usize = 512;
+/// Timestamps of a list at most: what comes behind the last but one counts for the kind before. (The longest lists change their kind of work 890 times.
+/// With 512, the light and the reflections of such a list counted for whichever program was the 511th.)
+const MARKS: usize = 2048;
 /// Lists that have some, by their number.
 const LISTS: usize = 2048;
 /// Kinds a report names, on the graphics queue and on the compute queue.
@@ -27,6 +27,7 @@ pub(crate) const COPIES: u64 = 2;
 pub(crate) const CLEARS: u64 = 3;
 pub(crate) const ASIDE: u64 = 4;
 pub(crate) const STRUCTURES: u64 = 5;
+pub(crate) const ROWS: u64 = 6;
 
 pub(crate) struct Clock {
     heap: ID3D12QueryHeap,
@@ -270,6 +271,22 @@ mod tests {
         assert!(clock.line().contains("over 0 frames") && lock(&clock.sums).kinds.is_empty());
         let said = gpu.complaints();
         assert!(said.is_empty(), "{}", said.join(" | "));
+    }
+
+    #[test]
+    fn a_list_as_long_as_the_longest_has_a_time_for_every_kind() {
+        let Some(gpu) = Gpu::get() else { return };
+        let clock = Clock::new(&gpu.device).expect("a clock");
+        let mut marks = Vec::new();
+        gpu.run(|list| {
+            let mut open = Open { list: list.cast().unwrap(), number: 1, name: 0, marks: Vec::new(), crumbs: Vec::new() };
+            (0..900).for_each(|kind| clock.mark(&mut open, kind, || "one of many".into()));
+            clock.close(&mut open);
+            marks = open.marks;
+        });
+        clock.landed(0, 1, &marks);
+        assert_eq!((marks.len(), lock(&clock.sums).kinds.len()), (900, 900));
+        assert!(gpu.complaints().is_empty(), "{:?}", gpu.complaints());
     }
 
     #[test]
