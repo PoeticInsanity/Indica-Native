@@ -49,6 +49,7 @@ use super::cached::Cached;
 use super::card;
 use super::cvv;
 use super::files;
+use super::files_card::Stretches;
 use super::mapper::{Mapper, Row};
 use super::slow::{self, On};
 use super::views::Mapped;
@@ -163,18 +164,18 @@ struct Arena {
 
 /// Second addresses, below [`SHORT`].
 struct Second {
-    /// Our stretch of addresses: its beginning and its granules, and how many were ever used.
+    /// Our stretch of addresses: its beginning and its granules.
     from: u64,
     granules: u32,
-    used: u32,
     /// The first of them for some granules in a row (the first one's number and how many).
     of: HashMap<(u64, u32), u32>,
     /// All of them that show a granule.
     at: HashMap<u64, Vec<u32>>,
-    /// Free again, by how many in a row.
-    free: HashMap<u32, Vec<u32>>,
+    /// Contiguous runs in granules, shared by aliases and permanent copies.
+    free: Stretches,
 }
 
+#[derive(Default)]
 struct Backing {
     second: Option<Second>,
     heaps: Vec<Tiles>,
@@ -196,6 +197,8 @@ struct Backing {
     meant: HashMap<u64, Meant>,
     /// Granules the last holder left, and in which frame.
     leaving: VecDeque<(u64, u64)>,
+    /// A granule may leave twice before the first release reaches the front.
+    last_release: HashMap<u64, u64>,
 }
 
 /// Who needs the title's own memory in a granule.
@@ -409,7 +412,7 @@ fn low_addresses() -> Option<Second> {
         if at != 0 {
             // (Reservations begin on granules.)
             let granules = (bytes / GRANULE) as u32;
-            return Some(Second { from: at, granules, used: 0, of: HashMap::new(), at: HashMap::new(), free: HashMap::new() });
+            return Some(Second::new(at, granules));
         }
     }
     None
@@ -423,12 +426,76 @@ impl Drop for Space {
 
 impl Drop for Second {
     fn drop(&mut self) {
+        if self.from == 0 {
+            return;
+        }
         // SAFETY: our own reservation, with nothing committed in it.
         let _ = unsafe { VirtualFree(self.from as *mut _, 0, MEM_RELEASE) };
     }
 }
 
+impl Backing {
+    fn release(&mut self, g: u64, frame: u64) {
+        let Some(held) = self.held.get_mut(&g) else {
+            return;
+        };
+        *held -= 1;
+        if *held == 0 {
+            self.held.remove(&g);
+            self.last_release.insert(g, frame);
+            self.leaving.push_back((frame, g));
+        }
+    }
+
+    fn expired(&mut self, now: u64) -> Option<u64> {
+        while let Some(&(since, g)) = self.leaving.front()
+            && since + FRAMES <= now
+        {
+            self.leaving.pop_front();
+            if self.last_release.get(&g) != Some(&since) {
+                continue;
+            }
+            self.last_release.remove(&g);
+            if !self.held.contains_key(&g) {
+                return Some(g);
+            }
+        }
+        None
+    }
+}
+
 impl Second {
+    fn new(from: u64, granules: u32) -> Self {
+        Self {
+            from,
+            granules,
+            of: HashMap::new(),
+            at: HashMap::new(),
+            free: Stretches::of(u64::from(granules)),
+        }
+    }
+
+    fn take(&mut self, count: u32) -> Option<u32> {
+        if count == 0 {
+            return None;
+        }
+        // Every offset is below the size of the reservation in granules.
+        Some(self.free.take(u64::from(count))? as u32)
+    }
+
+    fn permanent(&mut self, count: u64) -> Option<u32> {
+        self.take(count.try_into().ok()?)
+    }
+
+    fn name(&mut self, first: u64, count: u32) -> Option<u32> {
+        let n = self.take(count)?;
+        self.of.insert((first, count), n);
+        for k in 0..count {
+            self.at.entry(first + u64::from(k)).or_default().push(n + k);
+        }
+        Some(n)
+    }
+
     /// The memory behind a granule is gone: so are the second addresses with it. How many granules of them.
     fn forget(&mut self, granule: u64) -> u64 {
         let mut gone = 0;
@@ -440,7 +507,7 @@ impl Second {
                 break;
             };
             self.of.remove(&(first, count));
-            self.free.entry(count).or_default().push(from);
+            self.free.give(u64::from(from), u64::from(count));
             for (k, g) in (first..first + u64::from(count)).enumerate() {
                 if let Some(all) = self.at.get_mut(&g) {
                     all.retain(|&m| m != from + k as u32);
@@ -475,16 +542,7 @@ impl Space {
             shown: (0..SHOWS).map(|_| OnceLock::new()).collect(),
             backing: Mutex::new(Backing {
                 second,
-                heaps: Vec::new(),
-                vacant: BTreeSet::new(),
-                empty: VecDeque::new(),
-                gone: VecDeque::new(),
-                shown: HashMap::new(),
-                free: BTreeSet::new(),
-                places: HashMap::new(),
-                held: HashMap::new(),
-                meant: HashMap::new(),
-                leaving: VecDeque::new(),
+                ..Backing::default()
             }),
             mapper: if copies { Mapper::with_copies(device) } else { Mapper::new(device) }?,
             copies,
@@ -1057,15 +1115,10 @@ impl Space {
         if !Self::holds(address, len) {
             return;
         }
-        let frame = self.frame.load(Relaxed);
         let mut b = self.lock();
+        let frame = self.frame.load(Relaxed);
         for (g, _) in Self::touched(address, len) {
-            let Some(held) = b.held.get_mut(&g) else { continue };
-            *held -= 1;
-            if *held == 0 {
-                b.held.remove(&g);
-                b.leaving.push_back((frame, g));
-            }
+            b.release(g, frame);
         }
     }
 
@@ -1078,14 +1131,8 @@ impl Space {
     pub(crate) fn frame(&self) {
         let now = self.frame.fetch_add(1, Relaxed) + 1;
         let mut b = self.lock();
-        while let Some(&(since, g)) = b.leaving.front()
-            && since + FRAMES <= now
-        {
-            b.leaving.pop_front();
-            // (Held again since: it leaves another time.)
-            if !b.held.contains_key(&g)
-                && let Some(tile) = b.places.remove(&g)
-            {
+        while let Some(g) = b.expired(now) {
+            if let Some(tile) = b.places.remove(&g) {
                 let heap = &mut b.heaps[tile.0 as usize];
                 heap.used -= 1;
                 if heap.used == 0 {
@@ -1402,18 +1449,26 @@ impl Space {
     /// Memory of ours the processor writes in place, with an address below [`SHORT`] too: what is written there the programs can name.
     pub(crate) fn near(&self, bytes: u64) -> Result<Mapped, String> {
         let count = bytes.div_ceil(GRANULE);
-        let h = self.heap(count * GRANULE)?;
+        // Reserve before making a heap: Kept can ask again on every miss when full.
+        let (at, short) = {
+            let mut b = self.lock();
+            let second = b.second.as_mut().ok_or("no low addresses are to be had")?;
+            self.window(second.from / STEP)?;
+            let Some(at) = second.permanent(count) else {
+                let mib = u64::from(second.granules) * GRANULE >> 20;
+                return Err(format!("{mib} MiB of low addresses are too few"));
+            };
+            (at, second.from + u64::from(at) * GRANULE)
+        };
+        let h = self.heap(count * GRANULE).inspect_err(|_| {
+            if let Some(second) = &mut self.lock().second {
+                second.free.give(u64::from(at), count);
+            }
+        })?;
         let (resource, cpu) = (h._whole.clone(), h.cpu);
         let mut b = self.lock();
         let n = b.heaps.len() as u32;
-        let second = b.second.as_mut().ok_or("no low addresses are to be had")?;
-        if u64::from(second.used) + count > u64::from(second.granules) {
-            return Err(format!("{} MiB of low addresses are too few", u64::from(second.granules) * GRANULE >> 20));
-        }
-        let short = second.from + u64::from(second.used) * GRANULE;
-        second.used += count as u32;
         b.heaps.push(Tiles::whole(h));
-        self.window(short / STEP)?;
         self.map(&mut b, vec![Run { window: short / STEP, earlier: 0, to: (short % STEP / GRANULE) as u32, heap: n, from: 0, tiles: count as u32 }])?;
         // SAFETY: a plain question.
         Ok(Mapped { va: unsafe { resource.GetGPUVirtualAddress() }, cpu, resource, bytes: count * GRANULE, short })
@@ -1493,25 +1548,16 @@ impl Space {
             known(n);
             return place(n);
         }
-        let n = match second.free.get_mut(&count).and_then(Vec::pop) {
-            Some(n) => n,
-            None if second.used + count <= second.granules => {
-                second.used += count;
-                second.used - count
-            }
-            None => return None,
-        };
+        self.window(window).ok()?;
+        let n = second.name(first, count)?;
         let mut runs = Vec::new();
         for (k, g) in (first..first + u64::from(count)).enumerate() {
-            second.at.entry(g).or_default().push(n + k as u32);
             // (Without memory yet: it is shown here too as soon as it has some.)
             if let Some(&(heap, tile)) = b.places.get(&g) {
                 runs.push(Run { window, earlier: 0, to: ((from % STEP) / GRANULE) as u32 + n + k as u32, heap, from: tile, tiles: 1 });
             }
         }
-        second.of.insert((first, count), n);
         self.counts.second.fetch_add(u64::from(count), Relaxed);
-        self.window(window).ok()?;
         if !runs.is_empty() {
             self.map(b, runs).ok()?;
         }
@@ -2616,5 +2662,93 @@ mod tests {
             left() < BYTES >> 21
         });
         assert!(gone, "{} MiB of {} stayed behind", left(), BYTES >> 20);
+    }
+
+    #[test]
+    fn short_ranges_join_and_split_without_moving_live_addresses() {
+        let mut s = Second::new(0, 5);
+        assert_eq!(s.name(9, 1), Some(0));
+        assert_eq!(s.name(20, 1), Some(1));
+        assert_eq!(s.name(30, 1), Some(2));
+        assert_eq!(s.name(40, 2), Some(3));
+        assert_eq!(s.take(1), None);
+        assert_eq!(s.forget(30), 1);
+        assert_eq!(s.forget(20), 1);
+        assert_eq!(s.take(3), None);
+        assert_eq!(s.take(2), Some(1));
+        assert_eq!(s.forget(41), 2);
+        assert_eq!(s.take(1), Some(3));
+        assert_eq!(s.take(1), Some(4));
+        assert_eq!(s.take(1), None);
+        assert_eq!(s.of[&(9, 1)], 0);
+    }
+
+    #[test]
+    fn short_ranges_fit_kept_copies_after_the_tail_runs_out() {
+        let mut s = Second::new(0, 65);
+        assert_eq!(s.permanent(1), Some(0));
+        for g in 0..64 {
+            assert!(s.name(g, 1).is_some());
+        }
+        for g in 0..64 {
+            assert_eq!(s.forget(g), 1);
+        }
+        assert_eq!(s.permanent(64), Some(1));
+        assert_eq!(s.take(1), None);
+    }
+
+    #[test]
+    fn short_ranges_wait_for_the_last_release() {
+        let mut b = Backing::default();
+        b.held.insert(7, 2);
+        b.release(7, 0);
+        assert_eq!(b.expired(FRAMES), None);
+        b.release(7, 10);
+        b.held.insert(7, 1);
+        b.release(7, 14);
+        assert_eq!(b.expired(10 + FRAMES), None);
+        assert_eq!(b.expired(14 + FRAMES - 1), None);
+        assert_eq!(b.expired(14 + FRAMES), Some(7));
+        assert_eq!(b.expired(100), None);
+
+        b.held.insert(8, 1);
+        b.release(8, 101);
+        b.held.insert(8, 1);
+        assert_eq!(b.expired(101 + FRAMES), None);
+        b.release(8, 110);
+        b.held.insert(8, 1);
+        b.release(8, 110);
+        assert_eq!(b.expired(110 + FRAMES), Some(8));
+        assert_eq!(b.expired(110 + FRAMES), None);
+        assert!(b.leaving.is_empty() && b.last_release.is_empty());
+    }
+
+    #[test]
+    fn short_ranges_recover_all_space_after_repeated_passes() {
+        let mut s = Second::new(0, 16);
+        for _ in 0..256 {
+            assert_eq!(s.name(10, 4), Some(0));
+            assert_eq!(s.name(12, 1), Some(4));
+            assert_eq!(s.name(20, 8), Some(5));
+            assert_eq!(s.forget(12), 5);
+            assert_eq!(s.forget(12), 0);
+            assert!(!s.at.contains_key(&10));
+            assert_eq!(s.take(6), None);
+            assert_eq!(s.forget(22), 8);
+            assert!(s.at.is_empty() && s.of.is_empty());
+            assert_eq!(s.name(50, 16), Some(0));
+            assert_eq!(s.take(1), None);
+            assert_eq!(s.forget(50), 16);
+        }
+    }
+
+    #[test]
+    fn short_ranges_reject_oversized_requests_without_losing_room() {
+        let mut s = Second::new(0, 16);
+        assert_eq!(s.permanent(1), Some(0));
+        assert_eq!(s.take(u32::MAX), None);
+        assert_eq!(s.permanent(u64::MAX), None);
+        assert_eq!(s.take(0), None);
+        assert_eq!(s.take(15), Some(1));
     }
 }

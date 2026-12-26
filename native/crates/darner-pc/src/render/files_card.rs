@@ -67,18 +67,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// What nobody has of a heap, in stretches that do not touch.
 #[derive(Default)]
-struct Stretches {
+pub(super) struct Stretches {
     free: BTreeMap<u64, u64>,
     longest: u64,
 }
 
 impl Stretches {
-    fn of(bytes: u64) -> Stretches {
+    pub(super) fn of(bytes: u64) -> Stretches {
         Stretches { free: BTreeMap::from([(0, bytes)]), longest: bytes }
     }
 
     /// The shortest one that is long enough, or its beginning.
-    fn take(&mut self, bytes: u64) -> Option<u64> {
+    pub(super) fn take(&mut self, bytes: u64) -> Option<u64> {
         if self.longest < bytes {
             return None;
         }
@@ -93,7 +93,7 @@ impl Stretches {
         Some(at)
     }
 
-    fn give(&mut self, at: u64, bytes: u64) {
+    pub(super) fn give(&mut self, at: u64, bytes: u64) {
         let (mut at, mut len) = (at, bytes);
         if let Some((&before, &its)) = self.free.range(..at).next_back()
             && before + its == at
