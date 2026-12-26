@@ -776,7 +776,7 @@
         "look.start.lmb_melee.label": "Silahsızken sol tıklama",
         "look.start.lmb_melee.about": "Yaya ve silahsızken B veya X, sol tıklamanın normal tetiğinin yerini alır. X + RT ikisini birden gönderir. Oyun sürümü 1.0.2.1 gerekir.",
         "look.start.map_key_speed.label": "Haritada tuş hızı",
-        "look.start.mfg_unlocker.about": "Çoklu kare üretimi kilit açıcıyı yükler (mfg klasöründeki winmm.dll); DLSS çoklu kare üretimi olmayan kartlar için. streamline klasöründe NVIDIA Streamline dosyaları (sl.interposer.dll ve eklentileri) gerekir.",
+        "look.start.mfg_unlocker.about": "Daha fazla üretilmiş karenin kilidini açar. RTX 40, yerleşik kilit açıcıyla 3x ve üzerine çıkar: hiçbir dosya gerekmez ve darner’ın kendi zamanlamasıyla çalışır (“Kare üretimi ritmi”: otomatik veya darner). Streamline üzerinden 2x’te kalır. mfg klasörü yalnızca RTX 20 ve 30 içindir: içindeki kilit açıcı DLL, kare üretimi Streamline üzerinden çalışırken ve Streamline dosyaları streamline klasöründeyken yüklenir.",
         "look.start.mfg_unlocker.label": "MFG UNLOCKER (MOD, RTX 20/30/40)",
         "look.start.aniso.about": "Dar açıdan bakılan dokuları net tutar (yollar, çıkartmalar, zeminler). Kapalı oyunun kendi filtrelemesini korur; 2x ile 16x en düşük gücü belirler. 16x'te biraz GPU harcar. O andan sonra oluşturulan örnekleyicilere hemen uygulanır.",
         "look.start.aniso.label": "Anizotropik filtreleme",

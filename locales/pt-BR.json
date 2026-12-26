@@ -775,7 +775,7 @@
         "look.start.lmb_melee.label": "Clique esquerdo sem arma",
         "look.start.lmb_melee.about": "A pé e sem arma, B ou X substitui o gatilho do clique esquerdo. X + RT envia ambos. Requer a versão 1.0.2.1 do jogo.",
         "look.start.map_key_speed.label": "Velocidade das teclas no mapa",
-        "look.start.mfg_unlocker.about": "Carrega o desbloqueador de geração de múltiplos quadros (winmm.dll na pasta mfg), para placas sem a geração de múltiplos quadros do DLSS. Requer os arquivos do NVIDIA Streamline (sl.interposer.dll e seus plugins) na pasta streamline.",
+        "look.start.mfg_unlocker.about": "Desbloqueia mais quadros gerados. Uma RTX 40 consegue 3x ou mais com o desbloqueio integrado: ele não precisa de nenhum arquivo e funciona com o ritmo próprio do darner (“Ritmo da geração de quadros”: automático ou darner). Pelo Streamline, fica em 2x. A pasta mfg serve só para RTX 20 e 30: a DLL de desbloqueio nela é carregada quando a geração de quadros passa pelo Streamline, com os arquivos do Streamline na pasta streamline.",
         "look.start.mfg_unlocker.label": "MFG UNLOCKER (MOD, RTX 20/30/40)",
         "look.start.aniso.about": "Mantém as texturas nítidas vistas em ângulo acentuado (ruas, adesivos, pisos). Desligado mantém a filtragem do jogo; de 2x a 16x define a força mínima. Custa um pouco de GPU em 16x. Vale na hora para os samplers criados a partir daí.",
         "look.start.aniso.label": "Filtragem anisotrópica",
