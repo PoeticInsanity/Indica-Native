@@ -73,7 +73,7 @@ const fn says(places: u32) -> [u8; 5] {
 /// The program of this build is mapped at `base` and nothing of it runs yet.
 pub(super) unsafe fn install(base: usize) -> Result<(), String> {
     // SAFETY: by contract; the bytes are compared.
-    unsafe { super::change(base, AT, &ASKS, &says(PLACES), "room for the world's objects") }?;
+    unsafe { super::mend(base, AT, &ASKS, &says(PLACES), "room for the world's objects") }?;
     BASE.store(base, Relaxed);
     Ok(())
 }
