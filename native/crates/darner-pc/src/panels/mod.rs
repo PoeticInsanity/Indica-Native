@@ -104,7 +104,7 @@ pub fn install() {
         _ => 2,
     };
     FIGURES.store(figures, Relaxed);
-    if figures > 0 || rows::limits() || rows::fps_line() {
+    if figures > 0 || rows::limits() || rows::fps_line() || notice::waits() {
         tell(Event::Changed);
     }
 }
