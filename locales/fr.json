@@ -942,7 +942,7 @@
         "look.start.stats_see.label": "TRANSPARENCE",
         "look.start.stats_specs.about": "LE CPU ET SA FRÉQUENCE ACTUELLE, LA RAM ET SA VITESSE, LE GPU ET SA MÉMOIRE VIDÉO.",
         "look.start.stats_specs.label": "CONFIG DU PC (CPU, RAM, GPU)",
-        "look.start.stream_budget.about": "Mémoire où le jeu charge textures et géométrie, au lieu de celle de la console. Avec 8 Go de mémoire vidéo ou moins, laissez défaut ou baissez-la : un nombre élevé remplit la carte.",
+        "look.start.stream_budget.about": "Quantité de textures et de géométrie que le jeu vise à garder chargée. Défaut suit la place sur la carte ; un nombre reste fixe. Ce n’est pas une limite : un lieu qui demande plus l’obtient. Moins économise la mémoire vidéo, mais l’image est plus floue.",
         "look.start.stream_budget.label": "Budget de streaming",
         "look.start.stretch.about": "Remplit toute la fenêtre au lieu de garder les proportions avec des bandes.",
         "look.start.stretch.label": "Étirer à la fenêtre",
