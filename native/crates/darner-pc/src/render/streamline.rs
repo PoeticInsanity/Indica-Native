@@ -522,9 +522,11 @@ pub(super) fn before_device(card: &DXGI_ADAPTER_DESC1, name: &str) {
     // (Another maker's library for the RTX 20 and 30 changes what Streamline finds, so it comes before it.)
     if kind == Arch::AmpereTuring
         && start.unlocker
-        && let Some(dll) = others
     {
-        crate::mods::load_unlocker(&dll);
+        match others {
+            Some(dll) => crate::mods::load_unlocker(&dll),
+            None => crate::mods::no_unlocker(),
+        }
     }
     match begin(&folder, &folders, card.AdapterLuid) {
         Ok(()) => {

@@ -145,11 +145,22 @@ fn unlocker_places(named: Option<PathBuf>, home: Option<&Path>, program: Option<
     folders.flat_map(|f| [f.join("winmm.dll"), f.join("MFGUnlocker.dll")]).chain(program.map(|p| p.join("winmm.dll"))).collect()
 }
 
-/// That library, if the player has it.
-pub(crate) fn unlocker() -> Option<PathBuf> {
+/// The same for this player.
+fn places_of_unlocker() -> Vec<PathBuf> {
     let of = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let home = of("DARNER_HOME").or_else(|| Some(of("LOCALAPPDATA")?.join("darner")));
-    unlocker_places(of("DARNER_MFG_UNLOCKER_DLL"), home.as_deref(), darners_folder().as_deref()).into_iter().find(|file| file.is_file())
+    unlocker_places(of("DARNER_MFG_UNLOCKER_DLL"), home.as_deref(), darners_folder().as_deref())
+}
+
+/// That library, if the player has it.
+pub(crate) fn unlocker() -> Option<PathBuf> {
+    places_of_unlocker().into_iter().find(|file| file.is_file())
+}
+
+/// The player asked for it on an RTX 20 or 30, and there is none: the log says where it was looked for.
+pub(crate) fn no_unlocker() {
+    let places: Vec<String> = places_of_unlocker().iter().map(|file| file.display().to_string()).collect();
+    tracing::warn!("mods: the MFG Unlocker is asked for, but its file is in none of these places: {}", places.join("; "));
 }
 
 static UNLOCKER: AtomicBool = AtomicBool::new(false);
