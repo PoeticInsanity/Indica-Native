@@ -16,6 +16,8 @@ The sources are TrueKeys' own but for these changes, each marked with "Darner" w
 - The game's function that reads the pads is Darner's (`darner-input`, `engine.rs`), which calls TrueKeys' writers for buttons, triggers and sticks.
 - `hooks.rs`, `lib.rs`: where Darner presses a button for the player (the start screen's A), the controller becomes the device in use, since no
   action is on a controller's button while the keys are.
+- `crates/host/src/os.rs`: the pointer's place in the menus and on the map is one in the game's interface, not in the window: where the window is
+  wider than 16:9, the interface has only the middle of it.
 - `device.rs`: a mouse that lies still and gives a count now and then no longer keeps a controller waiting.
 - `lib.rs`: which device is in use, where the player is and what hidden mappings were put on goes into Darner's log with `log = off` too (the first
   160 such lines).

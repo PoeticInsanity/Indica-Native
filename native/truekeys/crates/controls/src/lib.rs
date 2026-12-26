@@ -117,6 +117,11 @@ pub mod darner_pad {
         let _ = host::os::post_message_w(window, crate::confine::WM_APP_SYNC_CURSOR, 0, 0);
     }
 
+    /// Where the game's interface lies in its window: left, top, width and height, of 1. The pointer is at places of it.
+    pub fn interface_at(place: [f32; 4]) {
+        host::os::interface_at(place);
+    }
+
     /// The map is open and drawn.
     pub fn map_open() -> bool {
         crate::worldmap::open(host::sys::now_ms(), 300)
