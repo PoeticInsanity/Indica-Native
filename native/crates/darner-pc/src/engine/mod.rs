@@ -31,6 +31,7 @@ mod small;
 mod tables;
 mod textures;
 pub mod threads;
+mod uploads;
 pub mod view_angle;
 mod weather;
 mod weathers;
@@ -101,6 +102,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         reflection_tiles::install(base, hooks)?;
         weathers::install(base)?;
         requests::install(base)?;
+        uploads::install(base)?;
         shared_shader::install(base)?;
     }
     cutscene_bars::install(base);
