@@ -204,9 +204,14 @@ fn keep(list: usize, crumbs: Vec<Crumb>) {
 type Where = Box<dyn Fn(u64) -> Option<String> + Send + Sync>;
 static WHERE: OnceLock<Where> = OnceLock::new();
 
-/// `says` is asked what lies at the address a card could not read.
-pub(crate) fn ask(says: Where) {
+/// Who can say where the card has what is ours.
+type All = Box<dyn Fn() -> String + Send + Sync>;
+static ALL: OnceLock<All> = OnceLock::new();
+
+/// `says` is asked what lies at the address a card could not read, `all` where everything is if nobody knows that address.
+pub(crate) fn ask(says: Where, all: All) {
     let _ = WHERE.set(says);
+    let _ = ALL.set(all);
 }
 
 /// All that is known of a device that is gone, for the end of a message. Whoever asks later (the present that fails) is told the same.
@@ -252,8 +257,15 @@ fn known(device: &ID3D12Device) -> String {
     if on() {
         text += &lists_of(device);
     }
+    if !text.contains(COULD_NOT_READ)
+        && let Some(all) = ALL.get()
+    {
+        let _ = write!(text, "; addresses of the card's: {}", all());
+    }
     text
 }
+
+const COULD_NOT_READ: &str = "; it could not read ";
 
 /// The address the card could not read, what is there now, and what was there and went lately.
 fn fault(device: &ID3D12Device) -> String {
@@ -265,7 +277,7 @@ fn fault(device: &ID3D12Device) -> String {
             Ok(_) => return "; no address it could not read".into(),
             Err(e) => return format!("; nothing of an address it could not read ({e})"),
         };
-        let mut text = format!("; it could not read {:#x}", found.PageFaultVA);
+        let mut text = format!("{COULD_NOT_READ}{:#x}", found.PageFaultVA);
         if let Some(what) = WHERE.get().and_then(|says| says(found.PageFaultVA)) {
             let _ = write!(text, ": {what}");
         }

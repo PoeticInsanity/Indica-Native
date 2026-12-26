@@ -328,6 +328,24 @@ pub(crate) fn retained(at: usize, bytes: usize, began: Instant) -> String {
     found
 }
 
+/// Stretches (where, how long) as text, those that touch as one. Not more than a line of the log bears.
+fn runs(mut all: Vec<(u64, u64)>) -> String {
+    const MOST: usize = 40;
+    all.sort_unstable();
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for (at, len) in all {
+        match runs.last_mut() {
+            Some((_, end)) if at <= *end => *end = (*end).max(at + len),
+            _ => runs.push((at, at + len)),
+        }
+    }
+    let mut text: Vec<_> = runs.iter().take(MOST).map(|(from, to)| format!("{from:#x} to {to:#x}")).collect();
+    if runs.len() > MOST {
+        text.push(format!("{} more", runs.len() - MOST));
+    }
+    if text.is_empty() { "nowhere".into() } else { text.join(", ") }
+}
+
 /// A buffer over a block of the title's own memory.
 struct Shown {
     resource: ID3D12Resource,
@@ -702,6 +720,14 @@ impl Space {
             return s.va + (address - s.from);
         }
         self.window_at(address).map_or(0, |w| w.va + address % STEP)
+    }
+
+    /// Where the card has all of this, for the report of a card that stopped where nobody says which address it could not read. (Under Wine the
+    /// system's own log has that address, and it is of the same kind.)
+    pub(crate) fn whereabouts(&self) -> String {
+        let shown = self.shown.iter().filter_map(OnceLock::get).map(|s| (s.va, s.to - s.from));
+        let windows = self.parts.iter().filter_map(OnceLock::get).flat_map(|p| [&p.window, &p.earlier[0], &p.earlier[1]]).filter_map(OnceLock::get);
+        format!("the title's own memory at {}; windows at {}", runs(shown.collect()), runs(windows.map(|w| (w.va, 2 * STEP)).collect()))
     }
 
     /// What lies at one of the card's addresses, for the report of a card that stopped.
@@ -1868,6 +1894,13 @@ mod tests {
         assert_eq!(shared(from - GRANULE, from + GRANULE), GRANULE);
         assert_eq!(shared(to - GRANULE, to + GRANULE), GRANULE);
         assert_eq!(shared(from - GRANULE, to + GRANULE), 32 * GRANULE);
+    }
+
+    #[test]
+    fn stretches_that_touch_are_told_as_one() {
+        assert_eq!(runs(Vec::new()), "nowhere");
+        assert_eq!(runs(vec![(0x3000, 0x1000), (0x1000, 0x1000), (0x2000, 0x800), (0x2400, 0x100)]), "0x1000 to 0x2800, 0x3000 to 0x4000");
+        assert!(runs((0..50).map(|i| (i << 20, 1)).collect()).ends_with(", 10 more"));
     }
 
     /// Different bytes for every place: a command that takes a wrong one must not find the same.
