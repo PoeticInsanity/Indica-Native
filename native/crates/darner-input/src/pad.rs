@@ -94,6 +94,9 @@ impl PadState {
 
 /// The pad the keys make by the fixed table.
 pub(crate) fn fallback(keys: Keys) -> PadState {
+    if crate::external_controls() {
+        return PadState::REST;
+    }
     let on = |vk: u8| if keys.has(vk) { 1.0 } else { 0.0 };
     PadState {
         buttons: FALLBACK_BUTTONS

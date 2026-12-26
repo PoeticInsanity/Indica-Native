@@ -20,17 +20,14 @@ const USUAL: &str = include_str!("../../../truekeys/config/truekeys.ini");
 pub const RADIANS: f32 = 0.0007;
 
 /// Whether TrueKeys has the keyboard and the mouse in this run: unless the player turned them off, or wants Darner's own controls
-/// (`DARNER_PC_CONTROLS=darner`, the menu's row).
+/// (`DARNER_PC_CONTROLS=darner`, the menu's row) or external controls.
 pub fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let own = std::env::var("DARNER_PC_CONTROLS").ok();
-        plays(own.as_deref(), crate::mnk::turned_off())
-    })
+    *ON.get_or_init(|| plays(crate::pc_controls(), crate::mnk::turned_off()))
 }
 
-fn plays(asked: Option<&str>, off: bool) -> bool {
-    !off && !asked.is_some_and(|asked| asked.trim().eq_ignore_ascii_case("darner"))
+fn plays(asked: crate::PcControls, off: bool) -> bool {
+    !off && asked == crate::PcControls::TrueKeys
 }
 
 fn folder() -> Option<PathBuf> {
@@ -247,7 +244,10 @@ mod tests {
 
     #[test]
     fn it_plays_unless_the_player_wants_something_else() {
+        let plays = |value, off| plays(crate::requested_controls(value), off);
         assert!(plays(None, false) && plays(Some("truekeys"), false) && plays(Some(""), false));
+        assert!(plays(Some("unknown"), false));
+        assert!(!plays(Some("external"), false));
         assert!(!plays(Some(" Darner "), false) && !plays(None, true) && !plays(Some("truekeys"), true));
     }
 

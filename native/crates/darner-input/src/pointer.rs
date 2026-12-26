@@ -44,6 +44,9 @@ fn asks_again(out: bool, was_out: bool, came: bool, pads_only: bool, wanted: boo
 
 /// A frame of the game's, with what was in front in the one before and whether a pad did something.
 pub(crate) fn frame(window: Option<HWND>, out: bool, was_out: bool, pad_used: bool) {
+    if crate::external_controls() {
+        return;
+    }
     static IN_FRONT: AtomicBool = AtomicBool::new(false);
     let came = !IN_FRONT.swap(window.is_some(), Relaxed) && window.is_some();
     let again = asks_again(out, was_out, came, pads_only(), WANTED.load(Relaxed), pad_used);
@@ -59,6 +62,9 @@ pub(crate) fn frame(window: Option<HWND>, out: bool, was_out: bool, pad_used: bo
 
 /// The window's messages about the pointer. Whether it was hidden for this one.
 pub(crate) fn window_message(message: u32, lparam: isize) -> bool {
+    if crate::external_controls() {
+        return false;
+    }
     match message {
         wm::WM_MOUSEMOVE if moved(AT.swap(lparam, Relaxed), lparam) => WANTED.store(true, Relaxed),
         wm::WM_LBUTTONDOWN | wm::WM_RBUTTONDOWN | wm::WM_MBUTTONDOWN | wm::WM_XBUTTONDOWN => WANTED.store(true, Relaxed),
@@ -109,6 +115,24 @@ mod tests {
     fn who_has_the_mouse_says_whether_pads_are_all_there_is() {
         if crate::alone(concat!(module_path!(), "::who_has_the_mouse_says_whether_pads_are_all_there_is"), &[("DARNER_MNK", &"0"), ("DARNER_PC_CONTROLS", &"truekeys")]) {
             assert!(pads_only() && !crate::truekeys::on());
+        }
+    }
+
+    #[test]
+    fn external_controls_keep_the_pointer_after_pad_input() {
+        let test = concat!(
+            module_path!(),
+            "::external_controls_keep_the_pointer_after_pad_input"
+        );
+        if crate::alone(
+            test,
+            &[("DARNER_PC_CONTROLS", &"external"), ("DARNER_MNK", &"0")],
+        ) {
+            frame(None, false, false, true);
+            assert!(WANTED.load(Relaxed));
+            WANTED.store(false, Relaxed);
+            assert!(!window_message(wm::WM_LBUTTONDOWN, 0));
+            assert!(!WANTED.load(Relaxed));
         }
     }
 

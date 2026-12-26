@@ -1305,6 +1305,9 @@ fn store() -> Option<&'static LiveStore> {
     static STORE: OnceLock<Option<LiveStore>> = OnceLock::new();
     STORE
         .get_or_init(|| {
+            if crate::external_controls() {
+                return None;
+            }
             if std::env::var("DARNER_MNK")
                 .ok()
                 .and_then(|v| flag(&v))

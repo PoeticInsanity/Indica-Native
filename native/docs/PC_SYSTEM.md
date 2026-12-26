@@ -397,6 +397,18 @@ What the player wrote into `bindings.ini` is theirs. A line that is not understo
 cannot be read is played without, never written to, and counts as soon as it can be. Another text takes its place only as a whole and once it is on
 disk. "All as it was in the beginning" keeps what was there as `bindings.ini.old`.
 
+### External controls
+
+Set `DARNER_PC_CONTROLS=external` before launch if another input provider handles the mouse and keyboard itself. This takes precedence over
+`DARNER_MNK` and the saved keyboard and mouse choice. Darner skips TrueKeys, its own bindings and fallback key-to-pad mapping, cursor hiding,
+raw mouse registration and the mouse look hooks. Frame Warp loses the look observer even with a pad. The engine keyboard table, Darner's panel
+shortcuts and physical pad handling stay in place. Choose Auto under Controls if a saved keyboard-only mode has disabled pads.
+
+This setting does not load a controller DLL or restore calls to `GameInput.dll`. A provider that needs those calls still cannot supply input
+through them. There is no automatic switch back if the provider is missing. Unset the variable and restart to restore the saved choice.
+Unknown values retain the usual TrueKeys default. Variables named `LARP_*` do not select this mode. F1 still shows the saved provider.
+Look for `input: external keyboard and mouse` in the startup log to confirm the override.
+
 ## Sound
 
 `crates/darner-sound`. The engine mixes on the processor and plays through Windows by itself. Three things it had left to hardware are ours, on three

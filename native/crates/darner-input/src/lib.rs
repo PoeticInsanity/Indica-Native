@@ -206,20 +206,54 @@ pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
         }
         playstation::install_hook(base, image.info().size_of_image as usize);
         haptics::install(base, image.info().size_of_image as usize);
-        mouselook::install_asked(base);
-        if !truekeys::on() {
+        if darner_look() {
+            mouselook::install_asked(base);
             linearlook::install(base, image.info().size_of_image as usize);
         }
         vehicle::install(base);
         native_actions::install(base);
     }
-    tracing::info!("input: pads, keyboard and mouse are ours");
+    if external_controls() {
+        tracing::info!("input: external keyboard and mouse, no look hook or raw mouse input");
+    } else {
+        tracing::info!("input: pads, keyboard and mouse are ours");
+    }
     Ok(())
 }
 
 /// Says `what` once; for a panic that must not get into the engine or into Windows.
 fn survived<T>(once: &'static Once, what: &str, work: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(work)).map_err(|_| once.call_once(|| tracing::error!("input: {what}"))).ok()
+}
+
+/// The keyboard and mouse owner is fixed for the run before the input hooks are placed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PcControls {
+    TrueKeys,
+    Darner,
+    External,
+}
+
+fn requested_controls(value: Option<&str>) -> PcControls {
+    match value.map(str::trim) {
+        Some(s) if s.eq_ignore_ascii_case("external") => PcControls::External,
+        Some(s) if s.eq_ignore_ascii_case("darner") => PcControls::Darner,
+        _ => PcControls::TrueKeys,
+    }
+}
+
+fn pc_controls() -> PcControls {
+    static OWNER: OnceLock<PcControls> = OnceLock::new();
+    *OWNER.get_or_init(|| requested_controls(std::env::var("DARNER_PC_CONTROLS").ok().as_deref()))
+}
+
+fn external_controls() -> bool {
+    pc_controls() == PcControls::External
+}
+
+/// Pad-only play still needs the look observer for Frame Warp. An external owner needs the entry.
+fn darner_look() -> bool {
+    !external_controls() && !truekeys::on()
 }
 
 /// The window's messages (raw input, keys, wheel, focus): an answer when the message is ours.
@@ -343,6 +377,75 @@ pub(crate) fn alone(test: &str, variables: &[(&str, &dyn AsRef<std::ffi::OsStr>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_controls_override_enabled_bindings() {
+        let test = concat!(
+            module_path!(),
+            "::external_controls_override_enabled_bindings"
+        );
+        if alone(
+            test,
+            &[
+                ("DARNER_PC_CONTROLS", &" ExTeRnAl "),
+                ("DARNER_MNK", &"1"),
+                ("DARNER_NO_PADS", &"0"),
+            ],
+        ) {
+            assert!(!truekeys::on());
+            assert!(!mnk::enabled());
+            assert!(mnk::aim_settings().is_none());
+            assert!(!pads::left_out());
+        }
+    }
+
+    #[test]
+    fn external_controls_skip_the_pad_camera_observer() {
+        let test = concat!(
+            module_path!(),
+            "::external_controls_skip_the_pad_camera_observer"
+        );
+        if alone(
+            test,
+            &[("DARNER_PC_CONTROLS", &"external"), ("DARNER_MNK", &"0")],
+        ) {
+            assert!(!darner_look());
+        }
+    }
+
+    #[test]
+    fn external_controls_leave_the_sticks_to_the_pad() {
+        let test = concat!(
+            module_path!(),
+            "::external_controls_leave_the_sticks_to_the_pad"
+        );
+        if alone(
+            test,
+            &[("DARNER_PC_CONTROLS", &"external"), ("DARNER_MNK", &"0")],
+        ) {
+            let keys = [b'W', b'L'].into_iter().collect();
+            assert_eq!(pad::fallback(keys), pad::PadState::REST);
+        }
+    }
+
+    #[test]
+    fn turning_off_bindings_alone_keeps_the_observer_and_fallback() {
+        let test = concat!(
+            module_path!(),
+            "::turning_off_bindings_alone_keeps_the_observer_and_fallback"
+        );
+        if alone(
+            test,
+            &[
+                ("DARNER_MNK", &"0"),
+                ("LARP_MNK", &"0"),
+                ("LARP_CONTROLS", &"pad"),
+            ],
+        ) {
+            assert!(darner_look());
+            assert_eq!(pad::fallback([b'W'].into_iter().collect()).left_y, 1.0);
+        }
+    }
 
     #[test]
     fn the_library_is_not_there() {
