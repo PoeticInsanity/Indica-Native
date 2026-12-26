@@ -30,7 +30,7 @@ use crate::playstation;
 const SDL_GAMEPAD_TYPE_PS4: c_int = 5;
 const SDL_GAMEPAD_TYPE_PS5: c_int = 6;
 /// `SDL_GamepadType`s of Nintendo's Switch Pro Controller and a combined
-/// pair of Joy-Cons (SDL 3.5.0): their face labels are Nintendo's.
+/// pair of Joy-Cons: their face labels are Nintendo's.
 const SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO: c_int = 7;
 const SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: c_int = 10;
 

@@ -203,7 +203,7 @@ PlayStation pads (DualSense, DualShock 4) stay with Darner's own reader, trigger
 
 `darner.exe` can read those through **SDL3**'s gamepad API. It loads `SDL3.dll` at startup if the file is there; releases are `darner.exe` alone, so you add it yourself.
 
-1. Download the official Windows build from the [SDL releases](https://github.com/libsdl-org/SDL/releases): `SDL3-<version>-win32-x64.zip` (darner is built against SDL 3.4's headers; take a 3.4.x or newer release; **SDL 3.5.0 or newer** is recommended for combined Joy-Con detection and newer Switch Pro mappings).
+1. Download the official Windows build from the [SDL releases](https://github.com/libsdl-org/SDL/releases): `SDL3-<version>-win32-x64.zip` (darner is built against SDL 3.4's headers; take a 3.4.x or newer release; only some wired Switch Pro controllers that speak a protocol of their own need SDL 3.5.0 or newer).
 2. Extract **`SDL3.dll`** only into the same folder as `darner.exe`. To keep it somewhere else, set `$env:DARNER_SDL_PATH` to that folder in PowerShell before launching (or in `Darner\bin\launch.ps1` for FULL.zip installs).
 3. Start the game as usual. `Darner\logs\play.log` says which reader is in use:
    - without the DLL: `host pads: from XInput, which sees no DualShock 4 or DualSense: SDL3.dll not loaded from …`
@@ -211,7 +211,7 @@ PlayStation pads (DualSense, DualShock 4) stay with Darner's own reader, trigger
 4. As with the DualSense, close Steam (Steam Input) and remappers such as DS4Windows / BetterJoy, so the pad isn't seen twice.
 
 Notes:
-- **Button prompts follow the last device used** with `DARNER_CONTROLS=auto`. SDL identifies a **Nintendo Switch Pro Controller** and, with SDL 3.5.0 or newer, a **combined pair of Joy-Con**, and these get Nintendo labels (`B`/`A`/`Y`/`X`, `L`/`R`, `ZL`/`ZR`, `+`/`−`) in the title's own button frames. Individual Joy-Cons, GameCube and generic pads keep Xbox prompts. A PlayStation pad read through SDL gets Xbox prompts unless a PlayStation pad was seen over HID at start; force any style with `$env:DARNER_PROMPTS = 'xbox'`, `'playstation'`, `'nintendo'` (also `switch` or `switch-pro`), or `'keys'` (for controllers whose receiver hides their identity; keys works with Darner's own controls). With `DARNER_CONTROLS=mnk`, `pad` or `dualsense`, prompts stay those of the chosen device (key caps, Xbox, PlayStation).
+- **Button prompts follow the last device used** with `DARNER_CONTROLS=auto`. SDL identifies a **Nintendo Switch Pro Controller** and a **combined pair of Joy-Con**, and these get Nintendo labels (`B`/`A`/`Y`/`X`, `L`/`R`, `ZL`/`ZR`, `+`/`−`) in the title's own button frames. Individual Joy-Cons, GameCube and generic pads keep Xbox prompts. A PlayStation pad read through SDL gets Xbox prompts unless a PlayStation pad was seen over HID at start; force any style with `$env:DARNER_PROMPTS = 'xbox'`, `'playstation'`, `'nintendo'` (also `switch` or `switch-pro`), or `'keys'` (for controllers whose receiver hides their identity; keys works with Darner's own controls). With `DARNER_CONTROLS=mnk`, `pad` or `dualsense`, prompts stay those of the chosen device (key caps, Xbox, PlayStation).
 - **Input starts once pipeline compilation reaches 100 %**, the same as for any pad.
 - **A DualSense read by SDL gets no adaptive triggers or light bar effects** (see section 2). Leave `SDL3.dll` out if you only play with a PlayStation pad.
 
