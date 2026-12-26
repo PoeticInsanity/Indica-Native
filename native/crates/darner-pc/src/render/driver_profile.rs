@@ -14,6 +14,9 @@ pub(super) const NVIDIA: u32 = 0x10de;
 
 const SETTING: u32 = 0x001a_bc0f;
 const ENOUGH: u32 = 1 << 30;
+/// Whether the driver keeps on disk what it compiled, and the most MiB of it (NVIDIA's own list has both: PS_SHADERDISKCACHE and its MAX_SIZE).
+const ON_DISK: u32 = 0x0019_8fff;
+const ON_DISK_MIB: u32 = 0x00ac_8497;
 /// The profile a program without one gets: the one `darner nv-profile` makes too (`apps/darner/src/nvprofile.rs`), whose `--remove` takes it away.
 const PROFILE: &str = "Darner (shader heap)";
 
@@ -212,6 +215,7 @@ unsafe fn in_session(driver: &Driver, all: Handle, whole: &mut Text, name: Text,
                 setting.value[0]
             }
         };
+        tracing::info!("PC renderer: the driver's own files of compiled programs: {}", on_disk(driver, all, profile));
         let now = exactly.unwrap_or_else(|| before.max(ENOUGH));
         if now != before {
             let mut setting = empty::<Setting>();
@@ -223,6 +227,34 @@ unsafe fn in_session(driver: &Driver, all: Handle, whole: &mut Text, name: Text,
         }
         Ok((before, now))
     }
+}
+
+/// What the driver's settings say about its files, read and never written. (Without them every start compiles everything again, a hundred milliseconds
+/// for a program instead of a few, though what Direct3D gave us to keep is there.)
+///
+/// # Safety
+/// `all` is an open session with its settings loaded, `profile` one of its profiles.
+unsafe fn on_disk(driver: &Driver, all: Handle, profile: Handle) -> String {
+    let read = |id| {
+        // SAFETY: as in `set`.
+        unsafe {
+            let read: unsafe extern "C" fn(Handle, Handle, u32, *mut Setting) -> i32 = driver.get(0x73bf_8338).ok()?;
+            let mut setting = empty::<Setting>();
+            (read(all, profile, id, &mut *setting) == 0).then_some(setting.value[0])
+        }
+    };
+    let on = match read(ON_DISK) {
+        Some(0) => "switched OFF, so every start compiles everything again".to_owned(),
+        Some(1) => "on".to_owned(),
+        Some(other) => format!("{other:#x}"),
+        None => "nothing set (on)".to_owned(),
+    };
+    let most = match read(ON_DISK_MIB) {
+        Some(u32::MAX) => "no limit".to_owned(),
+        Some(mib) => format!("{mib} MiB at the most"),
+        None => "the driver's usual size".to_owned(),
+    };
+    format!("{on}; {most}")
 }
 
 /// So much from the next start on, as the player asks.
@@ -266,5 +298,24 @@ mod tests {
         assert_eq!(text("ab").unwrap()[..3], [97, 98, 0]);
         assert_eq!(text(&"x".repeat(2047)).unwrap()[2045..], [120, 120, 0]);
         assert!(text(&"x".repeat(2048)).is_none());
+    }
+
+    #[test]
+    fn the_driver_says_what_it_keeps_on_disk() {
+        let Ok(driver) = Driver::load() else { return };
+        // SAFETY: as in `set`; everything here only reads.
+        let said = unsafe {
+            let open: unsafe extern "C" fn(*mut Handle) -> i32 = driver.get(0x0694_d52e).ok().unwrap();
+            let close: unsafe extern "C" fn(Handle) -> i32 = driver.get(0xdad9_cff8).ok().unwrap();
+            let load: unsafe extern "C" fn(Handle) -> i32 = driver.get(0x375d_bd6b).ok().unwrap();
+            let everybodys: unsafe extern "C" fn(Handle, *mut Handle) -> i32 = driver.get(0x617b_ff9f).ok().unwrap();
+            let (mut all, mut profile): (Handle, Handle) = (std::ptr::null_mut(), std::ptr::null_mut());
+            assert_eq!((open(&mut all), load(all), everybodys(all, &mut profile)), (0, 0, 0));
+            let said = on_disk(&driver, all, profile);
+            close(all);
+            said
+        };
+        println!("{said}");
+        assert!(said.contains("; ") && !said.starts_with("0x"), "{said}");
     }
 }
