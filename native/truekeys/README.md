@@ -21,6 +21,9 @@ The sources are TrueKeys' own but for these changes, each marked with "Darner" w
   160 such lines).
 - Its library of icons is part of the program: `assets/input_icons_truekeys.gfx`, made by
   `python tools/build_icon_library.py --keycaps assets/keycaps --kenney assets/kenney --out <folder>`.
+- Darner's SDL reader tells TrueKeys when a Switch Pro Controller or paired Joy-Con is connected
+  (or `DARNER_PROMPTS` forces a controller style), and `glyphs.rs` picks the Xbox, PlayStation or
+  Nintendo pictures for the pad in use.
 - The keys F8 and F11, which write files for its development, do nothing, and the status file is written only when `truekeys.ini` was read.
 
 For a newer version: copy its `crates`, `config`, `data` and `assets` over these and make the changes again. The test

@@ -33,7 +33,7 @@ fn pads_only() -> bool {
 
 /// Whether the pointer is hidden: not over a panel of ours (`out`), which is clicked. `pads_only`: the mouse is for nothing else.
 fn hides(out: bool, pads_only: bool, wanted: bool, last: Option<LastInput>) -> bool {
-    !out && (pads_only || !wanted && matches!(last, Some(LastInput::Pad | LastInput::PlayStationPad)))
+    !out && (pads_only || !wanted && matches!(last, Some(LastInput::Pad | LastInput::PlayStationPad | LastInput::NintendoPad)))
 }
 
 /// Whether Windows has to ask for the pointer again in this frame, for it does so by itself only when the mouse moves: the pad was used after the
@@ -86,7 +86,11 @@ mod tests {
     #[test]
     fn the_pad_hides_the_pointer_until_the_mouse_is_used() {
         let hides = |out, wanted, last| hides(out, false, wanted, last);
-        assert!(hides(false, false, Some(LastInput::Pad)) && hides(false, false, Some(LastInput::PlayStationPad)));
+        assert!(
+            hides(false, false, Some(LastInput::Pad))
+                && hides(false, false, Some(LastInput::PlayStationPad))
+                && hides(false, false, Some(LastInput::NintendoPad))
+        );
         assert!(!hides(false, true, Some(LastInput::Pad)), "the mouse was moved");
         assert!(!hides(false, false, Some(LastInput::KeyboardMouse)) && !hides(false, false, None));
         assert!(!hides(true, false, Some(LastInput::Pad)), "a panel of ours is clicked");

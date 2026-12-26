@@ -29,9 +29,20 @@ use crate::playstation;
 /// (PS4, PS5): ours there ([`CREATE`]), the touchpad is Select.
 const SDL_GAMEPAD_TYPE_PS4: c_int = 5;
 const SDL_GAMEPAD_TYPE_PS5: c_int = 6;
+/// `SDL_GamepadType`s of Nintendo's Switch Pro Controller and a combined
+/// pair of Joy-Cons (SDL 3.5.0): their face labels are Nintendo's.
+const SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO: c_int = 7;
+const SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: c_int = 10;
 
 fn create_back(kind: c_int) -> bool {
     matches!(kind, SDL_GAMEPAD_TYPE_PS4 | SDL_GAMEPAD_TYPE_PS5)
+}
+
+fn nintendo_kind(kind: c_int) -> bool {
+    matches!(
+        kind,
+        SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO | SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR
+    )
 }
 
 /// The bits of one reading: on PlayStation pads Back (Create) is ours, View
@@ -257,16 +268,27 @@ unsafe fn text(s: *const c_char) -> String {
     }
 }
 
+/// The pads' states and controller families, by their places.
+#[derive(Clone, Copy)]
+struct Slots {
+    pads: [Option<PadState>; PADS],
+    nintendo: [bool; PADS],
+}
+
 /// Between SDL's thread and the others.
 struct Shared {
-    pads: Mutex<[Option<PadState>; PADS]>,
+    pads: Mutex<Slots>,
     /// The motors asked for last, by place, until the thread has told the pad.
     rumble: Mutex<[Option<Motors>; PADS]>,
     /// SDL runs: the pads are its.
     active: AtomicBool,
 }
 
-static SHARED: Shared = Shared { pads: Mutex::new([None; PADS]), rumble: Mutex::new([None; PADS]), active: AtomicBool::new(false) };
+static SHARED: Shared = Shared {
+    pads: Mutex::new(Slots { pads: [None; PADS], nintendo: [false; PADS] }),
+    rumble: Mutex::new([None; PADS]),
+    active: AtomicBool::new(false),
+};
 
 /// Whether the pads are read here.
 pub(crate) fn active() -> bool {
@@ -275,7 +297,14 @@ pub(crate) fn active() -> bool {
 
 /// What the pads read now, by their places.
 pub(crate) fn pads() -> [Option<PadState>; PADS] {
-    *lock(&SHARED.pads)
+    lock(&SHARED.pads).pads
+}
+
+/// What the pads read now and which are Nintendo's Switch Pro or paired
+/// Joy-Con, by their places.
+pub(crate) fn read() -> ([Option<PadState>; PADS], [bool; PADS]) {
+    let slots = lock(&SHARED.pads);
+    (slots.pads, slots.nintendo)
 }
 
 /// Leaves the motors of a place for the thread, which owns SDL.
@@ -335,6 +364,8 @@ struct Pad {
     name: String,
     /// A PlayStation pad: its Back is Create ([`create_back`]).
     sony: bool,
+    /// A Switch Pro or paired Joy-Con ([`nintendo_kind`]).
+    nintendo: bool,
     raw: Raw,
     /// The speeds being held, and when they were last sent.
     rumble: Option<((u16, u16), Instant)>,
@@ -483,7 +514,9 @@ impl Thread {
             // SAFETY: an open gamepad, closed once.
             unsafe { (self.api.close_gamepad)(pad.gamepad) };
             self.pads[slot] = None;
-            lock(&self.shared.pads)[slot] = None;
+            let mut slots = lock(&self.shared.pads);
+            slots.pads[slot] = None;
+            slots.nintendo[slot] = false;
         }
         self.refused.retain(|id| listed.contains(id));
         for id in listed {
@@ -519,7 +552,8 @@ impl Thread {
             }
             // SAFETY: an open gamepad; its name or null.
             let name = unsafe { text((self.api.get_gamepad_name)(gamepad)) };
-            tracing::info!(slot, "pads: connected: {name}");
+            let nintendo = nintendo_kind(kind);
+            tracing::info!(slot, nintendo, "pads: connected: {name}");
             let sony = create_back(kind);
             let raw = Raw::read(&self.api, gamepad, sony);
             self.pads[slot] = Some(Pad {
@@ -527,24 +561,28 @@ impl Thread {
                 gamepad,
                 name,
                 sony,
+                nintendo,
                 raw,
                 rumble: None,
             });
-            lock(&self.shared.pads)[slot] = Some(raw.state());
+            let mut slots = lock(&self.shared.pads);
+            slots.pads[slot] = Some(raw.state());
+            slots.nintendo[slot] = nintendo;
         }
     }
 
     /// The open pads' states into the snapshot.
     fn read(&mut self) {
         let mut snapshot = lock(&self.shared.pads);
-        for (pad, shown) in self.pads.iter_mut().zip(snapshot.iter_mut()) {
-            let Some(pad) = pad else {
+        for slot in 0..PADS {
+            let Some(pad) = &mut self.pads[slot] else {
                 continue;
             };
+            snapshot.nintendo[slot] = pad.nintendo;
             let raw = Raw::read(&self.api, pad.gamepad, pad.sony);
             if raw != pad.raw {
                 pad.raw = raw;
-                *shown = Some(raw.state());
+                snapshot.pads[slot] = Some(raw.state());
             }
         }
     }
@@ -661,6 +699,17 @@ mod tests {
 
         let raw = Raw { buttons: pad_bits(0, false, true, true), axes: [0; AXES] };
         assert_eq!(raw.state().buttons & VIEW, VIEW);
+    }
+
+    #[test]
+    fn nintendo_prompts_accept_switch_pro_and_paired_joycons_only() {
+        for kind in [SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR] {
+            assert!(nintendo_kind(kind));
+        }
+        // Individual Joy-Cons (8/9) and GameCube (11) have different layouts.
+        for kind in [-1, 0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 255, c_int::MAX] {
+            assert!(!nintendo_kind(kind), "SDL type {kind}");
+        }
     }
 
     #[test]

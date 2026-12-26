@@ -294,7 +294,13 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "prompts",
         store: Store::Menu,
-        values: &[("auto", "menu.choice.auto"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("keys", "look.prompts.keys")],
+        values: &[
+            ("auto", "menu.choice.auto"),
+            ("xbox", "Xbox"),
+            ("playstation", "PlayStation"),
+            ("nintendo", "Nintendo"),
+            ("keys", "look.prompts.keys"),
+        ],
         first: Some("DARNER_PROMPTS"),
     },
     Start {

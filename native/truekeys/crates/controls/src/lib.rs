@@ -139,6 +139,16 @@ pub mod darner_pad {
         hooks::host_presses();
     }
 
+    /// A Nintendo Switch Pro Controller or paired Joy-Con is connected (from Darner's SDL reader).
+    pub fn set_nintendo_pad(on: bool) {
+        crate::runtime::set_pad_is_nintendo(on);
+    }
+
+    /// Force a controller prompt style from Darner's `DARNER_PROMPTS` (0 auto, 1 Xbox, 2 PlayStation, 3 Nintendo).
+    pub fn set_forced_prompts(style: u8) {
+        crate::runtime::set_forced_prompts(style);
+    }
+
     /// The buttons (by the game's numbers), then both triggers.
     ///
     /// # Safety
@@ -2036,8 +2046,10 @@ mod game {
             if pad_mode {
                 k.log.line(if runtime::pad_is_playstation() {
                     "DEVICE a PlayStation controller is connected: prompts show its buttons"
+                } else if runtime::pad_is_nintendo() {
+                    "DEVICE a Nintendo controller is connected: prompts show its labels"
                 } else {
-                    "DEVICE no PlayStation controller found: prompts keep the game's Xbox buttons"
+                    "DEVICE no PlayStation or Nintendo controller found: prompts keep the game's Xbox buttons"
                 });
             }
             // The slow work changes the lists: now, in this frame.
@@ -4170,6 +4182,10 @@ mod game {
 
         static PAD_PLAYSTATION: AtomicBool = AtomicBool::new(false);
 
+        static PAD_NINTENDO: AtomicBool = AtomicBool::new(false);
+
+        static FORCED_PROMPTS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
         pub(crate) fn set_pad_in_use(pad: bool) {
             if pad {
                 PAD_PLAYSTATION.store(host::os::sony_pad_connected(), Ordering::Relaxed);
@@ -4181,6 +4197,26 @@ mod game {
         /// time a controller takes over): prompts get its buttons' pictures (glyphs.rs).
         pub fn pad_is_playstation() -> bool {
             PAD_PLAYSTATION.load(Ordering::Relaxed)
+        }
+
+        /// A Nintendo Switch Pro Controller or paired Joy-Con is connected (Darner's SDL reader
+        /// tells us every frame): prompts get its labels (glyphs.rs).
+        pub fn pad_is_nintendo() -> bool {
+            PAD_NINTENDO.load(Ordering::Relaxed)
+        }
+
+        pub(crate) fn set_pad_is_nintendo(on: bool) {
+            PAD_NINTENDO.store(on, Ordering::Relaxed);
+        }
+
+        /// A forced controller prompt style from Darner's `DARNER_PROMPTS` (0 auto, 1 Xbox,
+        /// 2 PlayStation, 3 Nintendo): prompts get its pictures (glyphs.rs).
+        pub fn forced_prompts() -> u8 {
+            FORCED_PROMPTS.load(Ordering::Relaxed)
+        }
+
+        pub(crate) fn set_forced_prompts(style: u8) {
+            FORCED_PROMPTS.store(style, Ordering::Relaxed);
         }
 
         /// `host_pad = auto` with a controller in use: prompts keep the game's own buttons (glyphs.rs).

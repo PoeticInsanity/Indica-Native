@@ -127,7 +127,7 @@ fn first_look(confirms: bool, held: bool) -> Look {
 pub fn last_pad_used() -> Option<bool> {
     match pad::last_input() {
         Some(pad::LastInput::PlayStationPad) => Some(true),
-        Some(pad::LastInput::Pad) => Some(false),
+        Some(pad::LastInput::Pad | pad::LastInput::NintendoPad) => Some(false),
         _ => None,
     }
 }
@@ -197,6 +197,7 @@ pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
     pads::start(darners.get("pad_buttons").map(String::as_str));
     impulse::start();
     rumble::start();
+    truekeys::pad::set_forced_prompts(prompts::forced_truekeys_style(std::env::var("DARNER_PROMPTS").ok().as_deref()));
     // SAFETY: the caller's promise; each compares the program's code before it changes any.
     unsafe {
         // (TrueKeys draws the keys and a pad's buttons itself, and has its own camera.)
