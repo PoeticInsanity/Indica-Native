@@ -1371,6 +1371,13 @@ pub(super) fn fetches_xess() -> bool {
     FETCHING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether that was tried in this run, and nothing came of it.
+static FETCH_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn xess_fetch_failed() -> bool {
+    FETCH_FAILED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Has Intel's files for XeSS fetched behind the game and starts it again once they are there. Without them it goes on, and the player is told.
 /// False if there is nobody to do it.
 pub(super) fn fetch_xess_and_restart() -> bool {
@@ -1384,6 +1391,7 @@ pub(super) fn fetch_xess_and_restart() -> bool {
             Ok(()) => tracing::info!("settings       menu: Intel's files for XeSS were fetched"),
             Err(why) => tracing::warn!("settings       menu: Intel's files for XeSS were not fetched: {why}"),
         }
+        FETCH_FAILED.store(said.is_err(), Relaxed);
         FETCHING.store(false, Relaxed);
         if said.is_err() || !restart() {
             let key = if said.is_err() { "look.fetch_xess.failed" } else { "look.save_restart.failed" };

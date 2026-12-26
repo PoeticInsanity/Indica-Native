@@ -1082,8 +1082,7 @@ fn tabs(s: &State) -> Vec<Tab> {
                                 return Some(Item::Text);
                             }
                             if k == "*fetch_xess" {
-                                let picked = opt_of(s, "frame_generator").and_then(value_of) == Some(5.0);
-                                return (picked && crate::render::xess::to_fetch()).then_some(Item::Restart("look.fetch_xess"));
+                                return lacks_xess(s).then_some(Item::Restart("look.fetch_xess"));
                             }
                             if k == "*heap" {
                                 return Some(Item::Heap);
@@ -1773,12 +1772,27 @@ fn pick(s: &mut State, entry: Option<Entry>, armed: bool) {
     }
 }
 
+/// Whether XeSS is picked and Intel's files are still to be fetched for it.
+fn lacks_xess(s: &State) -> bool {
+    opt_of(s, "frame_generator").and_then(value_of) == Some(5.0) && crate::render::xess::to_fetch()
+}
+
+/// The restart an entry stands for. Who picks XeSS and takes the usual one wants its files as well (one player restarted, and had none); once they
+/// could not be fetched, the usual one is the usual one again.
+fn restart_of(key: &'static str, lacks_xess: bool, failed: bool) -> &'static str {
+    if key == "look.save_restart" && lacks_xess && !failed { "look.fetch_xess" } else { key }
+}
+
 /// Does what the action's old button did; `armed`: a restart was pressed once already.
 fn run_action(s: &mut State, item: Item, armed: bool) {
     if let Some(why) = not_ready(s, item) {
         s.menu.note = Some(why.to_owned());
         return;
     }
+    let item = match item {
+        Item::Restart(key) => Item::Restart(restart_of(key, lacks_xess(s), super::extra::xess_fetch_failed())),
+        other => other,
+    };
     match item {
         Item::Export => s.menu.note = Some(super::share::export(s)),
         Item::Import => s.menu.note = Some(super::share::start_import(s)),
@@ -2517,7 +2531,10 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     // A restart (on the bar) or the controls' reset pressed once: its "press again" note stands.
     let subject = if s.menu.look.bar.is_some() { bar_subject(s) } else { list.get(at).copied() };
     let armed = match subject {
-        Some(Item::Restart(key)) => s.menu.note.as_deref() == Some(t(&format!("{key}.again"))),
+        Some(Item::Restart(key)) => {
+            let key = restart_of(key, lacks_xess(s), super::extra::xess_fetch_failed());
+            s.menu.note.as_deref() == Some(t(&format!("{key}.again")))
+        }
         Some(Item::ResetControls) => s.menu.note.as_deref() == Some(t("look.reset_controls.again")),
         _ => false,
     };
@@ -4380,7 +4397,15 @@ fn text_box_view(s: &State) -> Option<dmenu::TextBox> {
 
 #[cfg(test)]
 mod memory_tests {
-    use super::memory_full;
+    use super::{memory_full, restart_of};
+
+    #[test]
+    fn the_usual_restart_fetches_xess_where_that_is_picked_and_not_there() {
+        assert_eq!(restart_of("look.save_restart", true, false), "look.fetch_xess");
+        assert_eq!(restart_of("look.save_restart", true, true), "look.save_restart");
+        assert_eq!(restart_of("look.save_restart", false, false), "look.save_restart");
+        assert_eq!(restart_of("look.clear_shaders", true, false), "look.clear_shaders");
+    }
 
     #[test]
     fn what_stays_for_later_does_not_fill_the_card() {
