@@ -266,16 +266,6 @@ pub(crate) mod modules {
         pub(crate) fn reapply() {}
     }
 
-    pub(crate) mod offline_store {
-        pub(crate) fn details_input(_: u32, _: u32, _: &[u8]) -> bool {
-            false
-        }
-
-        pub(crate) fn details_capturing() -> bool {
-            false
-        }
-    }
-
     pub(crate) mod lifecycle {
         pub(crate) use crate::system::ending::waits_for_us as wait_for_us;
 
