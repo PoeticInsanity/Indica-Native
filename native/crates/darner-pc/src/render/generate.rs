@@ -141,6 +141,17 @@ pub(crate) fn status() -> String {
     told(&stands(), REFUSED.load(Relaxed), super::mfg::is_left_off())
 }
 
+/// The player asks for pictures and gets none, for a reason that does not pass by itself ([`status`] says which).
+pub(crate) fn is_missing() -> bool {
+    // (What Streamline waits for passes.)
+    let by_streamline = asked_of_streamline() > 0 && !super::upscaler::is_own() && super::streamline::live();
+    !by_streamline && missing(&stands(), REFUSED.load(Relaxed))
+}
+
+fn missing((asked, _, wanted): &(u32, Generator, Result<u32, String>), refused: bool) -> bool {
+    *asked > 0 && wanted.as_ref().map_or(true, |&made| made > 0 && refused)
+}
+
 /// `more`: DLSS would make more to a frame on this card with the unlocker, which is off.
 fn told((asked, who, wanted): &(u32, Generator, Result<u32, String>), refused: bool, more: bool) -> String {
     match wanted {

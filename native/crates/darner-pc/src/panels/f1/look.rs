@@ -3771,6 +3771,10 @@ fn view(s: &State) -> View {
         }
         match item {
             Item::Opt(o) if s.opts[o].def.page == Page::Untested => row.push((upper(t("look.tag.untested"), chinese), dmenu::Mark::Quiet)),
+            // (Why is said below the row once it is picked.)
+            Item::Opt(o) if s.opts[o].def.key == "frame_generation" && s.live && crate::render::generate::is_missing() => {
+                row.push((upper(t("look.tag.no_frames"), chinese), dmenu::Mark::Warn))
+            }
             Item::Bind(i) if menu::rebinding(s) == Some(i) => row.push((upper(t("look.tag.listening"), chinese), dmenu::Mark::Info)),
             Item::Trainer(i) if s.menu.look.capture.as_ref().is_some_and(|c| c.option == i) => {
                 row.push((upper(t("trainer.hotkey.tag"), chinese), dmenu::Mark::Info))

@@ -115,6 +115,13 @@ fn the_menu_says_what_is_made_or_why_not() {
     assert_eq!(said(1, Generator::Dlss, Ok(0), false), "Frame generation rests while a cutscene plays");
     assert!(said(1, Generator::Fsr, Ok(1), true).starts_with("No frame generation: FSR refuses"));
     assert_eq!(said(1, Generator::Fsr, Err("FSR: no library".into()), true), "No frame generation: FSR: no library");
+    // The row's tag is there with each "No frame generation", and with nothing else.
+    for (asked, wanted, refused) in
+        [(0, Ok(0), false), (0, Err("no library".into()), false), (1, Ok(1), false), (1, Ok(0), true), (1, Ok(1), true), (1, Err("no library".into()), false)]
+    {
+        let stands: (u32, Generator, Result<u32, String>) = (asked, Generator::Fsr, wanted);
+        assert_eq!(missing(&stands, refused), told(&stands, refused, false).starts_with("No frame generation"), "{stands:?} {refused}");
+    }
 }
 
 const SAID: Said =
