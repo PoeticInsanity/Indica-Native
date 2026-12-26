@@ -676,7 +676,8 @@ passes of ours follow right behind them in the same list; with rays on none of t
 
 The settings count from the next frame on; their variables are `DARNER_AMBIENT`, `DARNER_PROBE_NEUTRAL`, `DARNER_AMBIENT_AIR`, `DARNER_AMBIENT_SPECULAR` and
 `DARNER_MIRROR_AMBIENT`, with any number. Water keeps the sky it reflects. The log says once for each program
-`light estimate: follows the engine's program that Resolves, 2560x1440, at 0.8`; if something is not where it is looked for, the reason is among those
+`light estimate: follows the engine's program that Resolves, 2560x1440, at 0.8`; if a program takes the depth from the heap by its number instead of
+at a register, as ours for AMD's cards does, it is looked for among those numbers too; if something is not where it is looked for, the reason is among those
 of the line of counts and the engine's light stays.
 
 ## Copies
