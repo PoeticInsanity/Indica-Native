@@ -717,7 +717,7 @@ pub fn key_poll(down: &[u8], menu_open: bool) -> Vec<u8> {
     *before = down.to_vec();
     drop(before);
     for i in fired {
-        fire(i);
+        crate::panels::trainer_ran(&rows::run(i));
     }
     taken
 }
