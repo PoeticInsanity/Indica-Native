@@ -572,6 +572,11 @@ pub(super) fn follow_grips() {
     GRIPS.store(wanted && darner_grips::has_pad(), Ordering::Release);
 }
 
+/// Whether a DualSense is there and the pad in use: the Steam Controller beside it lies still. (SMT, issue 1214.)
+pub(super) fn grips_aside() -> bool {
+    !LOST.load(Ordering::Relaxed) && super::pad::playstation_in_use()
+}
+
 /// Whether the haptics go to the pad: the PS5's behaviour that goes with
 /// them (`engine_haptics`, `ps5_rumble`) is on only then. Not while another
 /// pad is the one in use: that one gets the title's own rumble.
@@ -832,7 +837,7 @@ unsafe fn take(group: usize, feedback: super::Feedback) {
         }
         let left = std::slice::from_raw_parts(left, FRAME);
         let right = std::slice::from_raw_parts(right, FRAME);
-        if GRIPS.load(Ordering::Relaxed) && feedback.allows() && super::frame::focused() {
+        if GRIPS.load(Ordering::Relaxed) && !grips_aside() && feedback.allows() && super::frame::focused() {
             darner_grips::push(left, right, super::vibration::haptics_scale());
         }
         if ACTIVE.load(Ordering::Relaxed)
