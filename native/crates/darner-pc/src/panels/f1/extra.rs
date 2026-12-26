@@ -561,6 +561,25 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("DARNER_TEXSPK_PASS_MS"),
     },
     Start {
+        key: "host_cache",
+        store: Store::Menu,
+        values: &[
+            ("auto", "menu.choice.auto"),
+            ("0", "menu.choice.off"),
+            ("256", "256 MB"),
+            ("512", "512 MB"),
+            ("1024", "1 GB"),
+            ("2048", "2 GB"),
+            ("3072", "3 GB"),
+            ("4096", "4 GB"),
+            ("6144", "6 GB"),
+            ("8192", "8 GB"),
+            ("12288", "12 GB"),
+            ("16384", "16 GB"),
+        ],
+        first: None,
+    },
+    Start {
         key: "ram_trim",
         store: Store::Menu,
         values: &[

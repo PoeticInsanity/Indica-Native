@@ -306,7 +306,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             // detail (one row); the rest from `extra::STARTS`.
             ("look.section.copies", &["+wc_no_back", "+inplace_view", "+soft_views", "+texture_no_wait"]),
             ("look.section.texture_memory", &["texture_detail", "sharper_textures", "+texture_pass_budget"]),
-            ("look.section.ram", &["+ram_trim", "+pipeline_release", "+audio_heap_lock"]),
+            ("look.section.ram", &["+host_cache", "+ram_trim", "+pipeline_release", "+audio_heap_lock"]),
         ],
     ),
     (
