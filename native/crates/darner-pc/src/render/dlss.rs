@@ -201,12 +201,24 @@ pub(super) fn prepare(device: &ID3D12Device, models: &[std::path::PathBuf]) -> R
     // SAFETY: what it made for us.
     unsafe { (ngx.destroy)(can) };
     if there != Some(1) {
-        return Err(format!("this card or driver has none ({why:x?})"));
+        let missing = missing(why, models.iter().any(|m| m.join(super::nvidia_files::UPSCALER).is_file()));
+        if let Some(missing) = &missing {
+            super::generate::offered(super::generate::Generator::Dlss, Err(missing.clone()));
+        }
+        return Err(missing.unwrap_or_else(|| format!("this card or driver has none ({why:x?})")));
     }
     rr::offered(rr::answer(rays, models.iter().any(|m| m.join(super::nvidia_files::RAYS).is_file())));
     let _ = NGX.set(ngx);
     super::generate::offered(super::generate::Generator::Dlss, generates);
     Ok(path)
+}
+
+/// What to do where the card could have DLSS and only the library's file is not there: `why` it is not to be had, and whether the `file` is in one of
+/// the folders looked in.
+fn missing(why: Option<u32>, file: bool) -> Option<String> {
+    /// NVSDK_NGX_Result_FAIL_FeatureNotFound
+    const NOT_FOUND: u32 = 0xBAD0_0004;
+    (why == Some(NOT_FOUND) && !file).then(|| format!("{} is missing: `darner get-dlss` fetches it", super::nvidia_files::UPSCALER))
 }
 
 /// Gets DLSS ready if it is to be had.
@@ -756,6 +768,16 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_file_is_named_and_a_card_without_it_is_not_blamed_on_a_file() {
+        let not_found = Some(0xBAD0_0004_u32);
+        assert_eq!(missing(not_found, false).as_deref(), Some("nvngx_dlss.dll is missing: `darner get-dlss` fetches it"));
+        // The file is there, and the library does not take it; the card has none; the library did not say.
+        for (why, file) in [(not_found, true), (Some(0xBAD0_0001_u32), false), (None, false)] {
+            assert_eq!(missing(why, file), None, "{why:x?} {file}");
+        }
+    }
 
     /// What the library says with the models of one folder, `DARNER_TEST_MODELS`. (It begins once in a program, so this is one for by hand.)
     #[test]
