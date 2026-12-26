@@ -27,6 +27,7 @@ use crate::title::get;
 
 mod energy;
 mod filters;
+pub(super) mod made;
 mod glass;
 mod light;
 mod motion;
@@ -68,6 +69,11 @@ pub(crate) fn ask_raw(on: bool) {
     if RAW.swap(on, Relaxed) != on {
         tracing::info!("Ray Reconstruction: raw reflections are {}", if on { "wanted" } else { "off" });
     }
+}
+
+/// Ray Reconstruction makes the pictures and the player wants its reflections raw.
+fn raw_wanted() -> bool {
+    ASKED.load(Relaxed) && RAW.load(Relaxed)
 }
 
 pub(super) fn raw_is_there(there: bool) {
