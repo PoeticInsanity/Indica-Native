@@ -1640,7 +1640,7 @@
         "trainer.invincible_vehicle.label": "无敌载具",
         "trainer.invincible_vehicle.about": "当前载具不会受损，轮胎也不会爆。",
         "trainer.auto_repair.label": "载具自动修复",
-        "trainer.auto_repair.about": "你乘坐的载具每两秒自动修复一次。",
+        "trainer.auto_repair.about": "你乘坐的载具在碰撞或受损后会自动修复。",
         "trainer.always_clean.label": "载具永远干净",
         "trainer.always_clean.about": "你乘坐的载具始终保持干净。",
         "trainer.infinite_fuel.label": "无限燃油",

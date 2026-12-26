@@ -1640,7 +1640,7 @@
         "trainer.invincible_vehicle.label": "Invincible vehicle",
         "trainer.invincible_vehicle.about": "The vehicle you are in takes no damage and its tyres do not burst.",
         "trainer.auto_repair.label": "Auto-repair vehicle",
-        "trainer.auto_repair.about": "The vehicle you are in is repaired every two seconds.",
+        "trainer.auto_repair.about": "The vehicle you are in is repaired when you get in and after each knock or damage.",
         "trainer.always_clean.label": "Always clean vehicle",
         "trainer.always_clean.about": "The vehicle you are in stays clean.",
         "trainer.infinite_fuel.label": "Infinite fuel",
