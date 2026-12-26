@@ -722,6 +722,48 @@ impl Space {
         self.window_at(address).map_or(0, |w| w.va + address % STEP)
     }
 
+    pub(super) fn device(&self) -> &ID3D12Device {
+        &self.device
+    }
+
+    /// Some granules of each kind of memory that the processor and the card both see ([`super::alike`]).
+    pub(super) fn both(&self) -> Vec<super::alike::Both> {
+        /// How many of each kind, about.
+        const SOME: usize = 48;
+        /// So many blocks of the title's memory.
+        const BLOCKS: usize = 8;
+        let mut all = Vec::new();
+        let b = self.lock();
+        let mut take = |g: u64, what: &dyn Fn(usize) -> &'static str| {
+            let Some(&(heap, tile)) = b.places.get(&g) else { return };
+            let Some(h) = b.heaps[heap as usize].heap.as_ref().filter(|h| h.cpu != 0) else { return };
+            let Some((resource, at)) = self.place(g * GRANULE) else { return };
+            let cpu = h.cpu + (u64::from(tile) * GRANULE) as usize;
+            all.push(super::alike::Both { what: what(cpu), resource: resource.clone(), at, cpu, _holds: Some(h._whole.clone()) });
+        };
+        if let Some(a) = self.arena.get() {
+            let first = a.address / GRANULE;
+            for g in (0..a.len / GRANULE).step_by((a.len / GRANULE) as usize / (2 * SOME) + 1) {
+                let own = a.cpu + g * GRANULE;
+                take(first + g, &|cpu| if cpu as u64 == own { "the frames' data" } else { "its copy on the card" });
+            }
+        }
+        let others = b.places.len() / SOME + 1;
+        for g in b.places.keys().filter(|&&g| !self.in_arena(g * GRANULE)).step_by(others) {
+            take(*g, &|_| "memory behind buffers");
+        }
+        drop(b);
+        // (What was not opened when it was new came from somewhere else, and may go again.)
+        for s in self.shown.iter().filter_map(OnceLock::get).filter(|s| s.opened.is_none()).take(BLOCKS) {
+            let granules = (s.to - s.from) / GRANULE;
+            for g in (0..granules).step_by(granules as usize / SOME + 1) {
+                let from = g * GRANULE;
+                all.push(super::alike::Both { what: "the title's own memory", resource: s.resource.clone(), at: from, cpu: (s.from + from) as usize, _holds: None });
+            }
+        }
+        all
+    }
+
     /// Where the card has all of this, for the report of a card that stopped where nobody says which address it could not read. (Under Wine the
     /// system's own log has that address, and it is of the same kind.)
     pub(crate) fn whereabouts(&self) -> String {

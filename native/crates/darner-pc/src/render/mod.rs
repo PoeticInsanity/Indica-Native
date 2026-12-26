@@ -20,6 +20,7 @@
 //!   [`listing`]: what was drawn, [`figures`]: what the player's panel shows of it, [`crash`]: what the card was at when it stopped, [`driver`]: what the driver does about pipelines,
 //!   [`broken`]: those its compiler crashes on.
 mod ahead;
+mod alike;
 pub mod bindings;
 mod broken;
 pub(crate) mod buffers;

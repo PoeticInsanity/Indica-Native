@@ -1007,6 +1007,7 @@ extern "system" fn frame_ends() -> u64 {
             tracing::info!("PC renderer: {line}");
         }
         super::work::frame();
+        super::alike::frame(&s.r.space);
         s.forgotten();
         if s.frame_end.says() {
             let began = std::time::Instant::now();
