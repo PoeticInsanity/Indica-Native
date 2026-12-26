@@ -756,7 +756,7 @@
         "look.start.heat_haze.label": "热浪",
         "look.start.hid_pads.about": "开启：读取 Stadia 手柄（USB 或蓝牙）。",
         "look.start.hid_pads.label": "Stadia 手柄",
-        "look.start.host_cache.about": "Textures evicted from the card are kept in memory the card can read directly and copied back without reading the file or using the processor. Auto (default) picks up to 16 GB from free RAM and commit headroom, not counting the cache's own bytes. Off disables the cache; a fixed size caps it. Changes at once.",
+        "look.start.host_cache.about": "Textures evicted from the card are kept in memory the card can read directly and copied back without reading the file or using the processor. Auto (default) picks up to a quarter of the PC's memory, 16 GB at the most, from free RAM and commit headroom, not counting the cache's own bytes. Off disables the cache; a fixed size caps it. Changes at once.",
         "look.start.host_cache.label": "RAM→VRAM texture cache",
         "look.start.hw_rt_compact.about": "光线追踪结构在构建后压缩以减少显存占用：按作品的要求进行。",
         "look.start.hw_rt_compact.label": "光追压缩（硬件）",

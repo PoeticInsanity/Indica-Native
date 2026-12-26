@@ -756,7 +756,7 @@
         "look.start.heat_haze.label": "Hitzeflimmern",
         "look.start.hid_pads.about": "Ein: ein Stadia-Controller (USB oder Bluetooth) wird gelesen.",
         "look.start.hid_pads.label": "Stadia-Controller",
-        "look.start.host_cache.about": "Textures evicted from the card are kept in memory the card can read directly and copied back without reading the file or using the processor. Auto (default) picks up to 16 GB from free RAM and commit headroom, not counting the cache's own bytes. Off disables the cache; a fixed size caps it. Changes at once.",
+        "look.start.host_cache.about": "Textures evicted from the card are kept in memory the card can read directly and copied back without reading the file or using the processor. Auto (default) picks up to a quarter of the PC's memory, 16 GB at the most, from free RAM and commit headroom, not counting the cache's own bytes. Off disables the cache; a fixed size caps it. Changes at once.",
         "look.start.host_cache.label": "RAM→VRAM texture cache",
         "look.start.hw_rt_compact.about": "Raytracing-Strukturen werden nach dem Bau verkleinert, für weniger Grafikspeicher: so, wie der Titel es verlangt.",
         "look.start.hw_rt_compact.label": "RT-Verdichtung (HW)",

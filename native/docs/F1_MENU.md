@@ -242,7 +242,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | NVIDIA shader heap | NVIDIA driver profile | can be read (`rows::shader_heap`); every start asks the driver for 1 GiB if it is less (`render/driver_profile.rs`). A row that writes it is open |
 | REBAR MEMORY | menu `rebar` | nothing to change: the renderer writes into the card's memory directly where it can, and copies what it writes there where it cannot |
 | REVERSE REBAR | menu `rrb` | works (`rows::set`, at once): `DARNER_RRB`. Textures of the files the card has no room for lie in the PC's memory |
-| RAM→VRAM texture cache | menu `host_cache` | works (`rows::set`, at once): `auto` (default), `0`/off, or a fixed 256 MiB–16 GiB. Textures evicted from VRAM are kept in GPU-visible system memory and restored by the copy queue |
+| RAM→VRAM texture cache | menu `host_cache` | works (`rows::set`, at once): `auto` (default, a quarter of the PC's memory at the most), `0`/off, or a fixed 256 MiB–16 GiB. Textures evicted from VRAM are kept in GPU-visible system memory and restored by the copy queue |
 | NVAPI CPU-Visible VRAM (CVV) | `nvapi_cvv` | nobody |
 | NVIDIA shader heap | NVIDIA driver profile | nobody |
 | REBAR MEMORY | menu `rebar` | nobody |

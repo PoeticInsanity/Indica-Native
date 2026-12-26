@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
-/// Automatic: as much as the headroom safely allows, up to the largest tier.
+/// Automatic: as much as the headroom safely allows, up to a quarter of the PC's memory and the largest tier.
 const AUTO: u64 = u64::MAX;
 /// Off: no snapshots are captured and existing ones are released.
 const OFF: u64 = 0;
@@ -164,15 +164,15 @@ pub(crate) fn set(text: &str) -> bool {
     true
 }
 
-/// What this PC has free now, in physical memory and commit.
-fn free_memory() -> Option<(u64, u64)> {
+/// What this PC has free now, in physical memory and commit, and its physical memory in all.
+fn free_memory() -> Option<(u64, u64, u64)> {
     // SAFETY: a plain question with a structure that says how large it is.
     let said = unsafe {
         let mut all: MEMORYSTATUSEX = std::mem::zeroed();
         all.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
         (GlobalMemoryStatusEx(&mut all) != 0).then_some(all)
     };
-    said.map(|all| (all.ullAvailPhys, all.ullAvailPageFile))
+    said.map(|all| (all.ullAvailPhys, all.ullAvailPageFile, all.ullTotalPhys))
 }
 
 /// The bytes that may be used with `used` already held by the cache. The cache's own bytes are added back so that
@@ -181,11 +181,17 @@ fn room(avail_phys: u64, avail_page: u64, used: u64) -> u64 {
     avail_phys.saturating_add(used).min(avail_page.saturating_add(used)).saturating_sub(RESERVE)
 }
 
-fn allowed_for(choice: u64, avail_phys: u64, avail_page: u64, used: u64) -> u64 {
+/// The most that automatic takes of a PC with so much memory: a quarter. (What is free as the world loads is not free for long on a PC
+/// with 16 GiB. Windows says a little less than what is built in.)
+fn quarter(total_phys: u64) -> u64 {
+    total_phys.next_multiple_of(4 << 30) / 4
+}
+
+fn allowed_for(choice: u64, avail_phys: u64, avail_page: u64, total_phys: u64, used: u64) -> u64 {
     match choice {
         OFF => 0,
         AUTO => {
-            let room = room(avail_phys, avail_page, used).min(MAX_AUTO);
+            let room = room(avail_phys, avail_page, used).min(MAX_AUTO).min(quarter(total_phys));
             TIERS.iter().copied().filter(|&tier| tier <= room).max().unwrap_or(0)
         }
         fixed => fixed.min(room(avail_phys, avail_page, used)),
@@ -199,8 +205,8 @@ pub(crate) fn off() -> bool {
 
 /// Bytes the RAM→VRAM cache may hold now, with `used` already kept by it.
 pub(crate) fn allowed_bytes(used: u64) -> u64 {
-    let (avail_phys, avail_page) = free_memory().unwrap_or((0, 0));
-    allowed_for(CHOICE.load(Relaxed), avail_phys, avail_page, used)
+    let (avail_phys, avail_page, total_phys) = free_memory().unwrap_or((0, 0, 0));
+    allowed_for(CHOICE.load(Relaxed), avail_phys, avail_page, total_phys, used)
 }
 
 #[cfg(test)]
@@ -225,18 +231,30 @@ mod tests {
     fn kept_bytes_are_added_back_before_choosing_the_limit() {
         // 7 GiB free alone leaves 5 GiB after the reserve: the 4 GiB tier. With 4 GiB already kept by the cache,
         // 11 GiB is available to the game before it: the 8 GiB tier.
-        assert_eq!(allowed_for(AUTO, 7 * GIB, 15 * GIB, 0), 4 * GIB);
-        assert_eq!(allowed_for(AUTO, 7 * GIB, 15 * GIB, 4 * GIB), 8 * GIB);
+        assert_eq!(allowed_for(AUTO, 7 * GIB, 15 * GIB, 32 * GIB, 0), 4 * GIB);
+        assert_eq!(allowed_for(AUTO, 7 * GIB, 15 * GIB, 32 * GIB, 4 * GIB), 8 * GIB);
         // A fixed size is held to the same headroom, with the cache's own bytes counted back in.
-        assert_eq!(allowed_for(8 * GIB, 7 * GIB, 15 * GIB, 4 * GIB), 8 * GIB);
-        assert_eq!(allowed_for(16 * GIB, 5 * GIB, 10 * GIB, 0), 3 * GIB);
-        assert_eq!(allowed_for(OFF, 30 * GIB, 30 * GIB, 4 * GIB), 0);
+        assert_eq!(allowed_for(8 * GIB, 7 * GIB, 15 * GIB, 16 * GIB, 4 * GIB), 8 * GIB);
+        assert_eq!(allowed_for(16 * GIB, 5 * GIB, 10 * GIB, 16 * GIB, 0), 3 * GIB);
+        assert_eq!(allowed_for(OFF, 30 * GIB, 30 * GIB, 64 * GIB, 4 * GIB), 0);
     }
 
     #[test]
     fn auto_can_reach_sixteen_gib_when_the_pc_has_room() {
-        assert_eq!(allowed_for(AUTO, 18 * GIB, 20 * GIB, 0), 16 * GIB);
-        assert_eq!(allowed_for(AUTO, 15 * GIB, 20 * GIB, 0), 12 * GIB);
-        assert_eq!(allowed_for(AUTO, 30 * GIB, 30 * GIB, 0), 16 * GIB);
+        assert_eq!(allowed_for(AUTO, 18 * GIB, 20 * GIB, 64 * GIB, 0), 16 * GIB);
+        assert_eq!(allowed_for(AUTO, 15 * GIB, 20 * GIB, 64 * GIB, 0), 12 * GIB);
+        assert_eq!(allowed_for(AUTO, 30 * GIB, 30 * GIB, 64 * GIB, 0), 16 * GIB);
+    }
+
+    #[test]
+    fn auto_takes_a_quarter_of_the_pcs_memory_at_the_most() {
+        // As Windows says it: 15.9 GiB of 16.
+        let sixteen = 16 * GIB - 100 * MIB;
+        assert_eq!(allowed_for(AUTO, 11 * GIB, 20 * GIB, sixteen, 0), 4 * GIB);
+        assert_eq!(allowed_for(AUTO, 7 * GIB, 16 * GIB, sixteen, 4 * GIB), 4 * GIB);
+        assert_eq!(allowed_for(AUTO, 26 * GIB, 40 * GIB, 32 * GIB - 200 * MIB, 0), 8 * GIB);
+        assert_eq!(allowed_for(AUTO, 5 * GIB, 9 * GIB, 8 * GIB, 0), 2 * GIB);
+        // A size the player chose is theirs.
+        assert_eq!(allowed_for(8 * GIB, 11 * GIB, 20 * GIB, sixteen, 0), 8 * GIB);
     }
 }
