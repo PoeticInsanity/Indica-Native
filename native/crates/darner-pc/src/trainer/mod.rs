@@ -1513,8 +1513,12 @@ pub(crate) fn tick() {
         }
         for i in 0..ACTIONS.len() {
             if asked >> i & 1 == 1 {
-                let text = run(&mut t, &c, ACTIONS[i].key);
-                note(text.to_owned());
+                // (Named before it runs too: an action that ends the game is the log's last word then.)
+                let key = ACTIONS[i].key;
+                tracing::info!(key, "trainer: an action");
+                let said = run(&mut t, &c, key);
+                tracing::info!(key, said, "trainer: the action is done");
+                note(said.to_owned());
             }
         }
         if spawn != 0 {
@@ -1872,6 +1876,7 @@ fn start_landing(t: &mut Thread, c: &Ctx, x: f32, y: f32) -> &'static str {
     let Some(home) = ent(N::GetEntityCoords, e, &[0]).map(|r| to_v3(&r)) else { return "trainer.done.not_done" };
     t.back = Some(home);
     let now = Instant::now();
+    tracing::info!(from = format_args!("{:.0} {:.0}", home[0], home[1]), to = format_args!("{x:.0} {y:.0}"), car = c.veh.is_some(), "trainer: a teleport begins");
     ent(N::FreezeEntityPosition, e, &[1]);
     t.landing = Some(Landing { e, car: c.veh.is_some(), x, y, home, started: now, step: 0, step_at: now, ground: None });
     "trainer.done.teleporting"
