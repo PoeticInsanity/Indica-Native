@@ -6,6 +6,7 @@
 use darner_game::prompts::Style;
 use darner_game::prompts::hook::{self, Pick};
 use darner_loader::LoadedImage;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_CHAR, MapVirtualKeyW};
 
 use crate::mnk::{self, PromptMode};
 use crate::pad::{LastInput, last_input};
@@ -55,6 +56,8 @@ fn style(last: Option<LastInput>, playstation_pad: bool, other_pad: bool, bindin
 pub(crate) unsafe fn install(image: &LoadedImage) {
     if mnk::enabled() {
         darner_game::prompts::use_bound_keys(mnk::bound_keys());
+        // SAFETY: a plain question about the keyboard's layout.
+        darner_game::prompts::use_printed_signs(|key| unsafe { MapVirtualKeyW(key.into(), MAPVK_VK_TO_CHAR) });
     }
     let asked = std::env::var("DARNER_PROMPTS").ok();
     let (styles, pick): (_, Pick) = match choice(asked.as_deref(), mnk::prompt_mode) {
