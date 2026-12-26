@@ -14,7 +14,7 @@ mod shape;
 pub use controller::{bind_pad, keep_macro};
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -762,6 +762,58 @@ unsafe fn applying(s: &mut State, block: Block) -> Option<String> {
     first.then(|| ours.join(", "))
 }
 
+/// What of the engine's current settings is not what the player chose, or the engine had at first where he chose nothing: a mod changed it, or the
+/// game did. (Nothing in F1 shows it, and a player's "all at default" is not true then.)
+///
+/// # Safety
+/// As for [`applying`]; it is only read.
+unsafe fn otherwise(s: &State, block: Block) -> String {
+    let scale = s.opts.iter().find(|o| o.def.target == Target::DrawScale).and_then(Opt::value);
+    let mut found = Vec::new();
+    // (The size of the picture is ours to settle, and what the engine has not heard of yet is no difference.)
+    for o in s.opts.iter().filter(|o| !o.def.at_launch() && !s.changed.contains(&o.def.key)) {
+        // SAFETY: by contract; the places of the fields are the table's.
+        let (Some(own), Some(is)) = (o.own, unsafe { block.has(o.def.target) }) else { continue };
+        let meant = o.value().or_else(|| at_distance(o.def.key, own, scale?)).unwrap_or(own);
+        if (is - meant).abs() > 1e-3 {
+            found.push(format!("{} = {} (F1 has {})", o.def.key, o.text(is), o.text(meant)));
+        }
+    }
+    found.join(", ")
+}
+
+/// How often the engine asks between two looks at what it has ([`otherwise`]): some seconds.
+const LOOKS: u32 = 256;
+
+/// Looks now and then, and writes down what is not as F1 has it whenever that is something else than before.
+///
+/// # Safety
+/// `manager` is the engine's keeper of its settings, as `m` has it, and nobody else is at it.
+unsafe fn look(manager: usize, m: &SettingsManager) {
+    static ASKS: AtomicU32 = AtomicU32::new(0);
+    static SAID: Mutex<(String, u32)> = Mutex::new((String::new(), 0));
+    /// (What changes all the time is not to fill the log.)
+    const MOST: u32 = 24;
+    // SAFETY: by contract.
+    if ASKS.fetch_add(1, Relaxed) % LOOKS != LOOKS - 1 || unsafe { waits(manager, m) } {
+        return;
+    }
+    let found = {
+        let guard = state();
+        let Some(s) = guard.as_ref().filter(|s| s.output.is_some()) else { return };
+        // SAFETY: by contract.
+        unsafe { otherwise(s, Block((manager + m.current_at) as *mut u8)) }
+    };
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.0 != found && said.1 < MOST {
+        match found.as_str() {
+            "" => tracing::info!("settings: the engine has them as F1 does again"),
+            _ => tracing::info!("settings: the engine has some otherwise than F1, by a mod or the game itself: {found}"),
+        }
+        *said = (found, said.1 + 1);
+    }
+}
+
 /// The most frames a second in these settings.
 ///
 /// # Safety
@@ -930,17 +982,29 @@ extern "system" fn asked(manager: usize) -> u64 {
         // SAFETY: the engine's keeper of its settings, on the thread that looks after them.
         unsafe { hand_over(manager, m) };
     }
+    if let Some(m) = engine::places().ok().and_then(|places| places.settings.as_ref()) {
+        // SAFETY: as above.
+        unsafe { look(manager, m) };
+    }
     // SAFETY: the engine's function, with its own argument.
     let original: extern "system" fn(usize) -> u64 = unsafe { std::mem::transmute(ASKED.load(Relaxed)) };
     original(manager)
+}
+
+/// Whether the engine is still at the change before: what is current is not what it was given yet.
+///
+/// # Safety
+/// As for [`hand_over`].
+unsafe fn waits(manager: usize, m: &SettingsManager) -> bool {
+    // SAFETY: by contract.
+    [m.pending_flag_at, m.restart_flag_at].iter().any(|at| unsafe { ((manager + at) as *const u8).read() } != 0)
 }
 
 /// # Safety
 /// `manager` is the engine's keeper of its settings, as `m` has it, and nobody else is at it.
 unsafe fn hand_over(manager: usize, m: &SettingsManager) {
     // SAFETY: by contract.
-    let waits = [m.pending_flag_at, m.restart_flag_at].iter().any(|at| unsafe { ((manager + at) as *const u8).read() } != 0);
-    if waits {
+    if unsafe { waits(manager, m) } {
         // (It is still at the change before: with the next frame, then.)
         return;
     }
@@ -1029,6 +1093,42 @@ mod tests {
 
     fn setting(key: &str) -> &'static Setting {
         SETTINGS.iter().find(|s| s.key == key).unwrap()
+    }
+
+    #[test]
+    fn what_somebody_else_changed_is_named() {
+        let mut memory = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+        let block = Block(memory.as_mut_ptr().cast());
+        let field = |key: &str| match setting(key).target {
+            Target::Field { at, kind } => (at, kind),
+            _ => panic!("{key} is a field"),
+        };
+        let (shadows, kind) = field("rt_local_shadows");
+        let mut s = State {
+            path: PathBuf::new(),
+            unread: None,
+            turned_off: None,
+            opts: opts("[picture]\nshadow_soft_shadows = high\n"),
+            output: None,
+            changed: Vec::new(),
+            applied_lod: None,
+        };
+        let soft = opt(&mut s.opts, "shadow_soft_shadows").value().unwrap();
+        // SAFETY: a block of our own, as large as the engine's.
+        unsafe {
+            block.put(shadows, kind, 1.0);
+            applying(&mut s, block);
+            assert_eq!(otherwise(&s, block), "", "as the engine and the player have it");
+            block.put(shadows, kind, 3.0);
+            let found = otherwise(&s, block);
+            assert!(found.starts_with("rt_local_shadows = ") && !found.contains(','), "{found}");
+            let (at, kind) = field("shadow_soft_shadows");
+            block.put(at, kind, soft + 1.0);
+            assert!(otherwise(&s, block).contains("shadow_soft_shadows = "));
+            // The player has just chosen it, and the engine has not heard of it.
+            s.changed.push("shadow_soft_shadows");
+            assert_eq!(otherwise(&s, block), found);
+        }
     }
 
     #[test]
