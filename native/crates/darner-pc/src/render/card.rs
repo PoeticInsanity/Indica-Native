@@ -133,7 +133,7 @@ pub(super) struct Card {
     pub(super) memory: u64,
     /// (Kept, so that the samplers keep their places.)
     _samplers: Vec<ID3D12RootSignature>,
-    /// The same, met by a pipeline each ([`sampler_places::meet`]).
+    /// The same, met by a pipeline each ([`sampler_places::meet`]): kept for the same reason, and never let go.
     _met: Vec<sampler_places::Met>,
 }
 

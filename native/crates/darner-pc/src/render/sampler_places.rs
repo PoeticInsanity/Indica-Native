@@ -55,6 +55,8 @@ const ORDER: [Words; 27] = [
 ];
 /// 12.0
 const TWELVE: u32 = 0x4140_0000;
+/// The one our own passes read through ([`super::passes`], [`super::screen`], `driver.rs`, `neural.rs`): mixed, to the edge, from any level.
+const OURS: Words = [0x15, 3, 3, 3, 0, 0, 1, 0, 0, f32::MAX.to_bits()];
 /// What each of them reads between the two texels 0 and 1 of the first row, at the upper edge, of a texture whose second row is 1 and 1. (One texel: 1.
 /// Mixed: a half, and that with what is past the edge: itself, black, white or the second row.)
 const READS: [f32; 27] = [
@@ -154,10 +156,14 @@ fn compares(w: &Words) -> bool {
 ///
 /// Where the driver has `VK_EXT_descriptor_heap`, vkd3d-proton hands it no sampler with a signature, but with each pipeline that has one. Our threads
 /// make those in another order in every run, the places differ, and the driver finds little in its own files: every start compiles again. (Voryn
-/// measured it: of 166 names of what it keeps, 134 were the same in two runs, and all with the samplers met first in one order. Classic did this
-/// too.)
+/// measured it: of 166 names of what it keeps, 134 were the same in two runs, and all where a layer below made the samplers first, in one order, and
+/// kept them. Classic did it with pipelines, as here.)
+///
+/// One pipeline that has them all does not do: the names differed in runs where one was the first. So this comes before [`hold`], with one sampler
+/// each, and what comes back has to stay until the process ends: a place nobody has any more may be given to another.
 pub(super) fn meet(device: &ID3D12Device, signatures: &[ID3D12RootSignature]) -> Result<Vec<Met>, String> {
-    let each = ORDER.iter().zip(signatures);
+    let ours = signature(device, &[OURS], 0)?;
+    let each = ORDER.iter().zip(signatures).chain([(&OURS, &ours)]);
     each.map(|(w, signature)| pipeline(device, signature, if compares(w) { COMPARES } else { MIXES }, &[]).map(|state| (signature.clone(), state))).collect()
 }
 
@@ -369,7 +375,8 @@ mod tests {
         assert_eq!(ORDER.iter().enumerate().filter(|(_, w)| compares(w)).map(|(i, _)| i).collect::<Vec<_>>(), [4, 8]);
         let Some(gpu) = Gpu::get() else { return };
         let signatures = take(&gpu.device).expect("the places");
-        assert_eq!(meet(&gpu.device, &signatures).expect("the pipelines").len(), ORDER.len());
+        assert!(!ORDER.contains(&OURS));
+        assert_eq!(meet(&gpu.device, &signatures).expect("the pipelines").len(), ORDER.len() + 1);
         assert_eq!(gpu.complaints(), Vec::<String>::new());
     }
 
