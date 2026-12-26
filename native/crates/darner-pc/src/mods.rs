@@ -196,6 +196,16 @@ fn load_winmm(program: &Path) {
     }
 }
 
+/// Only a placement hint. `load_winmm` handles winmm.dll separately.
+fn launcher_proxies(program: &Path) -> Option<String> {
+    let launcher = darners(program).filter(|&dir| dir != program)?;
+    let names: Vec<_> = ["xinput1_4.dll", "dxgi.dll", "version.dll"]
+        .into_iter()
+        .filter(|name| launcher.join(name).is_file() && !program.join(name).is_file())
+        .collect();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
 /// Loads a `winmm.dll` proxy, then the `.dll` and `.asi` mods ([`dirs_of`], [`load_folders`]), the mods unless `DARNER_NO_MODS=1`.
 pub fn load_mods() {
     let program = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned()));
@@ -204,6 +214,13 @@ pub fn load_mods() {
     let _name = host_name::apply(darners.as_deref());
     if let Some(program) = &program {
         load_winmm(program);
+        if let Some(names) = launcher_proxies(program) {
+            tracing::warn!(
+                "mods: possible proxy DLLs beside the launcher darner.exe: {names}. \
+                 The game runs as native/darner.exe. Its mod loader does not automatically \
+                 load these files from the launcher folder."
+            );
+        }
     }
     if std::env::var("DARNER_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         tracing::info!("mods: off (DARNER_NO_MODS=1)");
@@ -260,6 +277,38 @@ mod tests {
         let beside = dirs_of(Some("mine".into()), Some(Path::new("root/bin")), Some(local));
         assert_eq!(beside, ["mine", "root/mods", "root/bin/mods", "L/darner/mods"].map(PathBuf::from));
         assert!(dirs_of(None, None, None).is_empty());
+    }
+
+    #[test]
+    fn only_proxies_beside_the_launcher_get_one_hint() {
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!("darner-proxies-{}", std::process::id()));
+        let native = root.join("native");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&native).unwrap();
+        let hint = || super::launcher_proxies(&native);
+
+        assert_eq!(hint(), None);
+        fs::write(root.join("winmm.dll"), []).unwrap();
+        assert_eq!(hint(), None);
+        fs::write(native.join("winmm.dll"), []).unwrap();
+        fs::write(native.join("version.dll"), []).unwrap();
+        assert_eq!(hint(), None);
+        fs::write(root.join("version.dll"), []).unwrap();
+        assert_eq!(hint(), None);
+
+        fs::write(root.join("xinput1_4.dll"), []).unwrap();
+        assert_eq!(hint().as_deref(), Some("xinput1_4.dll"));
+        fs::write(root.join("dxgi.dll"), []).unwrap();
+        assert_eq!(hint().as_deref(), Some("xinput1_4.dll, dxgi.dll"));
+        fs::remove_file(native.join("version.dll")).unwrap();
+        assert_eq!(
+            hint().as_deref(),
+            Some("xinput1_4.dll, dxgi.dll, version.dll")
+        );
+        assert_eq!(super::launcher_proxies(&root), None);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
