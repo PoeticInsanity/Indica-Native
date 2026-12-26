@@ -2789,6 +2789,8 @@ thread_local! {
     static CONSOLE_BRANCHES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_local_waves`].
     static LOCAL_WAVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`with_typed_counts`].
+    static TYPED_COUNTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_idle_lds_reads`].
     static IDLE_LDS_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_local_waves_any`].
@@ -2862,6 +2864,20 @@ pub fn with_idle_lds_reads<R>(on: bool, f: impl FnOnce() -> R) -> R {
     IDLE_LDS_READS.set(on || was);
     let r = f();
     IDLE_LDS_READS.set(was);
+    r
+}
+
+/// Runs `f` with (`on`) the atomics through a table's buffer view that the program also reads
+/// or writes by the view's format made as those through a view it picks from the heap are
+/// (`Lower::buffer`): typed ones where the host's view is one of 32-bit integers. The title
+/// counts so in `RWBuffer<uint>`s: the format access says that the view is typed, and a raw
+/// atomic through a typed view is not defined. For the programs the caller names (the maker of
+/// the pack), so that every other program is lowered as before.
+pub fn with_typed_counts<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let was = TYPED_COUNTS.get();
+    TYPED_COUNTS.set(on || was);
+    let r = f();
+    TYPED_COUNTS.set(was);
     r
 }
 
@@ -11083,9 +11099,12 @@ impl<'a> Lower<'a> {
     /// [`Self::slot_stride`] reads the host's table (`None`: a view the
     /// program does not pick from the heap).
     fn integer_view(&mut self, src: &Source) -> Result<Option<(V, V)>, Why> {
-        let Some(word) = self.slot_word(src)? else {
-            return Ok(None);
-        };
+        let word = self.slot_word(src)?;
+        Ok(word.map(|word| self.integer_kind(word)))
+    }
+
+    /// [`Self::integer_view`] of the host's dword for a view.
+    fn integer_kind(&mut self, word: V) -> (V, V) {
         let c = self.cur;
         let zero = self.s.m.i32(0);
         let [int, signed] = [super::shader::VIEW_INTEGER, super::shader::VIEW_SIGNED].map(|bit| {
@@ -11093,14 +11112,14 @@ impl<'a> Lower<'a> {
             let x = self.s.m.bin(c, Bin::And, word, bit);
             self.s.m.cmp(c, pred::NE, x, zero)
         });
-        Ok(Some((int, signed)))
+        (int, signed)
     }
 
     /// The host's dword for the buffer view `src` names, if the program
     /// picks it from the view heap: its stride and kind
     /// ([`super::shader::SLOT_STRIDES`]), in the current block.
     fn slot_word(&mut self, src: &Source) -> Result<Option<V>, Why> {
-        let Source::Loaded { load, first } = src else {
+        let Source::Loaded { load, .. } = src else {
             return Ok(None);
         };
         let heap = self
@@ -11108,9 +11127,14 @@ impl<'a> Lower<'a> {
             .get(load)
             .and_then(|a| self.x.native.layout.get(a.param))
             .is_some_and(|p| p.root == RootType::ResourceHeap);
-        if !heap {
+        if heap { self.word_of_slot(src) } else { Ok(None) }
+    }
+
+    /// [`Self::slot_word`] for a view from a table as well.
+    fn word_of_slot(&mut self, src: &Source) -> Result<Option<V>, Why> {
+        let Source::Loaded { load, first } = src else {
             return Ok(None);
-        }
+        };
         let key = (self.cur, *load, *first);
         if let Some(&v) = self.strides.get(&key) {
             return Ok(Some(v));
@@ -16004,7 +16028,22 @@ impl<'a> Lower<'a> {
             // In Descriptor: TypedBuffer"). Through such a view the atomic
             // is a typed one at the element, the byte over 4; through any
             // other it stays raw.
-            let typed_view = match (heap_stride, self.integer_view(src)?) {
+            // (A table's view the program also reaches by its format is
+            // such a typed one too: [`with_typed_counts`].)
+            let table_word = if heap_stride.is_none() && TYPED_COUNTS.get() && self.reached_by_format(src) {
+                self.word_of_slot(src)?
+            } else {
+                None
+            };
+            let marked = match table_word {
+                Some(word) => {
+                    let bits = self.s.m.i32(super::shader::VIEW_STRIDE_BITS);
+                    let stride = self.s.m.bin(c, Bin::And, word, bits);
+                    (Some(stride), Some(self.integer_kind(word)))
+                }
+                None => (heap_stride, self.integer_view(src)?),
+            };
+            let typed_view = match marked {
                 (Some(stride), Some((int, signed))) => {
                     let four = self.s.m.i32(4);
                     let by_four = self.s.m.cmp(c, pred::EQ, stride, four);

@@ -52,9 +52,10 @@ pub(super) struct Step {
 pub(super) const STEPS: [Step; 1] = [
     // (3: shorter programs, and on NVIDIA's cards views bound by the root signature in the programs that opened the heap for each. 4, there: a
     // table's constants at rows the driver does not know, in the pixel programs behind mesh programs, and twenty-seven compute programs, one for
-    // the squares without stains, the others for reads outside a group's memory; every other is taken from 3's file. The programs for AMD's cards changed with the
-    // word for the kind of card, which got a second half: with another word everything is made again, and nothing is taken from the file before.)
-    Step { file: "render.pack", tag: b"HUSTLER2", version: 3, nvidia: 4, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
+    // the squares without stains, the others for reads outside a group's memory. The programs for AMD's cards changed with the word for the kind of
+    // card, which got a second half: with another word everything is made again, and nothing is taken from the file before. 4 there and 5 on
+    // NVIDIA's: the twenty-nine compute programs that count in a buffer they also read by its format; every other is taken from the file before.)
+    Step { file: "render.pack", tag: b"HUSTLER2", version: 4, nvidia: 5, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
 ];
 
 /// The raw forms of the programs behind the reflections, for players who want those (`rr_raw`): the program does without. The other pack stays as it

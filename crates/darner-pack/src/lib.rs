@@ -229,9 +229,26 @@ const IDLE_READS: [u64; 26] = [
 /// The program with a group's wait in a loop its lanes leave one after the other (`emit::with_own_turns`): the projected decals' tiles.
 const TURNS: u64 = 0x1f1f_bd86_759b_3da2;
 
-/// Whether the converter makes program `hash` otherwise than for the pack of the version before, beside the [`changed`] ones.
+/// Programs that count in a table's buffer of 32-bit integers which they also read by its format (`emit::with_typed_counts`): the renderer's view
+/// of such a buffer is a typed one, and what a card does at a raw count through that is its own affair. Among them are all the shadow mask
+/// builders, which count the rays they ask for: most once for a tile; those of [`IDLE_READS`] that look the hair up in the picture once for every
+/// light, and a card stopped for good in one of them with that rule too.
+const COUNTS: [u64; 29] = [
+    0x002e_93a6_cc2a_a355, 0x07c9_3bfb_77fe_cebb, 0x0a5e_cfee_6b79_e13b, 0x0e64_f14f_ae06_0d04, 0x12b0_005a_30bc_18a9, 0x208e_39fa_fbdf_639d,
+    0x2889_c213_28c6_9e58, 0x29cb_081b_31c4_db70, 0x321c_c098_721d_9ca3, 0x3a3c_2b3f_2364_d207, 0x4760_8b6c_1315_2cd1, 0x4e81_6e1e_f600_ddcf,
+    0x559d_9f01_84e1_5fe3, 0x5a51_983c_7d66_607b, 0x5cf0_0dc3_9042_edaf, 0x5ff1_c28e_b259_04c0, 0x68c2_568a_d0d4_f2eb, 0x715d_a27a_0501_263f,
+    0x888a_f37a_584a_cf98, 0x96cc_b14e_f981_fd85, 0x9db6_8c45_6da0_163f, 0xb53d_d5ba_ea7a_c7da, 0xba8d_7e91_86d1_3c60, 0xbc76_c37f_9fa3_672b,
+    0xd1cd_aec0_1e13_4e40, 0xdbdb_f362_9872_7135, 0xe4a6_014f_583d_79c2, 0xe6ac_855a_4cdd_b16d, 0xeb9a_057a_81d1_8c42,
+];
+
+/// Whether the converter makes program `hash` otherwise than for the pack of the version before.
 fn anew(hash: u64) -> bool {
-    hash == TURNS || IDLE_READS.contains(&hash)
+    COUNTS.contains(&hash)
+}
+
+/// Runs `f` with the rules for program `hash` alone.
+fn by_program<R>(hash: u64, f: impl FnOnce() -> R) -> R {
+    emit::with_idle_lds_reads(IDLE_READS.contains(&hash), || emit::with_typed_counts(COUNTS.contains(&hash), f))
 }
 
 /// Whether program `hash` has a raw form: for Ray Reconstruction, which wants every ray of a frame as it is, the reflections' rays get numbers of
@@ -277,7 +294,7 @@ fn form(hash: u64, container: &[u8], raw: bool, behind_mesh: bool) -> Vec<Result
     };
     let translated = |quad: bool, rooted: bool| {
         let made = || if quad { emit::translate_quad_masked(container) } else { emit::translate(container) };
-        let bound = || emit::with_idle_lds_reads(IDLE_READS.contains(&hash), || emit::with_unknown_rows(behind_mesh, || bound(rooted, made)));
+        let bound = || by_program(hash, || emit::with_unknown_rows(behind_mesh, || bound(rooted, made)));
         guarded(|| if raw && emit::has_raw_rays(hash) { emit::with_raw_rays(bound) } else { bound() }.map_err(|e| e.to_string()))
     };
     let whole = |stage| -> Result<Made, Missing> {
@@ -315,7 +332,7 @@ fn form(hash: u64, container: &[u8], raw: bool, behind_mesh: bool) -> Vec<Result
 fn plain(hash: u64, container: &[u8], usual: &Made) -> Result<Made, Missing> {
     let made = || {
         let native = guarded(|| native(container))?;
-        let translate = || emit::with_idle_lds_reads(IDLE_READS.contains(&hash), || emit::translate(container));
+        let translate = || by_program(hash, || emit::translate(container));
         let host = guarded(|| emit::without_lean(|| bound(true, translate)).map_err(|e| e.to_string()))?;
         if bindings::written(&host, &native, &[])? != usual.bindings {
             return Err("its plain form binds something else".to_owned());
@@ -583,11 +600,11 @@ impl Before {
         Ok(Self { file: Mutex::new(file), list })
     }
 
-    /// Program `hash` as it stands there, if it is whole and would come out the same. `behind`: it is one that has [`changed`].
-    fn has(&self, hash: u64, behind: bool) -> Option<Vec<Made>> {
+    /// Program `hash` as it stands there, if it is whole and would come out the same.
+    fn has(&self, hash: u64) -> Option<Vec<Made>> {
         // (Ours are only copied: always as this version has them.)
         let there = whole_of(|stage| self.list.get(&(hash, stage)).copied()).filter(|_| !ours::has(hash) && !anew(hash))?;
-        there.into_iter().map(|(stage, entry)| self.one(hash, stage, entry).filter(|m| !(behind && changed(m)))).collect()
+        there.into_iter().map(|(stage, entry)| self.one(hash, stage, entry)).collect()
     }
 
     fn one(&self, hash: u64, stage: Stage, entry: Entry) -> Option<Made> {
@@ -599,12 +616,6 @@ impl Before {
         let code = bindings.split_off(entry.bindings as usize);
         (mark(&bindings, &code) == entry.mark).then_some(Made { hash, stage, bindings, code, ours: false, form: USUAL })
     }
-}
-
-/// Whether the converter makes another program than it did for the pack of the version before ([`make`]'s `before`), if it is for an NVIDIA card
-/// and one of [`behind_meshes`]: those read the constants a root signature shows at rows the driver does not know (`emit::USER_ZERO`).
-fn changed(m: &Made) -> bool {
-    bindings::roots_constants(&m.bindings) != Some(false)
 }
 
 /// What the threads share.
@@ -690,7 +701,7 @@ fn each(count: usize, threads: usize, one: &(dyn Fn(usize) + Sync), tell: &dyn F
 /// same disk as `out`), where another start goes on from it. `tell` hears how much of how much is done, from this thread. The file is
 /// there whole or not at all; an error is one of the disk, never of a program.
 ///
-/// `before`: the pack the version before made of the same game for the same card. The programs that have not changed since ([`changed`]) come
+/// `before`: the pack the version before made of the same game for the same card. The programs that have not changed since ([`anew`]) come
 /// from it; where it cannot be read, all are made.
 pub fn make<C: AsRef<[u8]> + Sync>(
     containers: &[(u64, C)],
@@ -710,7 +721,7 @@ pub fn make<C: AsRef<[u8]> + Sync>(
     } else {
         HashSet::new()
     };
-    let taken = |hash| before.as_ref().and_then(|before| before.has(hash, behind.contains(&hash)));
+    let taken = |hash| before.as_ref().and_then(|before| before.has(hash));
     let refused: &[u64] = if card.nvidia { &REFUSED } else { &[] };
     make_of(containers, card, &taken, refused, work, out, threads, check, tell, &|hash, container| program(hash, container, behind.contains(&hash)))
 }
@@ -976,8 +987,8 @@ mod tests {
             bound(6, Stage::Vertex, false, b"damaged"),
             Made { bindings: b"another form".to_vec(), ..one(7, Stage::Mesh, b"unreadable") },
             bound(0x002e_93a6_cc2a_a355, Stage::Compute, false, b"ours, as it was"),
-            bound(TURNS, Stage::Compute, false, b"with a wait in its loop"),
-            bound(IDLE_READS[0], Stage::Compute, false, b"with a read outside its memory"),
+            bound(COUNTS[1], Stage::Compute, false, b"counting raw"),
+            bound(TURNS, Stage::Compute, false, b"as the version before made it already"),
         ];
         all.iter().for_each(|m| pack.put(m.hash, m).unwrap());
         pack.finish(&old).unwrap();
@@ -985,13 +996,9 @@ mod tests {
         let damaged = bytes.windows(7).position(|w| w == b"damaged").unwrap();
         bytes[damaged] ^= 1;
         std::fs::write(&old, bytes).unwrap();
-        let taken = |behind| {
-            let before = Before::open(&old).unwrap();
-            [1, 2, 3, 4, 5, 6, 7, 0x002e_93a6_cc2a_a355, TURNS, IDLE_READS[0]].map(|hash| before.has(hash, behind && matches!(hash, 2..=4 | 7)).map_or(0, |made| made.len()))
-        };
-        assert_eq!(taken(true), [1, 0, 2, 0, 1, 0, 0, 0, 0, 0]);
-        // Of another card's, or behind no mesh program: as they were.
-        assert_eq!(taken(false), [1, 2, 2, 0, 1, 0, 1, 0, 0, 0]);
+        let before = Before::open(&old).unwrap();
+        let taken = [1, 2, 3, 4, 5, 6, 7, 0x002e_93a6_cc2a_a355, COUNTS[1], TURNS].map(|hash| before.has(hash).map_or(0, |made| made.len()));
+        assert_eq!(taken, [1, 2, 2, 0, 1, 0, 1, 0, 0, 1]);
         // Into the new pack, as they stood there; what is not there is made (here: of no container).
         let (next, out) = (at.0.join("next"), at.0.join("new.pack"));
         std::fs::create_dir_all(&next).unwrap();
@@ -999,7 +1006,7 @@ mod tests {
         let went = make(&containers, CARD, Some(&old), &next, &out, 2, &|_| Ok(()), &|_, _| ()).unwrap();
         assert_eq!((went.taken, went.missing.iter().map(|m| m.hash).collect::<Vec<_>>()), (4, vec![4]));
         let new = Before::open(&out).unwrap();
-        assert_eq!(new.has(3, true).unwrap().into_iter().map(|m| m.code).collect::<Vec<_>>(), [&b"not rooted"[..], b"not rooted, masked"]);
+        assert_eq!(new.has(3).unwrap().into_iter().map(|m| m.code).collect::<Vec<_>>(), [&b"not rooted"[..], b"not rooted, masked"]);
         // No pack at all, or something else: everything is made.
         std::fs::write(&old, b"something else").unwrap();
         assert!(Before::open(&old).is_err() && Before::open(&at.0.join("none")).is_err());

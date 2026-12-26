@@ -189,6 +189,11 @@ mod gpu {
     /// [`build_valu_cs`], with `heap` the view heap's address in `s6` (a
     /// `ResourceHeap` parameter; the body sets `s7`), for descriptors the
     /// body picks from it.
+    thread_local! {
+        /// The stride the program's own buffer is declared with.
+        static STRIDE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
     fn build_cs(body: &[u32], heap: bool) -> HostShader {
         build_cs_full(body, heap, [1, 1, 1], false, false, 0, None, |_| {})
     }
@@ -256,7 +261,7 @@ mod gpu {
                 root: RootType::Table,
                 table_offset_dwords: 0,
                 lower_bound: 0,
-                stride: 0,
+                stride: STRIDE.get() as _,
                 dwords: 4,
                 user_data: 4,
                 slot: 1,
@@ -2968,6 +2973,32 @@ mod gpu {
             let ops = atomic_ops(op, false);
             assert!(!ops.iter().any(|o| o.starts_with("handle 0x100a")), "no typed handle: {ops:?}");
             assert_eq!(ops.iter().filter(|o| *o == name).count(), 1, "{ops:?}");
+        }
+    }
+
+    /// Atomics through the table's view while the program also reads that view by its format: where the caller asks for it, as through a view
+    /// picked from the heap; elsewhere, and without such a read, raw alone.
+    #[test]
+    fn counts_in_a_table_view_read_by_its_format_go_typed_where_asked() {
+        let ops = |on: bool, by_format: bool| {
+            let mut body = vec![vop1(0x001, 5, 129), vop1(0x001, 0, 135)];
+            body.extend(buffer_atomic(0x32, 0, 5, 8, true, true));
+            body.extend(mubuf(if by_format { 0x00 } else { 0x0C }, 6, 5, 8, true, 0));
+            let was = STRIDE.replace(4);
+            let (_, ops) = super::super::shader::recording(|| lower::with_typed_counts(on, || build_cs(&body, false)));
+            STRIDE.set(was);
+            ops
+        };
+        let atomics = |ops: &[String]| ops.iter().filter(|o| *o == "atomicBinOp.i32").count();
+        let typed = ops(true, true);
+        for handle in ["handle 0x100a 0x105", "handle 0x100a 0x104"] {
+            assert_eq!(after(&typed, handle).iter().find(|o| o.starts_with("atomic")), Some(&"atomicBinOp.i32"), "{handle}: {typed:?}");
+        }
+        assert_eq!(atomics(&typed), 3, "two typed and a raw one: {typed:?}");
+        for (on, by_format) in [(false, true), (true, false), (false, false)] {
+            let raw = ops(on, by_format);
+            assert_eq!(atomics(&raw), 1, "{on} {by_format}: {raw:?}");
+            assert!(!raw.iter().any(|o| o == "handle 0x100a 0x105"), "{on} {by_format}: {raw:?}");
         }
     }
 
