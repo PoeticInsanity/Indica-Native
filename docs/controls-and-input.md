@@ -232,13 +232,17 @@ $env:SDL_GAMECONTROLLERCONFIG = "0500b7e67e0500000920000000006803,Nintendo Switc
 
 ## 4. Native `mods\` Loader & Trainers
 
-Enhanced `darner.exe` loads `.dll` and `.asi` mods natively at startup — no `xinput1_4.dll` proxy needed:
+In Native mode, `Darner\darner.exe` is the launcher. It starts a separate game process, `Darner\native\darner.exe`. The game loads ordinary `.dll` and `.asi` plugins from the mods folders at startup. They need no proxy DLL.
 
 1. Create a **`mods`** folder inside your `Darner\` folder (`Darner\mods\`).
 2. Drop your trainer `.dll` or `.asi` (e.g., `trainer.dll`) into `Darner\mods\`.
    - **ViceHook plugins:** a mods folder with `ViceHook.dll` in it is a ViceHook plugin folder. ViceHook loads **every** `.asi` beside it itself (its plugins), from a copy in `%TEMP%` so that Insert can reload them. ViceHook hooks `GetModuleFileName` so that each copy still reports its path in the mods folder, and a plugin finds the files beside its `.asi` there. If that hook cannot be enabled, ViceHook loads the plugins in place instead. So once ViceHook has loaded, darner leaves those `.asi` files to it instead of loading them a second time. If `ViceHook.dll` fails to load, darner loads them itself, as without ViceHook. To have a standalone `.asi` trainer loaded by darner alone, put it in another mods folder, such as `%LOCALAPPDATA%\darner\mods`.
 3. **Z-ROX Controller Hold (`DARNER_TRAINER=1`):** When `DARNER_TRAINER=1` is set, `darner.exe` maps the shared Z-ROX memory page (`0x5A52_4F58_0000`) so navigating the Z-ROX menu on a gamepad pauses D-Pad / A / B / LB / RB inputs in-game automatically.
-4. Set `$env:DARNER_NO_MODS = '1'` if you want to temporarily boot with all mods disabled.
+4. Set `$env:DARNER_NO_MODS = '1'` to skip the mods folders.
+
+**Proxy DLLs** depend on which process loads them. `winmm.dll` and `xinput1_4.dll` beside the launcher are loaded into the game by their full path, before the mods and also with `DARNER_NO_MODS=1`; one beside the game (in `native\`) takes their place.
+
+`dxgi.dll` (ReShade) and `version.dll` are not loaded from beside the launcher: their place is the folder `native\`, beside the game. At startup the log names those that lie beside the launcher only. That a file is in `native\` does not prove that it loaded or that it works with the game.
 
 ---
 

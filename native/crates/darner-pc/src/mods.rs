@@ -206,6 +206,16 @@ fn load_proxies(program: &Path) {
     }
 }
 
+/// Names of mods' loaders nobody loads from beside `darner.exe`: Windows takes them for the program they lie beside, and that is not the title.
+const NOT_FROM_THERE: [&str; 2] = ["dxgi.dll", "version.dll"];
+
+/// Those of [`NOT_FROM_THERE`] that lie beside `darner.exe` and not beside this program, whose folder is `program`: their place is this one's. (Only a hint for
+/// the log: another library may go by such a name.)
+fn misplaced(program: &Path, is_file: impl Fn(&Path) -> bool) -> Vec<&'static str> {
+    let Some(above) = darners(program).filter(|&dir| dir != program) else { return Vec::new() };
+    NOT_FROM_THERE.into_iter().filter(|name| is_file(&above.join(name)) && !is_file(&program.join(name))).collect()
+}
+
 /// Loads the [`PROXIES`], then the `.dll` and `.asi` mods ([`dirs_of`], [`load_folders`]), the mods unless `DARNER_NO_MODS=1`.
 pub fn load_mods() {
     let program = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned()));
@@ -214,6 +224,10 @@ pub fn load_mods() {
     let _name = host_name::apply(darners.as_deref());
     if let Some(program) = &program {
         load_proxies(program);
+        let misplaced = misplaced(program, Path::is_file);
+        if !misplaced.is_empty() {
+            tracing::warn!("mods: {} beside darner.exe: the game does not load it from there, it runs from the folder native", misplaced.join(", "));
+        }
     }
     if std::env::var("DARNER_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         tracing::info!("mods: off (DARNER_NO_MODS=1)");
@@ -282,6 +296,20 @@ mod tests {
         assert!(proxies(native, there(&["game/xinput1_4.dll", "game/native/xinput1_4.dll"])).is_empty());
         // This program stands where `darner.exe` would: Windows takes them all.
         assert!(proxies(Path::new("game"), there(&["game/xinput1_4.dll"])).is_empty());
+    }
+
+    #[test]
+    fn what_nobody_loads_beside_darner_is_named_once() {
+        let there = |files: &'static [&'static str]| move |file: &Path| files.iter().any(|f| Path::new(f) == file);
+        let native = Path::new("game/native");
+        assert!(misplaced(native, there(&[])).is_empty());
+        // Those are loaded from there.
+        assert!(misplaced(native, there(&["game/winmm.dll", "game/xinput1_4.dll"])).is_empty());
+        assert_eq!(misplaced(native, there(&["game/version.dll", "game/dxgi.dll"])), ["dxgi.dll", "version.dll"]);
+        // One beside the title is the one it takes.
+        assert_eq!(misplaced(native, there(&["game/version.dll", "game/dxgi.dll", "game/native/dxgi.dll"])), ["version.dll"]);
+        // This program stands where `darner.exe` would.
+        assert!(misplaced(Path::new("game"), there(&["game/dxgi.dll"])).is_empty());
     }
 
     #[test]
