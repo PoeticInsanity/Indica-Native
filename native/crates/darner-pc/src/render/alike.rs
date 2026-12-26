@@ -7,18 +7,23 @@
 //!
 //! So a few times in a run the card copies some bytes of each kind of memory, and they are compared with what the processor sees there. What
 //! the processor changed in the meantime does not count.
+//!
+//! And once, as the first frame is over ([`trial`]): memory of each kind that nobody else has, seen through a window's tiles and as a buffer of its
+//! own. All of the engine's addresses lead through windows, which under Wine are another way through the driver than buffers are. A game that ends in
+//! its first seconds has said that much by then, and every page of a tile is looked at, for a driver can have the first right and the others not.
 use std::sync::{Mutex, PoisonError};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Interface;
 
-use super::space::{Space, buffer_desc};
+use super::cvv;
+use super::space::{GRANULE, STEP, Space, buffer_desc};
 use crate::d3d::err;
 
 type Word = [u64; 2];
 const EACH: u64 = size_of::<Word>() as u64;
 /// Frames from the start on until the first look, and from one to the next; and how many there are.
-const FIRST: u32 = 60;
+const FIRST: u32 = 20;
 const NEXT: u32 = 240;
 const LOOKS: u32 = 24;
 
@@ -39,9 +44,10 @@ impl Both {
         unsafe { ((self.cpu + offset) as *const Word).read_volatile() }
     }
 
-    /// Some place in it with something in it, for nought is what the card reads where there is nothing, too.
-    fn written(&self) -> Option<(usize, Word)> {
-        (0..16).map(|n| n * (4096 + 272) % 65536).map(|at| (at, self.word(at))).find(|(_, word)| *word != [0; 2])
+    /// Some place in it with something in it, for nought is what the card reads where there is nothing, too. The page looked at first is the caller's
+    /// choice: not always the same one of the 16.
+    fn written(&self, first: usize) -> Option<(usize, Word)> {
+        (0..16).map(|n| (first + n) % 16 * (4096 + 272)).map(|at| (at, self.word(at))).find(|(_, word)| *word != [0; 2])
     }
 }
 
@@ -57,8 +63,9 @@ struct Look {
 unsafe impl Send for Look {}
 
 impl Look {
-    fn new(device: &ID3D12Device, all: Vec<Both>) -> Result<Look, String> {
-        let places: Vec<_> = all.into_iter().filter_map(|b| b.written().map(|(at, word)| (b, at, word))).collect();
+    fn new(space: &Space, all: Vec<Both>) -> Result<Look, String> {
+        let device = space.device();
+        let places: Vec<_> = all.into_iter().enumerate().filter_map(|(n, b)| b.written(n * 7).map(|(at, word)| (b, at, word))).collect();
         let desc = buffer_desc((places.len() as u64 * EACH).max(EACH), D3D12_RESOURCE_FLAG_NONE);
         let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
         let mut back: Option<ID3D12Resource> = None;
@@ -75,6 +82,8 @@ impl Look {
                 list.CopyBufferRegion(&back, n as u64 * EACH, &both.resource, both.at + *at as u64, EACH);
             }
             list.Close().map_err(err("a list"))?;
+            // (What was put behind an address a moment ago is there for the card once its queue says so.)
+            space.mapper().before(&queue)?;
             queue.ExecuteCommandLists(&[Some(list.cast().map_err(err("a list"))?)]);
             queue.Signal(&fence, 1).map_err(err("a signal"))?;
             Ok(Look { places, back, fence, _gear: (queue, allocator, list) })
@@ -122,6 +131,121 @@ impl Look {
     }
 }
 
+/// What the card read of memory that the processor wrote just before: how many pages were looked at, how many were right through the window and in
+/// the buffer of its own, and how many were wrong through the window of each of a tile's 16 pages.
+#[derive(Debug, PartialEq, Default)]
+struct Tried {
+    pages: usize,
+    window: usize,
+    whole: usize,
+    wrong: [usize; 16],
+}
+
+/// What stands in a page of the trial's, and where.
+fn mark(page: u64) -> (u64, Word) {
+    (page * PAGE + page % 16 * 272, [page ^ 0x5555_aaaa_0000, !page])
+}
+
+const PAGE: u64 = 4096;
+
+impl Tried {
+    fn of(pages: &[u64], window: &[Word], whole: &[Word]) -> Tried {
+        let mut all = Tried { pages: pages.len(), ..Default::default() };
+        for ((&page, through), own) in pages.iter().zip(window).zip(whole) {
+            let word = mark(page).1;
+            all.window += usize::from(*through == word);
+            all.whole += usize::from(*own == word);
+            all.wrong[page as usize % 16] += usize::from(*through != word);
+        }
+        all
+    }
+
+    fn says(&self, what: &str) -> String {
+        let Tried { pages, window, whole, wrong } = self;
+        let which = if window == pages { String::new() } else { format!(" (wrong by the page of a tile: {wrong:?})") };
+        format!("{what}: of {pages} pages {window} through a window{which}, {whole} in a buffer of its own")
+    }
+}
+
+/// Makes `bytes` of one kind of memory, writes there, and lets the card copy it from both.
+fn tried(device: &ID3D12Device, properties: D3D12_HEAP_PROPERTIES, bytes: u64) -> Result<Tried, String> {
+    /// Where in the window it lies, in tiles.
+    const TO: u64 = 0x2aa1;
+    /// One of so many tiles is looked at, with all its pages.
+    const ONE_OF: u64 = 4;
+    let desc = D3D12_HEAP_DESC {
+        SizeInBytes: bytes,
+        Properties: properties,
+        Alignment: D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64,
+        Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+    };
+    let pages: Vec<u64> = (0..bytes / PAGE).filter(|p| p / (GRANULE / PAGE) % ONE_OF == 0).collect();
+    let (mut whole, mut window, mut back) = (None::<ID3D12Resource>, None::<ID3D12Resource>, None::<ID3D12Resource>);
+    let flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    let common = D3D12_RESOURCE_STATE_COMMON;
+    let reads = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+    // SAFETY: plain creations; writes and copies inside what was made here, which lives until the card is through with it. (If it never is, the
+    // device is gone or this returns with everything leaked.)
+    unsafe {
+        let heap = cvv::heap(device, &desc)?;
+        device.CreatePlacedResource(&heap, 0, &buffer_desc(bytes, flags), common, None, &mut whole).map_err(err("a buffer of its own"))?;
+        device.CreateReservedResource(&buffer_desc(2 * STEP, flags), common, None, &mut window).map_err(err("a window"))?;
+        let room = buffer_desc(2 * pages.len() as u64 * EACH, D3D12_RESOURCE_FLAG_NONE);
+        device.CreateCommittedResource(&reads, D3D12_HEAP_FLAG_NONE, &room, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut back).map_err(err("a buffer to read back"))?;
+        let (whole, window, back) = (whole.ok_or("no buffer")?, window.ok_or("no window")?, back.ok_or("no buffer to read back")?);
+        let mut cpu = std::ptr::null_mut();
+        whole.Map(0, None, Some(&mut cpu)).map_err(err("a mapping"))?;
+        for &page in &pages {
+            let (at, word) = mark(page);
+            cpu.byte_add(at as usize).cast::<Word>().write_volatile(word);
+        }
+        let kind = D3D12_COMMAND_LIST_TYPE_COPY;
+        let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: kind, ..Default::default() }).map_err(err("a queue"))?;
+        let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(kind).map_err(err("an allocator"))?;
+        let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, kind, &allocator, None).map_err(err("a list"))?;
+        let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).map_err(err("a fence"))?;
+        let to = D3D12_TILED_RESOURCE_COORDINATE { X: TO as u32, ..Default::default() };
+        let tiles = (bytes / GRANULE) as u32;
+        let size = D3D12_TILE_REGION_SIZE { NumTiles: tiles, ..Default::default() };
+        queue.UpdateTileMappings(&window, 1, Some(&to), Some(&size), &heap, 1, None, Some(&0), Some(&tiles), D3D12_TILE_MAPPING_FLAG_NONE);
+        for (n, &page) in pages.iter().enumerate() {
+            let (n, at) = (n as u64, mark(page).0);
+            list.CopyBufferRegion(&back, n * EACH, &window, TO * GRANULE + at, EACH);
+            list.CopyBufferRegion(&back, (pages.len() as u64 + n) * EACH, &whole, at, EACH);
+        }
+        list.Close().map_err(err("a list"))?;
+        queue.ExecuteCommandLists(&[Some(list.cast().map_err(err("a list"))?)]);
+        queue.Signal(&fence, 1).map_err(err("a signal"))?;
+        let since = std::time::Instant::now();
+        while fence.GetCompletedValue() == 0 {
+            if since.elapsed().as_secs() > 20 {
+                std::mem::forget((heap, whole, window, back, queue, allocator, list, fence));
+                return Err("the card did not get to it in 20 seconds".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        if fence.GetCompletedValue() != 1 {
+            return Err("the device is gone".into());
+        }
+        let mut at = std::ptr::null_mut();
+        back.Map(0, None, Some(&mut at)).map_err(err("what was read back"))?;
+        let (through, own) = std::slice::from_raw_parts(at.cast::<Word>(), 2 * pages.len()).split_at(pages.len());
+        Ok(Tried::of(&pages, through, own))
+    }
+}
+
+/// Each kind of memory is tried by itself, and the log says what came of it.
+fn trial(device: &ID3D12Device, kinds: &[(&str, D3D12_HEAP_PROPERTIES)]) {
+    const BYTES: u64 = 64 << 20;
+    for (what, properties) in kinds {
+        match tried(device, *properties, BYTES) {
+            Ok(t) if t.window == t.pages && t.whole == t.pages => tracing::info!("PC renderer: at the start the card reads what was written: {}", t.says(what)),
+            Ok(t) => tracing::warn!("PC renderer: at the start the card does NOT read what was written: {}", t.says(what)),
+            Err(why) => tracing::info!("PC renderer: {what} could not be tried at the start: {why}"),
+        }
+    }
+}
+
 /// How far the checks of this run are.
 struct Checks {
     wait: u32,
@@ -135,6 +259,11 @@ pub(super) fn frame(space: &Space) {
     if !crate::panels::on_wine() {
         return;
     }
+    static TRIAL: std::sync::Once = std::sync::Once::new();
+    TRIAL.call_once(|| {
+        let (device, kinds) = (space.device().clone(), space.kinds());
+        let _ = std::thread::Builder::new().name("memory trial".into()).spawn(move || trial(&device, &kinds));
+    });
     let mut all = ALL.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(found) = all.going.as_ref().and_then(Look::found) {
         all.going = None;
@@ -151,7 +280,7 @@ pub(super) fn frame(space: &Space) {
     all.wait -= 1;
     if all.wait == 0 {
         (all.wait, all.looks) = (NEXT, all.looks + 1);
-        match Look::new(space.device(), space.both()) {
+        match Look::new(space, space.both()) {
             Ok(look) => all.going = Some(look),
             Err(why) => {
                 tracing::info!("PC renderer: whether the card reads what the processor wrote is not looked at: {why}");
@@ -163,7 +292,6 @@ pub(super) fn frame(space: &Space) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::space::GRANULE;
     use super::super::testgpu::Gpu;
     use super::*;
 
@@ -174,6 +302,32 @@ mod tests {
                 None => std::thread::yield_now(),
             }
         }
+    }
+
+    #[test]
+    fn a_window_and_a_buffer_show_the_same_memory_at_the_start() {
+        let Some(gpu) = Gpu::get() else { return };
+        let space = Space::new(&gpu.device).expect("the space");
+        let kinds = space.kinds();
+        assert_eq!(kinds.last().map(|k| k.0), Some("ordinary memory"));
+        for (what, properties) in kinds {
+            let t = tried(&gpu.device, properties, 8 << 20).expect(what);
+            println!("{}", t.says(what));
+            assert_eq!(t, Tried { pages: 512, window: 512, whole: 512, wrong: [0; 16] }, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_tile_with_its_first_page_right_alone_is_told_of() {
+        let pages: Vec<u64> = (0..32).collect();
+        let right: Vec<Word> = pages.iter().map(|&p| mark(p).1).collect();
+        let first: Vec<Word> = pages.iter().map(|&p| if p % 16 == 0 { mark(p).1 } else { [7; 2] }).collect();
+        let t = Tried::of(&pages, &first, &right);
+        assert_eq!((t.window, t.whole, t.wrong[0], t.wrong[1], t.wrong[15]), (2, 32, 0, 2, 2));
+        assert!(t.says("it").starts_with("it: of 32 pages 2 through a window (wrong by the page of a tile: [0, 2, 2,"), "{}", t.says("it"));
+        assert_eq!(Tried::of(&pages, &right, &right).says("it"), "it: of 32 pages 32 through a window, 32 in a buffer of its own");
+        // Every mark stays in its page, and in what is looked at later too.
+        assert!((0..32).all(|p| mark(p).0 / PAGE == p && (mark(p).0 + EACH - 1) / PAGE == p));
     }
 
     #[test]
@@ -194,7 +348,7 @@ mod tests {
             }
         };
         fill(0, len);
-        let look = Look::new(&gpu.device, space.both()).expect("a look");
+        let look = Look::new(&space, space.both()).expect("a look");
         let (says, other) = answer(&look);
         println!("{says}");
         assert_eq!(other, 0, "{says}");
@@ -204,7 +358,7 @@ mod tests {
             let (resource, at) = space.place(frames + at).map(|(r, at)| (r.clone(), at)).expect("a window");
             Both { what: "other memory", resource, at, cpu: cpu + seen as usize, _holds: None }
         };
-        let look = Look::new(&gpu.device, vec![both(0, 0), both(3 * GRANULE, 5 * GRANULE), both(7 * GRANULE, 8 * GRANULE)]).expect("a look");
+        let look = Look::new(&space, vec![both(0, 0), both(3 * GRANULE, 5 * GRANULE), both(7 * GRANULE, 8 * GRANULE)]).expect("a look");
         assert_eq!(answer(&look), ("other memory: 1 of 3".into(), 2));
         // What the processor wrote meanwhile does not count.
         // SAFETY: as above.

@@ -730,6 +730,12 @@ impl Space {
         &self.device
     }
 
+    /// The kinds of memory that lie behind windows and that the processor writes ([`super::alike`]).
+    pub(super) fn kinds(&self) -> Vec<(&'static str, D3D12_HEAP_PROPERTIES)> {
+        let cards = (!self.copies).then_some(("the card's memory", UPLOAD));
+        cards.into_iter().chain([("ordinary memory", cvv::ORDINARY)]).collect()
+    }
+
     /// Some granules of each kind of memory that the processor and the card both see ([`super::alike`]).
     pub(super) fn both(&self) -> Vec<super::alike::Both> {
         /// How many of each kind, about.
