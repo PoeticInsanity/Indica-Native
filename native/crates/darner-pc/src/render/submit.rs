@@ -372,9 +372,7 @@ impl Submission {
                     landing.pop_front().expect("just seen")
                 };
                 for (pair, marks) in &l.ran {
-                    if let Some(clock) = clock::running() {
-                        clock.landed(card.kind, *pair, marks);
-                    }
+                    clock::landed(card.kind, *pair, marks);
                     super::work::landed(card.kind, *pair);
                     self.give_back(*pair);
                 }
