@@ -700,7 +700,7 @@
         "look.start.ds_triggers.about": "Envía al DualSense los efectos y la vibración de gatillos del juego. Auto: activado mientras haya un mando de PlayStation conectado.",
         "look.start.ds_triggers.label": "Gatillos adaptativos del DualSense",
         "look.start.ds_speed_limiter.label": "Limitador de velocidad adaptativo",
-        "look.start.ds_speed_limiter.about": "Mant\u00e9n R2 en el punto de resistencia para respetar el l\u00edmite de velocidad.",
+        "look.start.ds_speed_limiter.about": "Mantén R2 en el punto de resistencia para respetar el límite de velocidad.",
         "look.start.ds_speed_limiter.needs_triggers": "Activa primero los gatillos adaptativos.",
         "look.start.dsp_gain.about": "VOLUMEN DE LA REVERBERACIÓN Y DE LOS ALTAVOCES DEL MUNDO (TELES, LLAMADAS) RESPECTO AL RESTO. PREDETERMINADO 1.",
         "look.start.dsp_gain.label": "VOLUMEN DE ALTAVOCES DEL MUNDO",
