@@ -308,6 +308,7 @@ pub(super) const STARTS: &[Start] = &[
         store: Store::Menu,
         values: &[
             ("auto", "menu.choice.auto"),
+            ("nomouse", "look.prompts.no_mouse"),
             ("xbox", "Xbox"),
             ("playstation", "PlayStation"),
             ("nintendo", "Nintendo"),
@@ -725,6 +726,7 @@ pub(super) const STARTS: &[Start] = &[
             ("16:10", "16:10 (2304 × 1440)"),
             ("21:9", "21:9 (3440 × 1440)"),
             ("32:9", "32:9 (5120 × 1440)"),
+            ("3:2", "3:2 (2160 × 1440)"),
             ("4:3", "4:3 (1920 × 1440)"),
         ],
         first: Some("DARNER_ASPECT"),
@@ -848,11 +850,11 @@ pub(super) const STARTS: &[Start] = &[
     Start { key: "thin", store: Store::Menu, values: ON_OFF, first: Some("DARNER_THIN") },
     Start { key: "join_parts", store: Store::Menu, values: &[("8", "8"), ("1", "look.advanced.join_parts_off")], first: Some("DARNER_JOIN_PARTS") },
     Start { key: "async_submit", store: Store::Menu, values: OFF_ON, first: Some("DARNER_ASYNC_SUBMIT") },
-    // The base's added recording threads: its default (the most the build allows) stays.
+    // The base's added recording threads: by default half of the processor's, 6 to 8.
     Start {
         key: "recording_threads",
         store: Store::Menu,
-        values: &[("", "look.advanced.threads_most"), ("title", "look.advanced.threads_title"), ("6", "6"), ("7", "7"), ("8", "8")],
+        values: &[("", "menu.choice.auto"), ("title", "look.advanced.threads_title"), ("6", "6"), ("7", "7"), ("8", "8")],
         first: Some("DARNER_RECORDING_THREADS"),
     },
     Start { key: "bake_flush_narrow", store: Store::Menu, values: ON_OFF, first: Some("DARNER_BAKE_FLUSH_NARROW") },

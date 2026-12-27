@@ -127,9 +127,10 @@ six frames after the last one went (frames that count, see below). It is card me
   for the caches are small. We say it at the call (`draw_described`). `DARNER_PC_RENDER_CACHED_CHECK=1` finds such things: it keeps what was said, and
   at each turn of the frame heaps looks whether what was written by the turn before has been said since, by whom how much, and now and then
   at all of the memory. What is left there are the links between the free pieces of the transforms' pools, which are the processor's own.
-  Of the lasting data hardly anything changes from one frame to the next (a contributor counted 0.3% on the street), so the processor keeps what the card
-  was given last and sends the lines that are others now. A block of 64 KiB that somebody was done with a piece of since then goes whole: his bytes went
-  to the card without the processor's note of them. `DARNER_CACHED_LASTING_DIFF=0` sends all of it every frame, as before, `=2` sends all and counts.
+  Of the lasting data hardly anything changes from one frame to the next (a contributor counted 0.3% on the street). With `DARNER_CACHED_LASTING_DIFF=1` the
+  processor keeps what the card was given last and sends the lines that are others now. A block of 64 KiB that somebody was done with a piece of since then goes whole: his bytes went
+  to the card without the processor's note of them. That is off: it sent 73% less, but to
+  look for the changes took 0.3 ms a frame longer than to send all of it (the contributor's measurement, 0, 1, 1, 0 in one build). `=2` sends all and counts.
 * **The frame heaps' turn does not overtake the copying** (`turns.rs`). With each frame the engine counts on (`+0x302810`), starts that job, and soon
   after turns the heaps (`+0x26784B0`: its variables name the memory of the frame after). The job reads the variables as it comes to each heap, and
   nothing keeps the turn from being first; on the console the job was over in time. Copying takes longer: 0.7 ms a frame, and 34 ms in a build with
@@ -381,6 +382,8 @@ now 2 and 3.5, 5 at the most. All of them together take no longer.
 Those who bring it stand under the engine's threads otherwise (`render/lend.rs`): with every processor busy such a thread may not run for a while, and
 whoever waits stands still for it. So he lends them a rank above the engine's as long as he waits. In players' logs of these versions 569 waits ended
 at the limit of 50 ms, most of them for a map of 128x72 the title writes anew in every frame.
+Such a one is no work that is done only once: when the title has written a texture 16 times since the slot shows it, it is waited for 8 ms
+at the most (`BRING_AGAIN`), and the slot shows the one before.
 
 Whole textures nobody shows any more are kept by their name in the files and their first level, for as long as Windows says the card has room (1 GB is left
 to everybody else, and with more than 12 GB a third of what is beyond them), the oldest go first. When the engine wants one again nothing is read.
@@ -671,7 +674,8 @@ functions of both kinds of contexts), `shaders/rays.hlsl`.
 
 * **Memory.** The engine asks for memory for a structure and gets an address of a reserved buffer of ours (2 GiB, filled as it is dealt out). It is
   the card's own address, so the engine's instance descriptions and views name the right structure without any translation. Sizes come from the
-  driver.
+  driver. The same numbers are reserved among the processor's addresses, with nothing behind them (`apart`): the engine names a file's structure by
+  where the file lies until there is one of ours, and a file at a structure's number would pass for ours and never be built.
 * **The engine's arena.** Structures that change each frame lie in one stretch the engine deals out itself; it gets a stretch of the same buffer.
 * **Structures of the game's files** are in the console's format. What we build comes from the geometry the file's record names, at the time the
   engine asks for the copy.
@@ -1004,7 +1008,7 @@ may make the same one at once; the first in stays), and each of the engine's sha
 
 * Scenes (`docs/scenes/test-spot.txt`): `camera X Y Z PITCH HEADING` takes the picture from a camera of the scene's own, so that two builds or
   this renderer and the old path can be compared texel by texel; `ready S` waits until every pipeline asked for is made. The title's idle camera is
-  sent away while a scene runs, and time is not stopped while the title saves.
+  kept away while a scene runs (the player takes a step too small to see now and then), and time is not stopped while the title saves.
 * **Pads, keys and mouse always reach the title, in a test too.** Whoever sits there can take over: from the first touch to ten seconds after the
   last the scene lets go of its camera, of time and of the player, and the title does not end before a minute without a touch. The log has `the
   player takes the controls` and `has left the controls`; what is measured or pictured in between is not compared.
@@ -1038,7 +1042,7 @@ may make the same one at once; the first in stays), and each of the engine's sha
 | `DARNER_PC_RENDER_TIMES=1`, `=2`, `=0` | the card's clock for all frames, or for none (else a few of every 3,600) |
 | `DARNER_PC_RENDER_TIMES_NAMED=<n>` | how many kinds of work it names (36, and 14 kinds of draws) |
 | `DARNER_PC_RENDER_TOP_BUILD=1` | a trial: structures of instances are built as the engine asks (fast to build), not to be traced fast |
-| `DARNER_CACHED_LASTING_DIFF=0` | the lasting data is sent to the card whole every frame, not only where it changed (to compare) |
+| `DARNER_CACHED_LASTING_DIFF=1` | the lasting data is sent to the card only where it changed, not whole every frame (to compare) |
 | `DARNER_PC_RENDER_CACHED_CHECK=1` | looks for what the engine wrote into memory it shares with the card and never said it is done with (slow) |
 | `DARNER_PC_RENDER_LOOK=<hash>+<hash>+rays` | with a `shot`: what these programs were given, word by word, what they wrote, and all that rays can hit |
 | `DARNER_D3D12_DEBUG=1` | the debug layer of Direct3D (very slow) |

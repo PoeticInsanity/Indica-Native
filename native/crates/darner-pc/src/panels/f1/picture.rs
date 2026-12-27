@@ -239,7 +239,7 @@ pub(super) fn after_set(key: &str, value: &str) {
 
 /// Whether start row `key` acts at once (no "at the next start" note).
 pub(super) fn live(key: &str) -> bool {
-    matches!(key, "sharpener" | "mip_bias" | "picture_preset")
+    matches!(key, "sharpener" | "dlss_preset" | "picture_preset")
 }
 
 /// The name a start row's value is shown by: for the GPU row's cards, the

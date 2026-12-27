@@ -39,7 +39,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | --- | --- | --- |
 | Resolution | `resolution` | works |
 | Console | `console` | works, from the next start (`DARNER_CONSOLE`; `darner run … --console` goes before it). With no choice made a card of 8 GB or less is a Series S, any other a Series X |
-| Aspect ratio | menu `aspect_ratio` | works, from the next start: 2304x1440, 3440x1440, 5120x1440 or 1920x1440 in place of 2560x1440 (`engine/shapes.rs`) |
+| Aspect ratio | menu `aspect_ratio` | works, from the next start: 2304x1440, 3440x1440, 5120x1440, 2160x1440 or 1920x1440 in place of 2560x1440 (`engine/shapes.rs`) |
 | Ultrawide compatibility | menu `ultrawide` | works, from the next start (`engine/budget.rs`, `engine/wide_interface.rs`): the interface's picture is as wide as the output. "Auto" is for outputs more than 1 % wider than 16:9; "Enabled" also gives narrower ones (16:10, 4:3) an interface of their shape |
 | Ultrawide UI scale | menu `ultrawide_scale` | works, from the next start: the height of that picture, 2160 at 100 %. There only while the interface is that wide; HUD placement and HUD scale are not there then |
 | Supersampling | menu `supersampling` | works, from the next start: 3840x2160 (2560x1440 on Series S) brought down to the Resolution, or nothing, as in Darner (`settings/shape.rs`) |
@@ -134,11 +134,14 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | Row | Setting key | Native program |
 | --- | --- | --- |
 | Enable DLSS 5 | dlss5.ini `enabled` | nat-nr |
+| NR Passes | dlss5.ini `passes` | nat-nr |
 | NR Resolution | `neural_rendering_scale` in settings.ini | nat-nr |
 | NR Preset | dlss5.ini `preset` | nat-nr |
 | NR Style | dlss5.ini `style` | nat-nr |
 | NR Intensity | dlss5.ini `intensity` | nat-nr |
 | NR Local Tone | dlss5.ini `tone` | nat-nr |
+| NR Color Tone | dlss5.ini `color` | nat-nr |
+| NR Keep Lights | dlss5.ini `lights` | nat-nr |
 | NR Local Structure | dlss5.ini `structure` | nat-nr |
 | NR Skin Structure | dlss5.ini `skin` | nat-nr |
 | NR Automatic Mask | dlss5.ini `mask` | nat-nr |
@@ -614,7 +617,7 @@ and for the RTX 20 and 30 `mods.rs`, which loads the other maker's file only whe
 | Thin lists | menu `thin` | always so, nothing to change: there is only the list the engine records |
 | Join parts | menu `join_parts` | nothing to change: lists are not cut into parts |
 | ASYNC SUBMIT (FRAME GEN WITHOUT THIN) | menu `async_submit` | always so, nothing to change: the engine's own thread hands the lists over |
-| Recording threads | menu `recording_threads` | nat-menu (the native program reads `DARNER_SUBRENDER_WORKERS` at its start; the row has to hand it over) |
+| Recording threads | menu `recording_threads` | works from the next start: handed over as `DARNER_SUBRENDER_WORKERS` (`panels/f1/base/begin.rs`); Auto is half of the processor's threads, 6 to 8 |
 | Narrow bake waits | menu `bake_flush_narrow` | always so, nothing to change: such work waits for its own textures only |
 
 ### Fixes of the game's code

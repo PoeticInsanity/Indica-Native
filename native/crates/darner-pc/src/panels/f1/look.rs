@@ -1357,7 +1357,7 @@ fn label_of(s: &State, item: Item) -> String {
     match item {
         Item::Opt(o) => menu::setting_label(s.opts[o].def).to_owned(),
         Item::Start(i) => super::extra::words(super::extra::STARTS[i].key, "label").to_owned(),
-        Item::Bind(i) => t(&format!("look.bind.{}", mouse::CONTROLS[i].key)).to_owned(),
+        Item::Bind(i) => t(&mouse::name_key(mouse::CONTROLS[i].key)).to_owned(),
         Item::Text => t("look.text.label").to_owned(),
         Item::Neural(k) => neural::label(k),
         Item::Online(r) => online::label(&s.path, r),
@@ -1695,6 +1695,24 @@ fn open_footer_menu(s: &mut State, spot: BarSpot) {
     s.menu.look.shortcut = None;
     s.menu.look.footer_menu = true;
     open_menu(s, spot);
+}
+
+/// The menu beside SAVE, with "Save and close game" chosen: one more press closes the game, and its text says what is lost.
+pub(super) fn ask_to_quit(s: &mut State) {
+    let spot = BarSpot::SaveMore;
+    if s.menu.look.expert {
+        s.menu.look.choosing = None;
+        open_menu(s, spot);
+    } else {
+        open_footer_menu(s, spot);
+    }
+    let at = entries_of(spot).iter().position(|e| matches!(e, Some(Entry::Run(Item::SaveQuit))));
+    s.menu.look.open = at.map(|at| (spot, at));
+}
+
+#[cfg(test)]
+pub(super) fn quit_is_chosen(s: &State) -> bool {
+    s.menu.look.open.is_some_and(|(from, at)| matches!(entries_of(from).get(at), Some(Some(Entry::Run(Item::SaveQuit)))))
 }
 
 /// A footer menu that closed (picked, back, clicked shut): the footer has the focus again
@@ -3237,7 +3255,7 @@ fn view(s: &State) -> View {
                 Item::Bind(i) => {
                     let value = if menu::rebinding(s) == Some(i) { t("look.bind.press").to_owned() } else { binding_shown(i) };
                     Line::Row {
-                        label: t(&format!("look.bind.{}", mouse::CONTROLS[i].key)).to_owned(),
+                        label: t(&mouse::name_key(mouse::CONTROLS[i].key)).to_owned(),
                         values: vec![value.clone()],
                         value,
                         control: Control::Choice,
@@ -3555,11 +3573,14 @@ fn view(s: &State) -> View {
         }
         Some(&Item::Bind(i)) => {
             let mut notes = vec![t("look.bind.saved").to_owned()];
+            if let Some(other) = mouse::shares_with(mouse::CONTROLS[i].key) {
+                notes.insert(0, crate::panels::f1::base::core::i18n::format("look.bind.shared", &[&t(&mouse::name_key(other))]));
+            }
             if !mouse::live_enabled() {
                 notes.push(t("look.bind.needs_mnk").to_owned());
             }
             (
-                t(&format!("look.bind.{}", mouse::CONTROLS[i].key)).to_owned(),
+                t(&mouse::name_key(mouse::CONTROLS[i].key)).to_owned(),
                 t("look.bind.about").to_owned(),
                 vec![(binding_shown(i), true)],
                 notes,
@@ -3850,7 +3871,7 @@ fn view(s: &State) -> View {
                     j != i && bound[j] == bound[i] && mouse::CONTROLS[j].default_text != mouse::CONTROLS[i].default_text
                 });
                 if let Some(j) = clash {
-                    let other = t(&format!("look.bind.{}", mouse::CONTROLS[j].key)).to_owned();
+                    let other = t(&mouse::name_key(mouse::CONTROLS[j].key)).to_owned();
                     row.push((upper(&crate::panels::f1::base::core::i18n::format("look.tag.same_key", &[&other]), chinese), dmenu::Mark::Bad));
                 }
             }
