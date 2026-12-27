@@ -1193,6 +1193,8 @@
         "native.files.instead": "{0} ({1} var)",
         "native.files.more": "ve {0} tane daha",
         "native.files.ask": "Bu dosyaları yeniden adlandırın veya taşıyın ya da kendi oyun kopyanızdan tekrar kopyalayın.\n\nYine de başlatılsın mı?",
+        "native.still.ask": "Oyunun önceki açılışı hâlâ arka planda çalışıyor, bu yüzden Darner'ın bu sürümü yerleştirilemiyor.\n\nŞimdi kapatılsın mı? Orada kaydedilmemiş her şey kaybolur. Hayır derseniz hiçbir şey başlatılmaz.",
+        "native.still.stays": "Önceki oyun kapatılamadı. Bu açılış hâlâ Darner'ın eski sürümünü kullanıyor.\n\nYenisi için bilgisayarı yeniden başlatın ve Darner'ı tekrar açın.",
         "preload.title": "Gölgelendiriciler hazırlanıyor",
         "preload.description": "Bir kez oluşturulur, böylece oyun siz oynarken onları oluşturmak için durmaz.",
         "preload.play_now": "Şimdi oyna",

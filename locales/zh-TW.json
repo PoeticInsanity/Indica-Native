@@ -1195,6 +1195,8 @@
         "native.files.instead": "{0}（現有 {1}）",
         "native.files.more": "還有 {0} 個",
         "native.files.ask": "請重新命名或移動這些檔案，或從你自己的遊戲複本中重新複製。\n\n仍要啟動嗎？",
+        "native.still.ask": "先前啟動的遊戲仍在背景執行，因此無法裝入此版本的 Darner。\n\n現在要結束它嗎？其中未儲存的內容將會遺失。選擇「否」則不會啟動任何內容。",
+        "native.still.stays": "無法結束先前的遊戲。這次啟動仍使用舊版 Darner。\n\n若要使用新版，請重新啟動電腦，然後再次啟動 Darner。",
         "preload.title": "正在準備著色器",
         "preload.description": "只需產生一次，遊玩時遊戲就不必停下來產生它們。",
         "preload.play_now": "立即遊玩",

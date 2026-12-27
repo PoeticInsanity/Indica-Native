@@ -1196,6 +1196,8 @@
         "native.files.instead": "{0} (il y a {1})",
         "native.files.more": "et {0} de plus",
         "native.files.ask": "Renommez ou déplacez ces fichiers, ou recopiez-les depuis votre propre copie du jeu.\n\nDémarrer quand même ?",
+        "native.still.ask": "Un lancement précédent du jeu tourne encore en arrière-plan : cette version de Darner ne peut pas être mise en place.\n\nL'arrêter maintenant ? Ce qui n'y est pas sauvegardé sera perdu. Avec Non, rien n'est lancé.",
+        "native.still.stays": "Le jeu précédent n'a pas pu être arrêté. Ce lancement utilise encore l'ancienne version de Darner.\n\nPour avoir la nouvelle, redémarrez le PC, puis relancez Darner.",
         "preload.title": "Préparation des shaders",
         "preload.description": "Créés une fois, pour que le jeu ne s'arrête pas pour les créer pendant que vous jouez.",
         "preload.play_now": "Jouer maintenant",

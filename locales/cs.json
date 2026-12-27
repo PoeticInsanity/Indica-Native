@@ -1192,6 +1192,8 @@
         "native.files.instead": "{0} (je zde {1})",
         "native.files.more": "a další: {0}",
         "native.files.ask": "Přejmenujte nebo přesuňte tyto soubory, nebo je znovu zkopírujte ze své vlastní kopie hry.\n\nPřesto spustit?",
+        "native.still.ask": "Předchozí spuštění hry stále běží na pozadí, takže tuto verzi Darneru nelze nainstalovat.\n\nUkončit je teď? Co v něm není uloženo, se ztratí. Při volbě Ne se nic nespustí.",
+        "native.still.stays": "Předchozí hru se nepodařilo ukončit. Toto spuštění stále používá starou verzi Darneru.\n\nPro novou verzi restartujte počítač a spusťte Darner znovu.",
         "preload.title": "Příprava shaderů",
         "preload.description": "Shadery se připravují předem, aby se hra při hraní nezadrhávala.",
         "preload.play_now": "Hrát hned",
