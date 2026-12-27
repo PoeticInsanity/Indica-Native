@@ -981,7 +981,7 @@
         "look.start.water_light.label": "Luz del agua",
         "look.start.wc_no_back.about": "Activado: lo que los shaders escriben en búferes grandes de la memoria write-combined del juego se queda en la tarjeta y no se copia al PC en cada fotograma. Más rápido. Desactívalo solo para probar una parte que falta en la imagen.",
         "look.start.wc_no_back.label": "Omitir copias de vuelta grandes",
-        "look.start.weather.about": "¿Nunca llueve? Elige Juego + lluvia. Juego + lluvia: el clima del juego, con lluvia cuando el clima es húmedo. Variado: la lluvia, las tormentas y la niebla vuelven cuando el clima se atasca; no sigue estaciones ni capítulos de la historia. Necesita el ejecutable b99f876b del título.",
+        "look.start.weather.about": "El clima del juego tiene fallos: puede faltar la lluvia cuando toca lluvia, y el clima puede quedarse atascado. Juego + lluvia: devuelve la lluvia que falta fuera de las misiones. Prueba esto primero. Variado: si el clima nunca cambia. Lluvia, tormentas y niebla se alternan, sin seguir la historia ni las estaciones.",
         "look.start.weather.game": "Juego",
         "look.start.weather.label": "Clima",
         "look.start.weather.rain": "Juego + lluvia",

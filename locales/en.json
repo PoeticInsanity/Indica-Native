@@ -1026,7 +1026,7 @@
         "look.start.water_light.label": "Water light",
         "look.start.wc_no_back.about": "On: what shaders write into big buffers of the game's write-combined memory stays on the card, not copied back to the PC each frame. Faster. Off only to test a missing part of the picture.",
         "look.start.wc_no_back.label": "Skip big copy-backs",
-        "look.start.weather.about": "Does it never rain? Pick Game + rain. Game + rain: the game's own weather, with rain falling in its wet weathers. Varied: rain, storms and fog return when the weather is stuck; seasons and story chapters are not followed. Needs the title's b99f876b executable.",
+        "look.start.weather.about": "The game has faults in its weather: rain can be missing in rainy weather, and the weather can get stuck. Game + rain: brings the missing rain back outside missions. Try this first. Varied: for weather that never changes. Rain, storms and fog come in turn, without following the story or seasons.",
         "look.start.weather.game": "Game",
         "look.start.weather.label": "Weather",
         "look.start.weather.rain": "Game + rain",

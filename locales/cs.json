@@ -979,7 +979,7 @@
         "look.start.water_light.label": "Osvětlení vody",
         "look.start.wc_no_back.about": "Zapnuto: data zapsaná shadery do velkých bufferů herní paměti typu write-combined zůstanou na GPU. Kopírování zpět v každém snímku odpadá, což šetří čas. Vypněte pouze při ověřování chybějících částí obrazu.",
         "look.start.wc_no_back.label": "Přeskočit velké kopie z GPU",
-        "look.start.weather.about": "Nikdy neprší? Zvolte Podle hry + déšť. Podle hry + déšť: počasí hry, v deštivém počasí skutečně prší. Proměnlivé: když se počasí přestane měnit, vrátí se déšť, bouřky a mlha bez ohledu na roční období a kapitolu příběhu. Vyžaduje spustitelný soubor hry verze b99f876b.",
+        "look.start.weather.about": "Počasí ve hře má chyby: v deštivém počasí může déšť chybět a počasí se může zaseknout. Podle hry + déšť: vrací chybějící déšť mimo mise. Zkuste nejdřív toto. Proměnlivé: když se počasí nikdy nemění. Déšť, bouřky a mlha se střídají bez ohledu na příběh a roční období.",
         "look.start.weather.game": "Podle hry",
         "look.start.weather.label": "Počasí",
         "look.start.weather.rain": "Podle hry + déšť",

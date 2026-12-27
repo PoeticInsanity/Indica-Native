@@ -980,7 +980,7 @@
         "look.start.water_light.label": "Luce dell’acqua",
         "look.start.wc_no_back.about": "Attivo: ciò che gli shader scrivono nei grandi buffer della memoria write-combined del gioco resta sulla scheda e non viene ricopiato sul PC a ogni fotogramma. Più veloce. Disattivo solo per provare una parte mancante dell'immagine.",
         "look.start.wc_no_back.label": "Salta le grandi ricopiature",
-        "look.start.weather.about": "Non piove mai? Scegli Gioco + pioggia. Gioco + pioggia: il meteo del gioco, con la pioggia quando il tempo è umido. Vario: pioggia, temporali e nebbia tornano quando il meteo è bloccato; stagioni e capitoli della storia non sono seguiti. Serve l'eseguibile b99f876b del titolo.",
+        "look.start.weather.about": "Il meteo del gioco ha dei difetti: la pioggia può mancare quando il tempo è piovoso, e il meteo può bloccarsi. Gioco + pioggia: riporta la pioggia mancante fuori dalle missioni. Da provare per prima. Vario: se il meteo non cambia mai. Pioggia, temporali e nebbia si alternano, senza seguire la storia o le stagioni.",
         "look.start.weather.game": "Gioco",
         "look.start.weather.label": "Meteo",
         "look.start.weather.rain": "Gioco + pioggia",

@@ -980,7 +980,7 @@
         "look.start.water_light.label": "Su ışığı",
         "look.start.wc_no_back.about": "Açık: gölgelendiricilerin oyunun write-combined belleğindeki büyük arabelleklere yazdıkları kartta kalır, her karede bilgisayara geri kopyalanmaz. Daha hızlı. Yalnızca görüntüde eksik bir parçayı denemek için kapatın.",
         "look.start.wc_no_back.label": "Büyük geri kopyalamaları atla",
-        "look.start.weather.about": "Hiç yağmur yağmıyor mu? Oyun + yağmur seçeneğini seçin. Oyun + yağmur: oyunun kendi havası, yağışlı havalarda yağmur yağar. Değişken: hava takıldığında yağmur, fırtına ve sis geri gelir; mevsimler ve hikâye bölümleri izlenmez. Oyunun b99f876b yürütülebilir dosyası gerekir.",
+        "look.start.weather.about": "Oyunun hava durumunda hatalar var: yağışlı havada yağmur yağmayabilir ve hava takılıp kalabilir. Oyun + yağmur: eksik yağmuru görevler dışında geri getirir. Önce bunu deneyin. Değişken: hava hiç değişmiyorsa. Yağmur, fırtına ve sis sırayla gelir; hikâye ve mevsimler izlenmez.",
         "look.start.weather.game": "Oyun",
         "look.start.weather.label": "Hava durumu",
         "look.start.weather.rain": "Oyun + yağmur",

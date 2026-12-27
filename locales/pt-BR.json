@@ -979,7 +979,7 @@
         "look.start.water_light.label": "Luz da água",
         "look.start.wc_no_back.about": "Ligado: o que os shaders escrevem em buffers grandes da memória write-combined do jogo fica na placa e não é copiado de volta para o PC a cada quadro. Mais rápido. Desligue só para testar uma parte faltando na imagem.",
         "look.start.wc_no_back.label": "Pular cópias de volta grandes",
-        "look.start.weather.about": "Nunca chove? Escolha Jogo + chuva. Jogo + chuva: o clima do jogo, com chuva caindo quando o tempo está chuvoso. Variado: chuva, tempestades e neblina voltam quando o clima trava; estações e capítulos da história não são seguidos. Precisa do executável b99f876b do título.",
+        "look.start.weather.about": "O clima do jogo tem falhas: a chuva pode faltar em tempo chuvoso, e o clima pode travar. Jogo + chuva: traz de volta a chuva que falta fora das missões. Tente esta primeiro. Variado: se o clima nunca muda. Chuva, tempestades e neblina se alternam, sem seguir a história nem as estações.",
         "look.start.weather.game": "Jogo",
         "look.start.weather.label": "Clima",
         "look.start.weather.rain": "Jogo + chuva",

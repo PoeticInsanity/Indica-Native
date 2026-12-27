@@ -983,7 +983,7 @@
         "look.start.water_light.label": "Lumière de l’eau",
         "look.start.wc_no_back.about": "Activé : ce que les shaders écrivent dans les gros tampons de la mémoire write-combined du jeu reste sur la carte, sans être recopié vers le PC à chaque image. Plus rapide. Désactivé seulement pour tester une partie manquante de l'image.",
         "look.start.wc_no_back.label": "Ignorer les grosses recopies",
-        "look.start.weather.about": "Il ne pleut jamais ? Choisissez Jeu + pluie. Jeu + pluie : la météo du jeu, avec de la pluie quand le temps est humide. Variée : pluie, orages et brouillard reviennent quand la météo est bloquée ; saisons et chapitres de l'histoire ne sont pas suivis. Demande l'exécutable b99f876b du titre.",
+        "look.start.weather.about": "La météo du jeu a des défauts : la pluie peut manquer par temps de pluie, et la météo peut rester bloquée. Jeu + pluie : ramène la pluie manquante hors des missions. À essayer en premier. Variée : si la météo ne change jamais. Pluie, orages et brouillard se succèdent, sans suivre l'histoire ni les saisons.",
         "look.start.weather.game": "Jeu",
         "look.start.weather.label": "Météo",
         "look.start.weather.rain": "Jeu + pluie",

@@ -983,7 +983,7 @@
         "look.start.water_light.label": "Wasserlicht",
         "look.start.wc_no_back.about": "An: Was Shader in große Puffer des write-combined-Speichers des Spiels schreiben, bleibt auf der Karte und wird nicht jedes Bild zum PC zurückkopiert. Schneller. Aus nur, um einen fehlenden Bildteil zu testen.",
         "look.start.wc_no_back.label": "Große Rückkopien überspringen",
-        "look.start.weather.about": "Regnet es nie? Dann Spiel + Regen wählen. Spiel + Regen: das Wetter des Spiels, bei nassem Wetter fällt Regen. Abwechslungsreich: Regen, Sturm und Nebel kehren zurück, wenn das Wetter hängt; Jahreszeiten und Story-Kapitel werden nicht befolgt. Braucht die Programmdatei b99f876b des Titels.",
+        "look.start.weather.about": "Das Wetter des Spiels hat Fehler: Bei Regenwetter kann der Regen fehlen, und das Wetter kann hängen bleiben. Spiel + Regen: bringt den fehlenden Regen außerhalb von Missionen zurück. Zuerst probieren. Abwechslungsreich: wenn sich das Wetter nie ändert. Regen, Sturm und Nebel wechseln sich ab, ohne Story und Jahreszeiten zu folgen.",
         "look.start.weather.game": "Spiel",
         "look.start.weather.label": "Wetter",
         "look.start.weather.rain": "Spiel + Regen",

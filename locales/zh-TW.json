@@ -982,7 +982,7 @@
         "look.start.water_light.label": "水體光照",
         "look.start.wc_no_back.about": "開：著色器寫入遊戲寫入合併記憶體中大型緩衝區的內容留在顯示卡上，不再每幀拷回電腦。更快。僅在測試畫面缺失部分時關閉。",
         "look.start.wc_no_back.label": "略過大型回拷",
-        "look.start.weather.about": "從不下雨？請選擇「遊戲預設 + 下雨」。遊戲預設 + 下雨：使用遊戲自身的天氣，雨天時會真正下雨。多變：天氣卡住時雨、暴風和霧會回來；不跟隨季節和劇情章節。需要遊戲的 b99f876b 執行檔。",
+        "look.start.weather.about": "遊戲的天氣有缺陷：雨天可能不下雨，天氣也可能卡住不變。遊戲預設 + 下雨：在任務之外恢復缺失的雨，請先試這個。多變：適用於天氣從不變化的情況。雨、風暴和霧會輪流出現，但不跟隨劇情和季節。",
         "look.start.weather.game": "遊戲預設",
         "look.start.weather.label": "天氣",
         "look.start.weather.rain": "遊戲預設 + 下雨",

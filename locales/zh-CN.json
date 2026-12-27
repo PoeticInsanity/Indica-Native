@@ -983,7 +983,7 @@
         "look.start.water_light.label": "水体光照",
         "look.start.wc_no_back.about": "开：着色器写入游戏写合并内存中大缓冲区的内容留在显卡上，不再每帧拷回电脑。更快。仅在测试画面缺失部分时关闭。",
         "look.start.wc_no_back.label": "跳过大块回拷",
-        "look.start.weather.about": "从不下雨？请选择“游戏默认 + 下雨”。游戏默认 + 下雨：使用游戏自身的天气，雨天时会真正下雨。多变：天气卡住时雨、风暴和雾会回来；不跟随季节和剧情章节。需要游戏的 b99f876b 可执行文件。",
+        "look.start.weather.about": "游戏的天气有缺陷：雨天可能不下雨，天气也可能卡住不变。游戏默认 + 下雨：在任务之外恢复缺失的雨，请先试这个。多变：适用于天气从不变化的情况。雨、风暴和雾会轮流出现，但不跟随剧情和季节。",
         "look.start.weather.game": "游戏默认",
         "look.start.weather.label": "天气",
         "look.start.weather.rain": "游戏默认 + 下雨",

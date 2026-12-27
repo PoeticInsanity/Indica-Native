@@ -979,7 +979,7 @@
         "look.start.water_light.label": "Światło wody",
         "look.start.wc_no_back.about": "Wł.: to, co shadery zapisują w dużych buforach pamięci write-combined gry, zostaje na karcie i nie jest kopiowane do komputera co klatkę. Szybciej. Wyłącz tylko, by sprawdzić brakujący fragment obrazu.",
         "look.start.wc_no_back.label": "Pomijaj duże kopie zwrotne",
-        "look.start.weather.about": "Nigdy nie pada? Wybierz Gra + deszcz. Gra + deszcz: pogoda z gry, a przy mokrej pogodzie pada deszcz. Zmienna: deszcz, burze i mgła wracają, gdy pogoda utknie; pory roku i rozdziały fabuły nie są śledzone. Wymaga pliku wykonywalnego b99f876b tytułu.",
+        "look.start.weather.about": "Pogoda w grze ma błędy: przy deszczowej pogodzie może brakować deszczu, a pogoda może utknąć. Gra + deszcz: przywraca brakujący deszcz poza misjami. Wypróbuj najpierw. Zmienna: gdy pogoda nigdy się nie zmienia. Deszcz, burze i mgła następują po sobie, bez związku z fabułą i porami roku.",
         "look.start.weather.game": "Gra",
         "look.start.weather.label": "Pogoda",
         "look.start.weather.rain": "Gra + deszcz",
