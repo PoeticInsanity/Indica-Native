@@ -15,10 +15,13 @@ use super::card;
 /// How often the counters are read.
 const EVERY: Duration = Duration::from_secs(3);
 
+/// Less than this is not spoken of: the two answers it is the difference of are not from the same moment.
+pub(crate) const WORTH_A_WORD: u64 = 64 << 20;
+
 static BYTES: AtomicU64 = AtomicU64::new(0);
 
 /// Bytes of ours that count as the card's and lie outside, when that was looked at last.
-pub(super) fn bytes() -> u64 {
+pub(crate) fn bytes() -> u64 {
     BYTES.load(Relaxed)
 }
 

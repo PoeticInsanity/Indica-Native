@@ -264,6 +264,11 @@ impl Facts {
                 let full = own[1] > 0 && own[0].saturating_sub(self.kept.later) as f64 > own[1] as f64 * 0.85;
                 rows.push(metric("VRAM", of(own), if full { theme::CORAL } else { theme::TEXT }));
                 rows.push(small("SHARED", of(beside), theme::MUTED));
+                // (Windows counts it as the card's all the same: without this row a slow card looks as if it had room.)
+                let strayed = crate::render::strayed::bytes();
+                if strayed >= crate::render::strayed::WORTH_A_WORD {
+                    rows.push(small("MOVED OUT", format!("{:.1} GB", gigabytes(strayed)), theme::AMBER));
+                }
             }
             parts.push(rows);
         }

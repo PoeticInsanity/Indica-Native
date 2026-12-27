@@ -415,7 +415,8 @@ first 45 minutes. Later up to 860 MiB were, with about 2 GB free on the card, an
 
 Windows does not say what it took. So when 192 MiB or more are outside, and 384 MiB of the budget have been free for ten seconds, all textures of the
 files move into new heaps, one heap of each kind at a time (`Card::fetch_back`). What is outside after that is something else, and only more than that
-starts it again. The log says when it begins and what is left; the line of the files' textures says how much is outside now. Not under Wine, which has no
+starts it again. The log says when it begins and what is left; the line of the files' textures and those
+about the card's memory say how much is outside now, and the F3 panel shows it as MOVED OUT from 64 MiB on. Not under Wine, which has no
 such counter. That new heaps bring it back is not yet measured in the game.
 
 ## A limit for the card's memory
