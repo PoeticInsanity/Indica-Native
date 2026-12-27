@@ -831,7 +831,7 @@
         "look.start.neutral_probe.on": "zapnuto (0,3)",
         "look.start.not_here": "Toto sestavení kontroluje textury při změně jejich obsahu v paměti. Nastavení intervalu zde nemá účinek.",
         "look.start.needs_rays_off": "Tato volba funguje pouze s vypnutým ray tracingem. Vypněte ho v nabídce Obraz → Ray tracing a pak můžete upravit i tuto volbu. Tato volba se použije hned, vypnutí ray tracingu až při příštím spuštění.",
-        "look.start.pace.about": "KAŽDÝ SNÍMEK SE ZOBRAZUJE PO ZADANÝ POČET OBNOVENÍ OBRAZOVKY, ABY BYL POHYB PLYNULÝ I BEZ G-SYNC. OMEZUJE FPS. AUTOMATICKÁ VOLBA ZAČÍNÁ NA 30 FPS. VÝCHOZÍ STAV JE VYPNUTO.",
+        "look.start.pace.about": "KAŽDÝ SNÍMEK SE ZOBRAZUJE PO ZADANÝ POČET OBNOVENÍ OBRAZOVKY, ABY BYL POHYB PLYNULÝ I BEZ G-SYNC. OMEZUJE FPS. AUTOMATICKÁ VOLBA ZAČÍNÁ KOLEM 30 FPS, A KDYŽ TO POČÍTAČ NESTÍHÁ, DRŽÍ MÉNĚ, TŘEBA PŘESNĚ 25. VÝCHOZÍ STAV JE VYPNUTO.",
         "look.start.pace.label": "ČASOVÁNÍ SNÍMKŮ",
         "look.start.painted_every.1": "Každý snímek",
         "look.start.painted_every.4": "Každé 4 snímky",

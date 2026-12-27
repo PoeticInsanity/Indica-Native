@@ -831,7 +831,7 @@
         "look.start.neutral_probe.on": "ligado (0,3)",
         "look.start.not_here": "Ainda não está nesta versão: ela verifica uma textura quando sua memória muda, não em intervalos, então esta linha não muda nada.",
         "look.start.needs_rays_off": "O ray tracing está ligado (Imagem > Ray tracing), então esta linha não muda nada: só age com o ray tracing DESATIVADO. Deixe-o DESATIVADO e ela pode ser mudada já; esta linha vale na hora, o ray tracing DESATIVADO a partir do próximo início.",
-        "look.start.pace.about": "CADA QUADRO É EXIBIDO POR EXATAMENTE ESSE NÚMERO DE ATUALIZAÇÕES, PARA UM RITMO UNIFORME SEM G-SYNC. LIMITA O FPS. AUTO COMEÇA EM 30. PADRÃO DESLIGADO.",
+        "look.start.pace.about": "CADA QUADRO É EXIBIDO POR EXATAMENTE ESSE NÚMERO DE ATUALIZAÇÕES, PARA UM RITMO UNIFORME SEM G-SYNC. LIMITA O FPS. AUTO COMEÇA PERTO DE 30 E MANTÉM MENOS SE O PC NÃO DER CONTA, POR EXEMPLO 25 EXATOS. PADRÃO DESLIGADO.",
         "look.start.pace.label": "RITMO DE QUADROS",
         "look.start.painted_every.1": "Todo quadro",
         "look.start.painted_every.4": "A cada 4 quadros",

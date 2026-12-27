@@ -832,7 +832,7 @@
         "look.start.neutral_probe.on": "açık (0,3)",
         "look.start.not_here": "Bu sürümde henüz yok: bir doku, belleği değiştiğinde incelenir, bir takvime göre değil; bu satır hiçbir şeyi değiştirmez.",
         "look.start.needs_rays_off": "Işın izleme açık (Görüntü > Işın izleme), bu yüzden bu satır hiçbir şeyi değiştirmez: yalnızca ışın izleme KAPALI iken etki eder. Işın izlemeyi KAPALI yapın, satır hemen değiştirilebilir; bu satır hemen, ışın izlemenin kapanması bir sonraki başlatmada geçerli olur.",
-        "look.start.pace.about": "HER KARE TAM O SAYIDA YENİLEME BOYUNCA GÖSTERİLİR; G-SYNC OLMADAN DÜZGÜN TEMPO İÇİN. FPS'Yİ SINIRLAR. OTOMATİK 30'DAN BAŞLAR. VARSAYILAN KAPALI.",
+        "look.start.pace.about": "HER KARE TAM O SAYIDA YENİLEME BOYUNCA GÖSTERİLİR; G-SYNC OLMADAN DÜZGÜN TEMPO İÇİN. FPS'Yİ SINIRLAR. OTOMATİK 30 CİVARINDA BAŞLAR; BİLGİSAYAR YETİŞEMEZSE DAHA AZINDA, ÖRNEĞİN TAM 25'TE TUTAR. VARSAYILAN KAPALI.",
         "look.start.pace.label": "KARE TEMPOSU",
         "look.start.painted_every.1": "Her kare",
         "look.start.painted_every.4": "Her 4 karede",

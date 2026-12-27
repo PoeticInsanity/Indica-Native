@@ -831,7 +831,7 @@
         "look.start.neutral_probe.on": "wł. (0,3)",
         "look.start.not_here": "Jeszcze nie w tej wersji: sprawdza teksturę, gdy zmienia się jej pamięć, a nie według harmonogramu, więc ten wiersz nic nie zmienia.",
         "look.start.needs_rays_off": "Ray tracing jest włączony (Obraz > Ray tracing), więc ta opcja nic nie zmienia: działa tylko przy ray tracingu WYŁ.. Ustaw ray tracing na WYŁ., a od razu można ją zmienić; ta opcja działa od razu, wyłączenie ray tracingu od następnego uruchomienia.",
-        "look.start.pace.about": "KAŻDA KLATKA JEST POKAZYWANA DOKŁADNIE PRZEZ TYLE ODŚWIEŻEŃ, DLA RÓWNEGO TEMPA BEZ G-SYNC. OGRANICZA FPS. AUTO ZACZYNA OD 30. DOMYŚLNIE WYŁ.",
+        "look.start.pace.about": "KAŻDA KLATKA JEST POKAZYWANA DOKŁADNIE PRZEZ TYLE ODŚWIEŻEŃ, DLA RÓWNEGO TEMPA BEZ G-SYNC. OGRANICZA FPS. AUTO ZACZYNA OD OKOŁO 30, A GDY PC NIE NADĄŻA, TRZYMA MNIEJ, NA PRZYKŁAD RÓWNO 25. DOMYŚLNIE WYŁ.",
         "look.start.pace.label": "TEMPO KLATEK",
         "look.start.painted_every.1": "Co klatkę",
         "look.start.painted_every.4": "Co 4 klatki",
