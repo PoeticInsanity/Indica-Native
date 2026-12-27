@@ -516,6 +516,7 @@ and for the RTX 20 and 30 `mods.rs`, which loads the other maker's file only whe
 | Row | Setting key | Native program |
 | --- | --- | --- |
 | Adaptive triggers | menu `ds_triggers` | works (`DARNER_DS_TRIGGERS`, handed over at the start) |
+| Adaptive speed limiter | menu `ds_speed_limiter` | works at once, with adaptive triggers on; off by default (`darner-input/src/engine/ps5_speed_limiter.rs`) |
 | DualSense haptics | menu `ds_haptics` | works at once while the mixer hook is in place, else at the next start |
 | Haptics boost | menu `ds_haptics_boost` | works at once (`darner-input/src/dualsense.rs`) |
 | Trigger strength | menu `ds_trigger_strength` | works at once (`darner-input/src/dualsense.rs`) |
