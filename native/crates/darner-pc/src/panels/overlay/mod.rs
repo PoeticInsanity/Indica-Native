@@ -138,6 +138,8 @@ struct Facts {
     kept: Kept,
     memory: Option<Memory>,
     warm: Option<(String, temps::Heat)>,
+    /// Its lanes to the PC, if they are too few.
+    lanes: Option<u32>,
     specs: Vec<String>,
     graphs: [Vec<f32>; GRAPHS],
     /// What the panel itself costs a frame (microseconds).
@@ -219,6 +221,7 @@ impl Facts {
                 ]);
             }
             rows.extend(n.card.map(|busy| small("GPU", format!("{busy:.0}%"), theme::MUTED)));
+            rows.extend(self.lanes.map(|lanes| metric("PCIE LANES", format!("ONLY {lanes}"), theme::CORAL)));
             parts.push(rows);
         }
         if let Some((value, heat)) = self.warm.clone().filter(|_| look.has(Part::Warm)) {
@@ -416,6 +419,7 @@ impl Overlay {
             kept: render::figures::kept(),
             memory,
             warm: if look.has(Part::Warm) { temps::row(temps::gpu()) } else { None },
+            lanes: temps::few_lanes(),
             specs: specs::lines(memory.map_or(0, |m| m.all)),
             graphs: self.graphs.each_ref().map(|g| g.iter().copied().collect()),
             cost: self.cost,
