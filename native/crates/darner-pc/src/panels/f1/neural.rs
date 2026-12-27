@@ -46,6 +46,11 @@ const ROWS: &[(&str, &str, &str)] = &[
         "How much of DLSS 5's own change to the colors you get. 100% is the model's full color look. Lower it if skin, sky or lights turn too warm, too cold or too strong in color. At 0% the game's own colors stay and DLSS 5 only changes light and fine detail. It does not make DLSS 5 cheaper. Below 100% the picture takes one more small step on the card, and going to or from 100% reloads the model, so expect a short hitch. Default: 100%.",
     ),
     (
+        "lights",
+        "NR Keep Lights",
+        "DLSS 5 can turn bright lamps, signs and HDR highlights dimmer and greyer. On: what is bright keeps at least 95% of its own brightness and its color; the rest of the picture stays as DLSS 5 made it. Off: DLSS 5's result is shown as it is. Default: Off.",
+    ),
+    (
         "structure",
         "NR Local Structure",
         "How much the model may restore and sharpen fine detail such as textures, edges, hair and fabric. Higher is crisper; too high can look crunchy or over-sharpened. Lower is softer and closer to plain DLSS. At 0% no detail changes are made. Skin has its own row below. Default: 100%.",
@@ -79,7 +84,7 @@ fn choices(k: &str) -> Vec<String> {
     match k {
         "preset" | "style" => (0..4).map(|i| i.to_string()).collect(),
         "passes" => (1..=nr::MOST_PASSES).map(|i| i.to_string()).collect(),
-        "enabled" | "mask" | "ui" => vec!["Off".into(), "On".into()],
+        "enabled" | "lights" | "mask" | "ui" => vec!["Off".into(), "On".into()],
         "resolution" => darner_game::settings::SETTINGS.iter().filter(|o| o.key == RESOLUTION).flat_map(|o| o.choices).map(|c| c.text.to_owned()).collect(),
         _ => {
             let mut result = Vec::new();
@@ -120,6 +125,7 @@ fn get(o: Options, k: &str) -> usize {
         "intensity" => level(o.intensity),
         "tone" => level(o.tone),
         "color" => level(o.color),
+        "lights" => o.lights as usize,
         "structure" => level(o.structure),
         "skin" => {
             if o.skin < 0. {
@@ -146,6 +152,7 @@ fn put(o: &mut Options, k: &str, i: usize) -> bool {
         "intensity" => o.intensity = v,
         "tone" => o.tone = v,
         "color" => o.color = v,
+        "lights" => o.lights = i == 1,
         "structure" => o.structure = v,
         "skin" => o.skin = if i == 0 { -1. } else { (i - 1) as f32 / 20. },
         "mask" => o.mask = i == 1,
