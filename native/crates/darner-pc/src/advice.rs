@@ -8,6 +8,19 @@ use windows_sys::Win32::System::SystemInformation::{GetSystemFirmwareTable, RSMB
 /// The driver keeps little room for programs, and did not let us ask for more.
 static LITTLE_ROOM: AtomicBool = AtomicBool::new(false);
 
+/// The driver's profile for this program.
+static PROFILE: OnceLock<String> = OnceLock::new();
+
+pub(crate) fn driver_profile(name: String) {
+    let _ = PROFILE.set(name);
+}
+
+/// The notice names the profile the driver goes by: a player who set the value may have done so in another one. (How much there is stands in the log.)
+fn little_room(profile: Option<&str>) -> String {
+    let named = profile.map(|name| format!(" in its profile \"{}\"", name.chars().take(32).collect::<String>())).unwrap_or_default();
+    format!("Its room for shaders{named} is small. Start the game as administrator once.")
+}
+
 pub(crate) fn driver_keeps_little_room() {
     LITTLE_ROOM.store(true, Relaxed);
 }
@@ -18,7 +31,7 @@ pub(crate) fn begins() {
         return;
     }
     if LITTLE_ROOM.load(Relaxed) {
-        crate::panels::notice("Graphics driver", "Its room for shaders is small. Start the game as administrator once.");
+        crate::panels::notice("Graphics driver", little_room(PROFILE.get().map(String::as_str)));
     }
     if let Some((runs, made_for)) = slow_memory() {
         crate::panels::notice("Memory", format!("It runs at {runs} MT/s and is made for {made_for}: XMP or EXPO is off in the BIOS."));
@@ -75,6 +88,13 @@ mod tests {
             s[at..at + 2].copy_from_slice(&u16::to_le_bytes(value));
         }
         [&s, texts, &[0, 0]].concat()
+    }
+
+    #[test]
+    fn little_room_names_the_profile_the_driver_goes_by() {
+        assert_eq!(little_room(Some("Some game")), "Its room for shaders in its profile \"Some game\" is small. Start the game as administrator once.");
+        assert!(little_room(Some(&"x".repeat(2000))).len() < 120);
+        assert_eq!(little_room(None), "Its room for shaders is small. Start the game as administrator once.");
     }
 
     #[test]

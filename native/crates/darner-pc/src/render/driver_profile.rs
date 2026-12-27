@@ -215,6 +215,10 @@ unsafe fn in_session(driver: &Driver, all: Handle, whole: &mut Text, name: Text,
                 setting.value[0]
             }
         };
+        // (By a program's whole path the driver finds the profile it goes by, which need not be ours: NVIDIA's own app makes some for a path.)
+        let named = name_of(driver, all, profile);
+        tracing::info!("PC renderer: the driver's profile for this program is {named:?}, with {} MiB for its programs", before >> 20);
+        crate::advice::driver_profile(named);
         tracing::info!("PC renderer: the driver's own files of compiled programs: {}", on_disk(driver, all, profile));
         let now = exactly.unwrap_or_else(|| before.max(ENOUGH));
         if now != before {
@@ -227,6 +231,24 @@ unsafe fn in_session(driver: &Driver, all: Handle, whole: &mut Text, name: Text,
         }
         Ok((before, now))
     }
+}
+
+/// What a profile is called.
+///
+/// # Safety
+/// As [`on_disk`].
+unsafe fn name_of(driver: &Driver, all: Handle, profile: Handle) -> String {
+    let mut info = empty::<Profile>();
+    // SAFETY: as in `set`.
+    let answered = unsafe {
+        let tell: Result<unsafe extern "C" fn(Handle, Handle, *mut Profile) -> i32, _> = driver.get(0x61cd_6fd6);
+        tell.is_ok_and(|tell| tell(all, profile, &mut *info) == 0)
+    };
+    if !answered {
+        return "a profile without a name".to_owned();
+    }
+    let end = info.name.iter().position(|&c| c == 0).unwrap_or(info.name.len());
+    String::from_utf16_lossy(&info.name[..end])
 }
 
 /// What the driver's settings say about its files, read and never written. (Without them every start compiles everything again, a hundred milliseconds
@@ -312,6 +334,9 @@ mod tests {
             let (mut all, mut profile): (Handle, Handle) = (std::ptr::null_mut(), std::ptr::null_mut());
             assert_eq!((open(&mut all), load(all), everybodys(all, &mut profile)), (0, 0, 0));
             let said = on_disk(&driver, all, profile);
+            let name = name_of(&driver, all, profile);
+            println!("everybody's profile: {name}");
+            assert!(!name.is_empty() && name != "a profile without a name");
             close(all);
             said
         };
