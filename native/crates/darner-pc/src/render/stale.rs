@@ -4,11 +4,23 @@
 //! a photograph, a scope or a lamp in some room once needed stays. A player's card had 1268 MiB of them after five minutes and 1794 after an hour and a
 //! half. The log says how many are old, of which sizes, and how much of that is surely no part of the picture any more ([`over_with`]).
 //!
-//! (Nothing is done about them. On that card frames took no longer at 1.08 of its limit than at 0.88; on another one long frames became more.)
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+//! In some starts the engine makes the pictures of a frame twice while it loads, draws one frame into the first set and keeps it: 250 MiB at 2560x1440,
+//! 500 at 3840x2160. (Found by Baphomet's agent.)
+//!
+//! When there is not enough of the card's memory for everybody, Windows puts away what counts least, and what was ever drawn into counts more than all the
+//! rest by itself: so the textures of the files went, which the picture is made of, and the forgotten ones stayed. What is surely over with counts least
+//! instead. Nothing of it is lost, and it counts as before from the moment something is done with it again.
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::core::Interface;
 
 /// Nobody wrote it for so many frames: two minutes at thirty a second. (Frames and not a clock: while the game stands still, nothing grows old.)
 pub(super) const OLD: u32 = 3600;
+/// A picture of the frame's size that is none of the frame's is over with sooner: the frame's own are written in every one.
+pub(super) const OLD_PICTURE: u32 = 1200;
+/// After so many frames they are looked for again.
+const EVERY: u32 = 600;
 /// Written lately: within so many.
 const LATELY: u32 = 600;
 /// A size so many were written in lately is one of the frame's pictures, from this width on; what is square is as a rule a map of shadows or of the world.
@@ -18,35 +30,50 @@ const WIDE: u64 = 640;
 /// Frames since the start.
 static NOW: AtomicU32 = AtomicU32::new(0);
 
-/// A frame ended.
-pub(super) fn frame() {
-    NOW.fetch_add(1, Relaxed);
+/// A frame ended. Its number, when it is time to look for old ones.
+pub(super) fn frame() -> Option<u32> {
+    let now = NOW.fetch_add(1, Relaxed) + 1;
+    now.is_multiple_of(EVERY).then_some(now)
 }
 
 /// When something was last done with a texture.
-pub(super) struct Used(AtomicU32);
+pub(super) struct Used {
+    last: AtomicU32,
+    /// It counts least.
+    least: AtomicBool,
+}
 
 impl Used {
     pub(super) fn now() -> Used {
-        Used(AtomicU32::new(NOW.load(Relaxed)))
+        Used { last: AtomicU32::new(NOW.load(Relaxed)), least: AtomicBool::new(false) }
     }
 
-    /// Something is written into it, or copied out of it.
+    /// Something is written into it, or copied out of it. `true`: it counted least until now.
     #[inline]
-    pub(super) fn again(&self) {
+    pub(super) fn again(&self) -> bool {
         let now = NOW.load(Relaxed);
-        if self.0.load(Relaxed) != now {
-            self.0.store(now, Relaxed);
+        if self.last.load(Relaxed) != now {
+            self.last.store(now, Relaxed);
         }
+        self.least.load(Relaxed) && self.least.swap(false, Relaxed)
     }
 
     pub(super) fn last(&self) -> u32 {
-        self.0.load(Relaxed)
+        self.last.load(Relaxed)
+    }
+
+    pub(super) fn is_least(&self) -> bool {
+        self.least.load(Relaxed)
+    }
+
+    /// It counts least from here on. `false`: it does so already.
+    pub(super) fn goes_first(&self) -> bool {
+        !self.least.swap(true, Relaxed)
     }
 
     #[cfg(test)]
     pub(super) fn was(&self, frame: u32) {
-        self.0.store(frame, Relaxed);
+        self.last.store(frame, Relaxed);
     }
 }
 
@@ -63,10 +90,11 @@ pub(super) struct Lies {
     pub(super) last: u32,
 }
 
-/// Which of these are no part of the picture any more. Of those nobody wrote for long:
+/// Which of these are no part of the picture any more:
 ///
-/// * another was written since in the same memory of the engine's, so on the console nothing of it is left;
-/// * it is as large as the pictures a frame is made of, and is none of them. (One that is still shown, behind a menu, is read once a frame.)
+/// * nobody wrote it for [`OLD`], and another was written since in the same memory of the engine's, so on the console nothing of it is left;
+/// * nobody wrote it for [`OLD_PICTURE`], it is as large as the pictures a frame is made of, and is none of them. (One that is still shown, behind a
+///   menu, is read once a frame.)
 ///
 /// All others may be read without being written: maps of shadows and of the world are.
 pub(super) fn over_with(all: &[Lies], now: u32) -> Vec<bool> {
@@ -79,7 +107,23 @@ pub(super) fn over_with(all: &[Lies], now: u32) -> Vec<bool> {
     }
     let picture = |l: &Lies| sizes.iter().any(|&(size, n)| size == l.size && n >= PICTURES);
     let over = |l: &Lies| l.at != 0 && all.iter().any(|o| o.last > l.last && o.at != 0 && o.at < l.at.saturating_add(l.bytes) && l.at < o.at.saturating_add(o.bytes));
-    all.iter().map(|l| is_old(l.last, now) && (picture(l) || over(l))).collect()
+    all.iter().map(|l| (now.saturating_sub(l.last) >= OLD_PICTURE && picture(l)) || (is_old(l.last, now) && over(l))).collect()
+}
+
+/// These count least when the card has not enough for everybody, or as much as others that are drawn into.
+pub(super) fn count(these: &[&ID3D12Resource], least: bool) {
+    let Some(one) = these.first() else { return };
+    let how = vec![if least { D3D12_RESIDENCY_PRIORITY_MINIMUM } else { D3D12_RESIDENCY_PRIORITY_HIGH }; these.len()];
+    let all: Vec<Option<ID3D12Pageable>> = these.iter().map(|r| r.cast().ok()).collect();
+    let mut device: Option<ID3D12Device1> = None;
+    // SAFETY: live textures with memory of their own; both lists live for the call. (If it fails they count as they did.)
+    unsafe {
+        if one.GetDevice(&mut device).is_ok()
+            && let Some(device) = device
+        {
+            let _ = device.SetResidencyPriority(all.len() as u32, all.as_ptr(), how.as_ptr());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -118,9 +162,17 @@ mod tests {
         // (Of the other size too few are written for it to be one of the frame's.)
         all.extend((1..PICTURES).map(|_| lies(0, other, 1)));
         let n = all.len();
-        all.extend([lies(0, frame, OLD), lies(0, frame, OLD - 1), lies(0, map, 9 * OLD), lies(0, other, 9 * OLD), lies(0, [64, 32], 9 * OLD)]);
+        all.extend([lies(0, frame, OLD_PICTURE), lies(0, frame, OLD_PICTURE - 1), lies(0, map, 9 * OLD), lies(0, other, 9 * OLD), lies(0, [64, 32], 9 * OLD)]);
         let found = over_with(&all, NOW_IS);
         assert!(!found[..n].contains(&true));
         assert_eq!(found[n..], [true, false, false, false, false]);
+    }
+
+    #[test]
+    fn it_counts_as_before_once_something_is_done_with_it() {
+        let used = Used::now();
+        assert!(!used.again() && !used.is_least());
+        assert!(used.goes_first() && !used.goes_first() && used.is_least());
+        assert!(used.again() && !used.again() && !used.is_least());
     }
 }
