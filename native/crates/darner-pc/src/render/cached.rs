@@ -822,6 +822,45 @@ mod tests {
     }
 
     #[test]
+    fn what_threads_are_done_with_while_unchanged_lines_are_left_out_is_there_in_the_end() {
+        const LEN: usize = 2 * BLOCK;
+        const THREADS: usize = 4;
+        let room = || vec![0u64; LEN / 8 + 8];
+        let (own, card) = (room(), room());
+        let line = |v: &[u64]| (v.as_ptr() as usize).next_multiple_of(LINE);
+        let (from, to) = (line(&own), line(&card));
+        // SAFETY: the test's memory, which outlives it.
+        let c = unsafe { Cached::new(from, to, LEN) };
+        for round in 0..40u32 {
+            let working = AtomicUsize::new(THREADS);
+            std::thread::scope(|s| {
+                for thread in 0..THREADS {
+                    let (c, working) = (&c, &working);
+                    s.spawn(move || {
+                        // Words of its own, next to the others' in the same lines; few values, so that old ones come again.
+                        for n in 0..3000u32 {
+                            let word = (n.wrapping_mul(2654435761) >> 8) as usize % (LEN / 4 / THREADS) * THREADS + thread;
+                            // SAFETY: as above; nobody else writes to this word.
+                            unsafe {
+                                ((from + 4 * word) as *mut u32).write_volatile((n + round) % 3);
+                                c.written_back(from + 4 * word, 4);
+                            }
+                        }
+                        working.fetch_sub(1, SeqCst);
+                    });
+                }
+                while working.load(SeqCst) != 0 {
+                    // SAFETY: as above.
+                    unsafe { c.written_back_lasting_with(from, LEN, true) };
+                }
+            });
+            // SAFETY: as above; nobody writes any more. Before another call: all were said.
+            let [a, b] = [from, to].map(|at| unsafe { std::slice::from_raw_parts(at as *const u8, LEN) });
+            assert!(a == b, "round {round}: old bytes over new ones");
+        }
+    }
+
+    #[test]
     fn written_back_lasting_skips_clean_and_resyncs_after_written_back() {
         const LEN: usize = 2 * BLOCK + 4096;
         let room = || vec![0u64; LEN / 8 + 8];
