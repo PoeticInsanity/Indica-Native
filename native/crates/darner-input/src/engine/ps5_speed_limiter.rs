@@ -110,6 +110,7 @@ fn soft_pull(throttle: f32, braking: f32) -> bool {
 fn requested(throttle: f32, braking: f32) -> bool {
     // The input prompt can still show the keyboard during a light R2 pull.
     haptics::dualsense_connected()
+        && crate::pad::playstation_in_use()
         && soft_pull(throttle, braking)
         && options::on(ControllerOption::AdaptiveSpeedLimiter)
         && playstation::enabled()
@@ -249,6 +250,12 @@ fn light_pull_follows_the_open_dualsense() {
     assert!(crate::dualsense::say("ds_speed_limiter", "0"));
     assert!(!requested(0.2, 0.0));
     assert!(crate::dualsense::say("ds_speed_limiter", "1"));
+    assert!(requested(0.2, 0.0));
+    note_input(LastInput::Pad);
+    assert!(!requested(0.2, 0.0));
+    note_input(LastInput::KeyboardMouse);
+    assert!(!requested(0.2, 0.0));
+    note_input(LastInput::PlayStationPad);
     assert!(requested(0.2, 0.0));
     haptics::dualsense_open(false);
     assert!(!requested(0.2, 0.0));
