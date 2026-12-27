@@ -46,7 +46,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | Stretch to the window | menu `stretch` | works |
 | Bars beside the pause menu and map | menu `pause_bars` | works |
 | Black bars in cutscenes | menu `cutscene_bars` | works |
-| Upscaler | `upscaler` | works |
+| Upscaler | `upscaler` | works; says so when the one chosen is not to be had (DLSS on a card without it) |
 | DLSS/FSR4 | `upscaler_mode` | works |
 | Render scale (title's) | `scaling_mode` | works, from the next start (`scale.rs`); only under the game's own upscaler. Not chosen, the game draws two thirds of the output, and the row says so: every pixel is "1/1" chosen by hand |
 | Frame rate cap | `frame_rate` | works |
