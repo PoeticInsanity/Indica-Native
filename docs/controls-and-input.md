@@ -96,6 +96,9 @@ Classic PC uses **Mouse4** for left-stick puzzles. Both drag bindings are editab
 1. Copy [`docs/controls.example.ini`](controls.example.ini) into your main **`Darner\`** folder and rename it to **`controls.ini`** (next to `options.ini`).
 2. Edit any key or sensitivity value and restart the game.
 
+### Gradual gas on the keyboard (`F1 → Controls → Gradual gas on keyboard`)
+The gas key gives full gas at once by default. With this row the gas rises over the time you choose while the key is held, so a car pulls away with less wheelspin. It works at once and with both keyboard layouts, and is kept in `truekeys.ini` (`gas_rise_ms`) or `bindings.ini` (`GasRiseMs`), in thousandths of a second: `0` is off. Controllers are not changed.
+
 ### Key press strength (`F1 → Controls → Key press strength`)
 Keys and mouse buttons press a trigger fully by default. To press it less, set **Left trigger key strength** (aim, brake, aircraft throttle down) or **Right trigger key strength** (shoot, gas, aircraft throttle up) to any whole percentage from 1% to 100%. For example, at LT 60% holding the right mouse button holds the left trigger at 60%. Controllers are not changed, and neither are the world map's clicks.
 

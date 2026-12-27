@@ -140,6 +140,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - DoubleD17
 - dsh38
 - duckey-dev
+- dude-VIctory-lmao
 - DueTonight
 - Duff
 - DuskyProjects
@@ -200,6 +201,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - HolyRoses
 - hophaver
 - HQasper
+- HungrySharkNet
 - hussainmussa
 - iBooM72
 - icdmkg2
@@ -469,6 +471,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Yve
 - ZazaJr24
 - ZBZD-p
+- zebebeu
 - zicrwang
 - 李雨峰
 - 王锐琪
