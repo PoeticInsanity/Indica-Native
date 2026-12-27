@@ -296,6 +296,16 @@ pub(super) fn keep_room(mib: u32) -> Result<(), String> {
     set(Some(mib << 20)).map(|_| ()).map_err(|Refused(why, _)| why)
 }
 
+/// Where the driver keeps its profiles.
+fn drs() -> std::path::PathBuf {
+    std::env::var_os("ProgramData").map_or_else(|| r"C:\ProgramData".into(), std::path::PathBuf::from).join(r"NVIDIA Corporation\Drs")
+}
+
+/// Whether a file is there and Windows does not let this program read it. (Everybody may read the driver's; on some PCs only administrators.)
+fn closed(file: &std::path::Path) -> bool {
+    std::fs::File::open(file).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
 /// Before the device is made: the setting is there from here on. If it cannot be, the game runs all the same, and the log says what to do. (Test
 /// programs leave the driver's settings alone.)
 pub(super) fn ask_for_room() {
@@ -306,6 +316,15 @@ pub(super) fn ask_for_room() {
         Ok((before, now)) if before == now => tracing::info!("PC renderer: the driver keeps {} MiB for this program's programs", now >> 20),
         Ok((before, now)) => {
             tracing::info!("PC renderer: the driver is to keep {} MiB for this program's programs ({} MiB before); from the next start on for certain", now >> 20, before >> 20);
+        }
+        // (Then it finds no profile, though there may be a good one, and what it says of one is not so.)
+        Err(Refused(why, ADMINISTRATORS_ONLY)) if closed(&drs().join("nvdrsdb0.bin")) => {
+            crate::advice::driver_profiles_closed();
+            tracing::warn!(
+                "PC renderer: Windows does not let this program read the driver's profiles ({}), so how much room the driver keeps for its programs is not known \
+                 ({why}); started as administrator it can read them",
+                drs().display()
+            );
         }
         Err(Refused(why, ADMINISTRATORS_ONLY)) => {
             crate::advice::driver_keeps_little_room();
@@ -321,6 +340,19 @@ pub(super) fn ask_for_room() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_that_may_not_be_read_is_told_from_one_that_is_not_there() {
+        let file = std::env::temp_dir().join(format!("darner profiles {}.bin", std::process::id()));
+        assert!(!closed(&file));
+        std::fs::write(&file, b"a profile").unwrap();
+        assert!(!closed(&file));
+        // (S-1-1-0 is everybody, in every language of Windows.)
+        let taken = std::process::Command::new("icacls").arg(&file).args(["/deny", "*S-1-1-0:(RD)"]).output().unwrap();
+        let shut = closed(&file);
+        std::fs::remove_file(&file).unwrap();
+        assert!(taken.status.success() && shut);
+    }
 
     #[test]
     fn the_driver_gets_a_path_as_it_keeps_them() {

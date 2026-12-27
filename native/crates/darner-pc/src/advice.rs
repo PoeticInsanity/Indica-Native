@@ -25,6 +25,13 @@ pub(crate) fn driver_keeps_little_room() {
     LITTLE_ROOM.store(true, Relaxed);
 }
 
+/// Windows does not let the game read the driver's profiles.
+static CLOSED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn driver_profiles_closed() {
+    CLOSED.store(true, Relaxed);
+}
+
 /// The driver is told to keep none of the programs it compiled on disk: every start takes minutes longer, and the game stutters.
 static NO_FILES: AtomicBool = AtomicBool::new(false);
 
@@ -39,6 +46,9 @@ pub(crate) fn begins() {
     }
     if LITTLE_ROOM.load(Relaxed) {
         crate::panels::notice("Graphics driver", little_room(PROFILE.get().map(String::as_str)));
+    }
+    if CLOSED.load(Relaxed) {
+        crate::panels::notice("Graphics driver", "Its profiles can only be read as administrator here, so its room for shaders is unknown.");
     }
     if NO_FILES.load(Relaxed) {
         crate::panels::notice("Graphics driver", "Its shader cache is off, so every start is slow. Set Shader Cache Size to Driver Default.");
