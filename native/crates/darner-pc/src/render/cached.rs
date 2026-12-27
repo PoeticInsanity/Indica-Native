@@ -72,13 +72,14 @@ impl LastingShadow {
     }
 }
 
-/// `DARNER_CACHED_LASTING_DIFF`: `0` off, `1` skip clean lines (default), `2` count dirty bytes while still writing all lines.
+/// `DARNER_CACHED_LASTING_DIFF`: `0` off (default: to compare took longer than to send, by its contributor's own measurement), `1` skip clean lines,
+/// `2` count dirty bytes while still writing all lines.
 fn lasting_diff_mode() -> u8 {
     static MODE: OnceLock<u8> = OnceLock::new();
     *MODE.get_or_init(|| match std::env::var("DARNER_CACHED_LASTING_DIFF").ok().as_deref().map(str::trim) {
-        Some("0") => 0,
+        Some("1") => 1,
         Some("2") => 2,
-        _ => 1,
+        _ => 0,
     })
 }
 
