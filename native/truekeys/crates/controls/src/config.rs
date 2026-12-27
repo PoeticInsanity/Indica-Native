@@ -1482,6 +1482,11 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
             assert!(t.iter().any(|t| matches!(t.what, What::Key(k) if k == key_code("F23").unwrap())));
         }
         assert!(c.lookup(&c.chain("car", false), r).is_none());
+        // Without a gun only a short press does: held, R belongs to the prompt that asks for it.
+        for aim in [false, true] {
+            let t = c.lookup(&c.with_layer(c.chain("foot", aim), "melee"), r).expect("[melee] R");
+            assert!(t.len() == 1 && matches!(t[0].what, What::Key(k) if k == key_code("F23").unwrap()) && t[0].short && !t[0].tap, "{t:?}");
+        }
     }
 
     #[test]
