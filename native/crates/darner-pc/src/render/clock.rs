@@ -32,8 +32,10 @@ const NAMED: [usize; 2] = [36, 14];
 const EVERY: u64 = 3600;
 const LOOKED_AT: u64 = 8;
 const LATER: u64 = 12;
-/// So many frames in a row of at least this length are looked at too, and then none for that reason for so long.
+/// So many frames in a row of at least this length are looked at too, and then none for that reason for so long. (One of a second or more counts for
+/// four: nobody waits for twenty of those.)
 const SLOW: Duration = Duration::from_millis(150);
+const CRAWLS: Duration = Duration::from_secs(1);
 const IN_A_ROW: u32 = 20;
 const REST: Duration = Duration::from_secs(300);
 /// The same three for that. (Room for the longest lists here too: 4 MiB with the lists' number.)
@@ -165,9 +167,16 @@ impl Clock {
 
     /// What was looked at is over and done with: neither its sums nor its names (textures get other numbers) are for the next time.
     fn brief(&self) -> String {
+        super::crawl::took(self.worked());
         let line = self.line();
         lock(&self.names).clear();
         line
+    }
+
+    /// How many milliseconds of a frame the card worked on the graphics queue, since the last report.
+    fn worked(&self) -> f64 {
+        let s = lock(&self.sums);
+        s.queues[0].busy as f64 / self.rate / s.frames.max(1) as f64
     }
 
     /// The time since the last report, per frame.
@@ -317,7 +326,7 @@ impl Looks {
         let frame = self.frame;
         self.frame += 1;
         self.rest = self.rest.saturating_sub(took);
-        self.slow = if took >= SLOW { self.slow.saturating_add(1) } else { 0 };
+        self.slow = if took >= SLOW { self.slow.saturating_add(if took >= CRAWLS { 4 } else { 1 }) } else { 0 };
         if let Some(from) = self.from {
             return match frame - from {
                 n if n <= LOOKED_AT => Then::Seen(n == LOOKED_AT),
@@ -436,10 +445,13 @@ mod tests {
         let mut begun = |ms: &[u64]| ms.iter().map(|&ms| looks.then(Duration::from_millis(ms))).filter(|t| *t == Then::Begins).count();
         // A few long ones among others say nothing, however long.
         assert_eq!(begun(&[16, 900, 900, 16, 900, 16].repeat(50)), 0);
-        assert_eq!(begun(&[1500; 19]), 0);
-        assert_eq!(begun(&[1500; 1]), 1);
+        assert_eq!(begun(&[900; 19]), 0);
+        assert_eq!(begun(&[900; 1]), 1);
         assert_eq!(begun(&[1500; 199]), 0);
         assert_eq!(begun(&[1500; 1]), 1);
+        // Five of a second and more are enough.
+        let mut looks = Looks::NEW;
+        assert_eq!((0..5).map(|_| looks.then(Duration::from_millis(1900))).position(|t| t == Then::Begins), Some(4));
     }
 
     #[test]
