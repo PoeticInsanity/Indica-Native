@@ -1799,23 +1799,28 @@ impl Space {
         if card != 0 && !self.copies {
             // (What does not fit is kept until the end: it fills the holes between others' addresses that the next would go to.)
             let (mut cards, mut others) = (Vec::new(), Vec::new());
+            // (What is given back is not counted on.)
+            let given_back = |pairs: usize| _ = self.counts.heaps.fetch_sub(pairs as u64 * (card + own), Relaxed);
             while cards.len() < 64 && (cards.len() as u64 + 1) * (card + own) <= TRIED {
                 let first = self.heap(card)?;
                 if ordinary_at(first.cpu + card as usize, own as usize) {
                     // (It counts with the heaps, as the block that is one does.)
                     let now = self.counts.heaps.fetch_add(own, Relaxed) + own;
                     self.counts.heaps_most.fetch_max(now, Relaxed);
+                    given_back(cards.len());
                     return Ok((vec![(card, first)], card));
                 }
                 cards.push(first);
                 others.push(self.heap_of(own, ordinary, D3D12_HEAP_FLAG_NONE)?);
                 let at = |all: &[Heap]| all.iter().map(|h| h.cpu).collect::<Vec<_>>();
                 if let Some((a, b)) = one_after_the_other(&at(&cards), &at(&others), card as usize) {
+                    given_back(cards.len() - 1);
                     return Ok((vec![(card, cards.swap_remove(a)), (own, others.swap_remove(b))], card));
                 }
             }
             let at = |all: &[Heap]| all.iter().map(|h| format!("{:#x}", h.cpu)).collect::<Vec<_>>().join(" ");
             tracing::info!("PC renderer: no memory of the card's ({} MiB) lies right before ordinary memory: at {}; and at {}", card >> 20, at(&cards), at(&others));
+            given_back(cards.len());
             drop((cards, others));
             if super::alike::ordinary_is_wrong(&self.device) {
                 return Ok((vec![(card + own, self.heap(card + own)?)], card + own));
