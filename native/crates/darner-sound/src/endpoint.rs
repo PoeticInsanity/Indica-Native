@@ -69,11 +69,16 @@ unsafe fn begin_with(engines: Begin, this: *mut c_void, output: *mut c_void, wor
     // SAFETY: the output is the engine's as long as it is in here.
     let named = unsafe { IMMDevice::from_raw_borrowed(&output) };
     guard((), || rich_again(named));
+    let there = guard(None, || named.and_then(speakers));
+    let worn = heard(worn, there);
     let mut answer = begin(output, worn);
     if yes(answer) {
         tracing::info!("sound: plays on the output Windows names (worn on the head: {}, another than before: {})", yes(worn), yes(changed));
         if let Some(named) = named {
-            guard((), || tracing::info!("sound: {}", layout(speakers(named), program::layout())));
+            guard((), || {
+                let (output, _) = look_at(named);
+                tracing::info!("sound: {} (form {:?}, {} spatial formats): {}", output.name(), output.form, output.formats, layout(there, program::layout()));
+            });
         }
         became(this, Now::Plays);
     } else if let (true, say) = others_too(FAILED.fetch_add(1, Relaxed)) {
@@ -188,6 +193,12 @@ fn speakers(output: &IMMDevice) -> Option<u16> {
         CoTaskMemFree(Some(format.cast()));
         Some(channels)
     }
+}
+
+/// Whether the engine is to take an output as worn on the head. Some sound cards say they are headphones and have six loudspeakers; the engine would
+/// give those two channels. Nobody wears six: what Windows mixes 5.1 for gets 5.1.
+fn heard(worn: u32, speakers: Option<u16>) -> u32 {
+    if speakers == Some(6) { 0 } else { worn }
 }
 
 /// What Windows mixes for and what the engine made of it: a player with more than two loudspeakers sees here which of the two left some out. (The
@@ -500,6 +511,11 @@ mod tests {
         let of = |from: u32, what: fn((bool, bool)) -> bool| (from..60).filter(|&before| what(others_too(before))).collect::<Vec<_>>();
         assert_eq!((of(PATIENCE, |it| it.0), of(PATIENCE, |it| it.1)), (vec![10, 30, 50], vec![10]));
         assert_eq!((of(0, |it| it.0), of(0, |it| it.1)), (vec![10, 30, 50], vec![10]));
+    }
+
+    #[test]
+    fn six_loudspeakers_are_no_headphones() {
+        assert_eq!([heard(1, Some(6)), heard(0, Some(6)), heard(1, Some(2)), heard(1, Some(8)), heard(1, None), heard(0, Some(2))], [0, 0, 1, 1, 1, 0]);
     }
 
     #[test]
