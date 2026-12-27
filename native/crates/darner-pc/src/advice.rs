@@ -25,6 +25,13 @@ pub(crate) fn driver_keeps_little_room() {
     LITTLE_ROOM.store(true, Relaxed);
 }
 
+/// The driver is told to keep none of the programs it compiled on disk: every start takes minutes longer, and the game stutters.
+static NO_FILES: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn driver_keeps_no_files() {
+    NO_FILES.store(true, Relaxed);
+}
+
 /// Once, when everything is in place.
 pub(crate) fn begins() {
     if !crate::rows::advice() {
@@ -32,6 +39,9 @@ pub(crate) fn begins() {
     }
     if LITTLE_ROOM.load(Relaxed) {
         crate::panels::notice("Graphics driver", little_room(PROFILE.get().map(String::as_str)));
+    }
+    if NO_FILES.load(Relaxed) {
+        crate::panels::notice("Graphics driver", "Its shader cache is off, so every start is slow. Set Shader Cache Size to Driver Default.");
     }
     if let Some((runs, made_for)) = slow_memory() {
         crate::panels::notice("Memory", format!("It runs at {runs} MT/s and is made for {made_for}: XMP or EXPO is off in the BIOS."));

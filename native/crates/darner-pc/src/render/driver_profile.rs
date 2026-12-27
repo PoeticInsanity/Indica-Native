@@ -266,7 +266,10 @@ unsafe fn on_disk(driver: &Driver, all: Handle, profile: Handle) -> String {
         }
     };
     let on = match read(ON_DISK) {
-        Some(0) => "switched OFF, so every start compiles everything again".to_owned(),
+        Some(0) => {
+            crate::advice::driver_keeps_no_files();
+            "switched OFF, so every start compiles everything again".to_owned()
+        }
         Some(1) => "on".to_owned(),
         Some(other) => format!("{other:#x}"),
         None => "nothing set (on)".to_owned(),
