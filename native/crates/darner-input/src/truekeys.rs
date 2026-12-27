@@ -80,7 +80,11 @@ fn begin(game: &Path) -> std::io::Result<()> {
         if answers.is_some() {
             tracing::info!(file = %file.display(), "keyboard and mouse: G answers at the wheel too now, not only with the horn");
         }
-        if let Some(text) = answers.or(leans).or(turns).or(boosts) {
+        let plays = playing(answers.as_ref().or(leans.as_ref()).or(turns.as_ref()).or(boosts.as_ref()).unwrap_or(&theirs));
+        if plays.is_some() {
+            tracing::info!(file = %file.display(), "keyboard and mouse: I J K L are the right stick in the arcade's games too now");
+        }
+        if let Some(text) = plays.or(answers).or(leans).or(turns).or(boosts) {
             crate::mnk::save_atomic(&file, &text)?;
         }
         return Ok(());
@@ -243,6 +247,24 @@ fn answering(text: &str) -> Option<String> {
                 && bare.split_once('=').is_some_and(|(key, what)| key.trim().eq_ignore_ascii_case("G") && what.trim().eq_ignore_ascii_case("VEH_HORN"));
             changed |= horn;
             if horn { "G = VEH_HORN INTERACT_LOCKON_POS INTERACT_POS".to_owned() } else { line.to_owned() }
+        })
+        .collect();
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    changed.then(|| lines.join(end) + end)
+}
+
+/// A file made before the usual one had them, with the right stick's actions of the arcade's games on the keys that are that stick in stores. `None`: none
+/// of them is as the usual one was then.
+fn playing(text: &str) -> Option<String> {
+    const NEW: &str = " MINIGAME_ROTATE_RIGHT_STICK_";
+    let usual: Vec<(&str, &str)> = USUAL.lines().filter_map(|line| Some((line.split_once(NEW)?.0, line))).filter(|(was, _)| was.contains("SCRIPT_RIGHT_AXIS_")).collect();
+    let mut changed = false;
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|line| {
+            let new = usual.iter().find(|(was, _)| line.trim() == *was).map(|(_, new)| *new);
+            changed |= new.is_some();
+            new.unwrap_or(line)
         })
         .collect();
     let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
@@ -500,6 +522,23 @@ mod tests {
         assert_eq!(turning("[vehicle]\nW = VEH_ACCELERATE\n"), None);
         // (Its other sections' names for the wheel's stick are none of this.)
         assert!(turning("[foot : common]\nW = tap:HUD_QUICK_SELECT_RIGHT_AXIS_Y # J\n").is_some());
+    }
+
+    #[test]
+    fn a_file_from_before_plays_the_arcades_games() {
+        let was = |line: &str| line.split(" MINIGAME_ROTATE_RIGHT_STICK_").next().unwrap().to_owned();
+        let old = |line: &str| if line.contains("SCRIPT_RIGHT_AXIS_") { was(line) } else { line.to_owned() };
+        let before: String = USUAL.lines().map(|l| old(l) + "\r\n").collect();
+        assert_eq!(before.lines().zip(USUAL.lines()).filter(|(a, b)| a != b).count(), 4);
+        let after = playing(&before).expect("they are put in");
+        assert!(after.lines().eq(USUAL.lines()) && !after.replace("\r\n", "").contains('\n'));
+        // Once, and not where the player has something of their own on the key.
+        assert_eq!((playing(&after), playing("[foot]\nJ = PHONE\nL = SCRIPT_RIGHT_AXIS_X\n")), (None, None));
+        // All six axes both ways.
+        for axis in ["ROTATE_RIGHT_STICK_X", "ROTATE_RIGHT_STICK_Y", "TOPDOWN_AIM_LR", "TOPDOWN_AIM_UD", "ARCADE_HUNTER_CROSSHAIR_X", "ARCADE_HUNTER_CROSSHAIR_Y"] {
+            let of = |end: &str| USUAL.lines().filter(|l| !l.starts_with('#') && l.split_whitespace().any(|w| w == format!("MINIGAME_{axis}{end}"))).count();
+            assert_eq!((of(""), of("*-1")), (1, 1), "{axis}");
+        }
     }
 
     #[test]
