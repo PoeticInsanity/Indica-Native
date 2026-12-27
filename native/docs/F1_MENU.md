@@ -491,6 +491,7 @@ and for the RTX 20 and 30 `mods.rs`, which loads the other maker's file only whe
 | Row | Setting key | Native program |
 | --- | --- | --- |
 | Keyboard driving | controls.ini | works (bindings.ini) |
+| Gradual gas on keyboard | menu `gas_rise` | works at once (truekeys.ini `gas_rise_ms`, or bindings.ini `GasRiseMs`) |
 | Hold radio wheel while driving | menu `wheel_hold` | nat-keys (to be asked) |
 
 ### Binding options

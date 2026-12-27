@@ -737,6 +737,8 @@
         "look.start.fps_line.label": "頂部 FPS 顯示 (F4)",
         "look.start.fsr4_int8.about": "開啟：FSR 4 使用您放在 DARNER 主資料夾內 FSR4-INT8 資料夾中的 INT8 升頻檔案（非 AMD 官方檔案，風險自負）。適用於 FSR 4 畫格生成類型。重新啟動後生效。",
         "look.start.fsr4_int8.label": "FSR 4 INT8 模型",
+        "look.start.gas_rise.about": "在汽車和機車中，按住油門鍵後達到全油門所需的時間，讓車輛起步時不打滑。短暫放開後會從原來的位置繼續。關閉：立即全油門。",
+        "look.start.gas_rise.label": "鍵盤漸進油門",
         "look.start.generic_pads.about": "開啟：讀取既非 Xbox 也非 PlayStation 的 USB/藍牙手把。",
         "look.start.generic_pads.label": "其他手把",
         "look.start.graphics_preset.about": "套用可復原的圖形效能預設：超高效能縮放，並將材質細節降低兩級。不會變更解析度、影格生成、記憶體預算或其他設定。按 A 套用預設或還原先前的數值。",

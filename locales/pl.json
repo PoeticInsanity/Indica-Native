@@ -734,6 +734,8 @@
         "look.start.fps_line.label": "FPS NA GÓRZE (F4)",
         "look.start.fsr4_int8.about": "WŁ.: FSR 4 UŻYWA PLIKU UPSCALERA INT8, KTÓRY WŁOŻYSZ DO FOLDERU FSR4-INT8 W KATALOGU DOMOWYM DARNER (NIE WŁASNY PLIK AMD, NA WŁASNE RYZYKO). DLA FG WYBIERZ FSR 4. WYMAGA RESTARTU.",
         "look.start.fsr4_int8.label": "MODEL FSR 4 INT8",
+        "look.start.gas_rise.about": "Ile czasu przytrzymany klawisz gazu potrzebuje do pełnego gazu w samochodach i na motocyklach, aby auto ruszało bez buksowania kół. Po krótkim puszczeniu wraca do miejsca, w którym był. Wyłączone: pełny gaz od razu.",
+        "look.start.gas_rise.label": "Stopniowy gaz na klawiaturze",
         "look.start.generic_pads.about": "Wł.: czytane są pady USB i Bluetooth, które nie są ani Xbox, ani PlayStation.",
         "look.start.generic_pads.label": "Inne kontrolery",
         "look.start.graphics_preset.about": "Włącza odwracalny profil grafiki: skalowanie w trybie ultra wydajności i tekstury o dwa poziomy niżej. Nie zmienia rozdzielczości, generowania klatek, budżetów pamięci ani innych ustawień. Naciśnij A, aby zastosować profil lub przywrócić poprzednie wartości.",

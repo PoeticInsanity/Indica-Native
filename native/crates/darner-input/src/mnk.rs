@@ -291,11 +291,13 @@ impl PromptMode {
 pub(crate) struct VehicleSettings {
     pub keyboard_driving: bool,
     pub auto_center: AutoCenterMode,
+    /// `GasRiseMs`: milliseconds until a held gas key gives full gas (0: at once).
+    pub gas_rise_ms: u16,
 }
 
 impl Default for VehicleSettings {
     fn default() -> Self {
-        Self { keyboard_driving: true, auto_center: AutoCenterMode::Auto }
+        Self { keyboard_driving: true, auto_center: AutoCenterMode::Auto, gas_rise_ms: 0 }
     }
 }
 
@@ -403,6 +405,8 @@ Prompts = auto
 AutoPadLayout = 1
 KeyboardDriving = 1
 VehicleAutoCenter = auto
+# Milliseconds until a held gas key gives full gas in cars and boats (0-5000; 0: at once).
+GasRiseMs = 0
 NativeActions = 1
 WheelWeaponSwitch = 1
 Headlights = H
@@ -1041,6 +1045,10 @@ fn decode_bindings(file: &str) -> Decoded {
             }
             if out.eq_ignore_ascii_case("VehicleAutoCenter") || out.eq_ignore_ascii_case("vehicle_auto_center") {
                 b.vehicle.auto_center = AutoCenterMode::parse(input).ok_or_else(err)?;
+                return Ok(());
+            }
+            if out.eq_ignore_ascii_case("GasRiseMs") || out.eq_ignore_ascii_case("gas_rise_ms") {
+                b.vehicle.gas_rise_ms = input.trim().parse().ok().filter(|ms| *ms <= 5000).ok_or_else(err)?;
                 return Ok(());
             }
             if out.eq_ignore_ascii_case("NativeActions") || out.eq_ignore_ascii_case("native_actions") {
@@ -1833,6 +1841,14 @@ pub fn set_vehicle_auto_center_mode(mode: AutoCenterMode) -> Result<PathBuf, Str
     mutate_key("VehicleAutoCenter", &["vehicle_auto_center"], mode.as_str())
 }
 
+pub fn gas_rise_ms() -> u16 {
+    load_bindings().map_or(0, |b| b.vehicle.gas_rise_ms)
+}
+
+pub fn set_gas_rise_ms(ms: u16) -> Result<PathBuf, String> {
+    mutate_key("GasRiseMs", &["gas_rise_ms"], &ms.min(5000).to_string())
+}
+
 pub fn native_actions_enabled() -> bool {
     load_bindings().is_some_and(|b| b.native_actions.enabled)
 }
@@ -2132,6 +2148,7 @@ struct Mouse {
     window: usize,
     routing: HeldLayout,
     triggers: AnalogTriggers,
+    gas: truekeys_controls::gas::Gas,
     velocity: [f32; 2],
     stick: [f32; 2],
     /// Positional 360-degree virtual stick for Weapon Wheel (`Tab`), `Alt`
@@ -2844,6 +2861,12 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
         if drags_left || mouse_flies { [0.0; 2] } else { m.stick },
         gameplay_controls,
     );
+    // (Aircraft, passengers, wheels and menus keep the trigger as it is.)
+    let gas = route_driving && !phone_up && pad.right_trigger > 0.0;
+    let risen = m.gas.step(ms, gas, b.vehicle.gas_rise_ms);
+    if gas {
+        pad.right_trigger *= risen;
+    }
     if drags_left {
         [pad.left_x, pad.left_y] = m.stick;
     }
@@ -4670,6 +4693,7 @@ mod tests {
         let b = parse(
             "KeyboardDriving = 0\n\
              VehicleAutoCenter = off\n\
+             GasRiseMs = 400\n\
              Focus = CapsLock, Mouse4\n\
              Handbrake = none\n\
              AircraftYawLeft = Mouse4\n\
@@ -4679,6 +4703,7 @@ mod tests {
         .expect("extended bindings parse");
         assert!(!b.vehicle.keyboard_driving);
         assert_eq!(b.vehicle.auto_center, AutoCenterMode::Off);
+        assert_eq!((b.vehicle.gas_rise_ms, VehicleSettings::default().gas_rise_ms), (400, 0));
         assert_eq!(b.focus, vec![0x14, 5]);
         assert_eq!(b.handbrake, 0);
         assert_eq!(b.aircraft_yaw_left, 5);

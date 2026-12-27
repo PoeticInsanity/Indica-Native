@@ -734,6 +734,8 @@
         "look.start.fps_line.label": "Počítadlo FPS (F4)",
         "look.start.fsr4_int8.about": "ZAPNUTO: FSR 4 POUŽIJE SOUBOR MODELU INT8 ZE SLOŽKY FSR4-INT8 V DOMOVSKÉ SLOŽCE DARNERU. JDE O NEOFICIÁLNÍ SOUBOR, POUŽITÍ JE NA VLASTNÍ RIZIKO. VYŽADUJE GENEROVÁNÍ SNÍMKŮ TYPU FSR 4. PROJEVÍ SE PO RESTARTU.",
         "look.start.fsr4_int8.label": "MODEL FSR 4 INT8",
+        "look.start.gas_rise.about": "Jak dlouho trvá, než podržená klávesa plynu dá plný plyn v autech a na motorkách, takže se auto rozjede bez protáčení kol. Po krátkém puštění klávesy pokračuje tam, kde skončila. Vypnuto: plný plyn ihned.",
+        "look.start.gas_rise.label": "Postupný plyn na klávesnici",
         "look.start.generic_pads.about": "Zapnuto: fungují i USB a Bluetooth ovladače jiných typů než Xbox a PlayStation.",
         "look.start.generic_pads.label": "Další ovladače",
         "look.start.graphics_preset.about": "Použije vratnou předvolbu grafiky: režim škálování Maximální výkon a textury o dva stupně nižší. Rozlišení, generování snímků, limity paměti a ostatní nastavení zůstanou stejné. Stisknutím A předvolbu použijete nebo obnovíte předchozí hodnoty.",

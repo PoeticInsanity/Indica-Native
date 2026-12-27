@@ -42,6 +42,7 @@ mod weapons;
 mod srclookup;
 mod worldmap;
 mod fishing;
+pub mod gas;
 #[cfg_attr(test, allow(dead_code))]
 mod pool;
 #[cfg_attr(test, allow(dead_code))]
@@ -560,6 +561,8 @@ mod game {
         /// The trigger pressure meter (`*level` values, config::LEVEL, and `pressure_actions`): 1 to
         /// begin with; set with the pressure key + the mouse's up / down, kept where it is set.
         throttle: f32,
+        /// How far the gas key has come (`[mouse] gas_rise_ms`).
+        gas: crate::gas::Gas,
         /// The meter is open (on screen, has the mouse): the pressure key held, or tapped.
         pressure_held: bool,
         /// There is a player character (none while the game loads).
@@ -2621,7 +2624,10 @@ mod game {
             }
         };
         // `*level` values: the throttle level (config::LEVEL).
-        let throttle = k.throttle;
+        // (A key held for one makes it rise, if the player wants that.)
+        let gas = held.iter().any(|&code| k.cfg.lookup(&chain, code).is_some_and(|targets| targets.iter().any(|t| t.drives_level())));
+        let risen = k.gas.step(now, gas, k.cfg.mouse.gas_rise_ms);
+        let throttle = k.throttle * if gas { risen } else { 1.0 };
         let level = |v: f32| if v == config::LEVEL { throttle } else { v };
         let mut level_step = 0.0f32;
         let mut new_presses: Vec<(u16, Vec<Target>)> = Vec::new();
@@ -4002,6 +4008,7 @@ mod game {
                 map_moved: 0,
                 map_dragging: false,
                 throttle: 1.0,
+                gas: crate::gas::Gas::NONE,
                 pressure_held: false,
                 world: false,
                 pressure_note: crate::toast::Notice::default(),

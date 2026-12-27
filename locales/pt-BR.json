@@ -734,6 +734,8 @@
         "look.start.fps_line.label": "FPS NO TOPO (F4)",
         "look.start.fsr4_int8.about": "LIGADO: O FSR 4 USA O ARQUIVO DO UPSCALER INT8 QUE VOCÊ COLOCAR NA PASTA FSR4-INT8 DENTRO DA PASTA DO DARNER (NÃO É O ARQUIVO DA PRÓPRIA AMD, POR SUA CONTA E RISCO). PARA FG DO TIPO FSR 4. REINICIE PARA APLICAR.",
         "look.start.fsr4_int8.label": "MODELO FSR 4 INT8",
+        "look.start.gas_rise.about": "Quanto tempo a tecla de acelerar leva para chegar ao máximo em carros e motos, para o carro arrancar sem patinar. Depois de soltar por um instante, continua de onde estava. Desligado: aceleração máxima na hora.",
+        "look.start.gas_rise.label": "Aceleração gradual no teclado",
         "look.start.generic_pads.about": "Ativado: são lidos os controles USB e Bluetooth que não são nem Xbox nem PlayStation.",
         "look.start.generic_pads.label": "Outros controles",
         "look.start.graphics_preset.about": "Aplica um perfil gráfico reversível: upscaling Ultra Performance e texturas dois níveis abaixo. Resolução, geração de quadros, limites de memória e outras configurações permanecem inalterados. Pressione A para aplicar ou restaurar os valores anteriores.",

@@ -738,6 +738,8 @@
         "look.start.fps_line.label": "FPS OBEN (F4)",
         "look.start.fsr4_int8.about": "AN: FSR 4 NUTZT DIE INT8-UPSCALER-DATEI, DIE DU IN DEN ORDNER FSR4-INT8 IM DARNER-HOME LEGST (NICHT AMDS EIGENE DATEI, AUF EIGENE GEFAHR). FÜR FG FSR 4 WÄHLEN. NEUSTART NÖTIG.",
         "look.start.fsr4_int8.label": "FSR 4 INT8-MODELL",
+        "look.start.gas_rise.about": "Wie lange eine gehaltene Gastaste in Autos und auf Motorrädern bis zum Vollgas braucht, damit das Auto ohne durchdrehende Räder anfährt. Nach kurzem Loslassen geht es dort weiter, wo es war. Aus: sofort Vollgas.",
+        "look.start.gas_rise.label": "Gas per Taste ansteigen lassen",
         "look.start.generic_pads.about": "Ein: USB- und Bluetooth-Controller, die weder Xbox noch PlayStation sind, werden gelesen.",
         "look.start.generic_pads.label": "Andere Controller",
         "look.start.graphics_preset.about": "Wendet ein umkehrbares Grafikprofil an: Upscaling-Modus Ultra Performance und Texturdetails zwei Stufen niedriger. Auflösung, Frame Generation, Speicherbudgets und andere Einstellungen bleiben unverändert. A wendet an oder stellt die vorherigen Werte wieder her.",

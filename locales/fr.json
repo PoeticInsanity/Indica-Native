@@ -738,6 +738,8 @@
         "look.start.fps_line.label": "FPS EN HAUT (F4)",
         "look.start.fsr4_int8.about": "OUI : FSR 4 UTILISE LE FICHIER D'UPSCALER INT8 QUE VOUS METTEZ DANS LE DOSSIER FSR4-INT8 DU HOME DE DARNER (PAS LE FICHIER D'AMD, À VOS RISQUES). POUR FG, CHOISISSEZ FSR 4. REDÉMARREZ POUR APPLIQUER.",
         "look.start.fsr4_int8.label": "MODÈLE FSR 4 INT8",
+        "look.start.gas_rise.about": "Temps que met la touche d’accélération maintenue pour atteindre le maximum en voiture et à moto, afin de démarrer sans patiner. Après un bref relâchement, elle reprend où elle en était. Désactivé : pleine accélération immédiate.",
+        "look.start.gas_rise.label": "Accélération progressive au clavier",
         "look.start.generic_pads.about": "Activé : les manettes USB et Bluetooth qui ne sont ni Xbox ni PlayStation sont lues.",
         "look.start.generic_pads.label": "Autres manettes",
         "look.start.graphics_preset.about": "Applique un préréglage graphique réversible : mise à l’échelle Ultra Performance et textures deux niveaux plus bas. La résolution, la génération d’images, les budgets mémoire et les autres réglages restent inchangés. Appuyez sur A pour appliquer ou restaurer les valeurs précédentes.",

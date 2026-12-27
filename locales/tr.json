@@ -735,6 +735,8 @@
         "look.start.fps_line.label": "ÜSTTE FPS (F4)",
         "look.start.fsr4_int8.about": "AÇIK: FSR 4, DARNER'IN ANA KLASÖRÜNDEKİ FSR4-INT8 KLASÖRÜNE KOYDUĞUN INT8 ÖLÇEKLEME DOSYASINI KULLANIR (AMD'NİN KENDİ DOSYASI DEĞİL, RİSK SANA AİT). FG TÜRÜ FSR 4 İÇİN. UYGULAMAK İÇİN YENİDEN BAŞLAT.",
         "look.start.fsr4_int8.label": "FSR 4 INT8 MODELİ",
+        "look.start.gas_rise.about": "Basılı tutulan gaz tuşunun araba ve motosikletlerde tam gaza ulaşma süresi; araba tekerlekleri kaydırmadan kalkar. Tuş kısa süre bırakılırsa kaldığı yerden devam eder. Kapalı: hemen tam gaz.",
+        "look.start.gas_rise.label": "Klavyede kademeli gaz",
         "look.start.generic_pads.about": "Açık: Xbox ya da PlayStation olmayan USB ve Bluetooth kumandalar okunur.",
         "look.start.generic_pads.label": "Diğer kumandalar",
         "look.start.graphics_preset.about": "Geri alınabilir bir grafik profili uygular: Ultra Performance yükseltme ve iki kademe düşük doku ayrıntısı. Çözünürlük, kare oluşturma, bellek bütçeleri ve diğer ayarlar değişmez. Uygulamak veya önceki değerleri geri yüklemek için A tuşuna basın.",

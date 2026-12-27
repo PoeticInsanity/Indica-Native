@@ -387,7 +387,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                     "+vehicle_auto_center",
                 ],
             ),
-            ("look.section.vehicle", &["*keyboard_driving", "+wheel_hold"]),
+            ("look.section.vehicle", &["*keyboard_driving", "+gas_rise", "+wheel_hold"]),
             ("look.section.binding_options", &["+bindings_only"]),
             (
                 "look.section.pad",
@@ -3634,7 +3634,7 @@ fn view(s: &State) -> View {
                     | "map_key_speed"
                     | "perf_overlay"
                     | "lt_strength" | "rt_strength" | "strength_step"
-                    | "sensitivity" | "invert_y" | "vehicle_auto_center" | "wheel_invert" | "lmb_melee"
+                    | "sensitivity" | "invert_y" | "vehicle_auto_center" | "gas_rise" | "wheel_invert" | "lmb_melee"
                     | "mouse_linear_look"
             ) || o.key.starts_with("panel_")
                 || o.key.starts_with("stats_")

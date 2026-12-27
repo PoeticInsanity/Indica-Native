@@ -736,6 +736,8 @@
         "look.start.fps_line.label": "FPS ARRIBA (F4)",
         "look.start.fsr4_int8.about": "SÍ: FSR 4 USA EL ARCHIVO DE REESCALADO INT8 QUE PONGAS EN LA CARPETA FSR4-INT8 DEL HOME DE DARNER (NO ES EL ARCHIVO PROPIO DE AMD, BAJO TU RIESGO). PARA FG ELIGE FSR 4. REINICIA PARA APLICAR.",
         "look.start.fsr4_int8.label": "MODELO FSR 4 INT8",
+        "look.start.gas_rise.about": "Cuánto tarda la tecla de acelerar en llegar al máximo en coches y motos, para arrancar sin que patinen las ruedas. Si la sueltas un momento, sigue desde donde estaba. Desactivado: aceleración máxima al instante.",
+        "look.start.gas_rise.label": "Acelerador gradual con teclado",
         "look.start.generic_pads.about": "Sí: se leen los mandos USB y Bluetooth que no son ni Xbox ni PlayStation.",
         "look.start.generic_pads.label": "Otros mandos",
         "look.start.graphics_preset.about": "Aplica un perfil gráfico reversible: escalado Ultra Performance y texturas dos niveles más bajas. No cambia la resolución, la generación de fotogramas, los presupuestos de memoria ni otros ajustes. Pulsa A para aplicar o restaurar los valores anteriores.",

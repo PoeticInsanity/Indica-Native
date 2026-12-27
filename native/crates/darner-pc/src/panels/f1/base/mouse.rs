@@ -1218,6 +1218,21 @@ pub(crate) fn set_vehicle_auto_center_mode(mode: AutoCenterMode) -> Result<PathB
     mnk::set_vehicle_auto_center_mode(mode)
 }
 
+/// How long a held gas key takes to full gas, in milliseconds.
+pub(crate) fn gas_rise() -> u16 {
+    if truekeys::on() {
+        return truekeys::mouse("gas_rise_ms").and_then(|text| text.parse().ok()).unwrap_or(0);
+    }
+    mnk::gas_rise_ms()
+}
+
+pub(crate) fn set_gas_rise(ms: u16) -> Result<PathBuf, String> {
+    if truekeys::on() {
+        return truekeys::set_mouse("gas_rise_ms", &ms.to_string());
+    }
+    mnk::set_gas_rise_ms(ms)
+}
+
 /// The numbers of an unknown pad's buttons; none: its maker's layout.
 pub(crate) fn set_pad_buttons(map: Option<&str>) -> Result<PathBuf, String> {
     pads::set_button_map(map);

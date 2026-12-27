@@ -735,6 +735,8 @@
         "look.start.fps_line.label": "FPS IN ALTO (F4)",
         "look.start.fsr4_int8.about": "ON: FSR 4 USA IL FILE DELL'UPSCALER INT8 CHE METTI NELLA CARTELLA FSR4-INT8 DELLA HOME DI DARNER (NON IL FILE DI AMD, A TUO RISCHIO). PER FSR 4. RIAVVIA PER APPLICARE.",
         "look.start.fsr4_int8.label": "MODELLO FSR 4 INT8",
+        "look.start.gas_rise.about": "Quanto impiega il tasto dell’acceleratore tenuto premuto ad arrivare al massimo in auto e in moto, per partire senza far slittare le ruote. Dopo un breve rilascio riprende da dov’era. Disattivato: massimo subito.",
+        "look.start.gas_rise.label": "Acceleratore graduale da tastiera",
         "look.start.generic_pads.about": "Attivo: vengono letti i controller USB e Bluetooth che non sono né Xbox né PlayStation.",
         "look.start.generic_pads.label": "Altri controller",
         "look.start.graphics_preset.about": "Applica un preset grafico reversibile: upscaling in ultra prestazioni e texture due livelli più in basso. Non modifica risoluzione, generazione di frame, budget di memoria e altre impostazioni. Premi A per applicare o ripristinare i valori precedenti.",

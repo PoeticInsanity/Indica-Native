@@ -254,6 +254,12 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("DARNER_VEHICLE_AUTO_CENTER"),
     },
     Start {
+        key: "gas_rise",
+        store: Store::Controls,
+        values: &[("0", "menu.choice.off"), ("250", "0.25 s"), ("500", "0.5 s"), ("750", "0.75 s"), ("1000", "1 s"), ("1500", "1.5 s"), ("2000", "2 s")],
+        first: None,
+    },
+    Start {
         key: "sensitivity",
         store: Store::Controls,
         values: &[("1", "1"), ("0.25", "0.25"), ("0.5", "0.5"), ("0.75", "0.75"), ("1.25", "1.25"), ("1.5", "1.5"), ("2", "2"), ("3", "3")],
@@ -939,6 +945,7 @@ pub(super) fn current(s: &State, i: usize) -> usize {
             }
             "invert_y" => return usize::from(mouse::look_invert_y()),
             "lt_strength" | "rt_strength" | "strength_step" => return nearest(o, strength_now(o.key)),
+            "gas_rise" => return nearest(o, f32::from(mouse::gas_rise())),
             key if key.starts_with("vibration_") || key == "trigger_vibration_strength" => {
                 return vibration_now(o, key);
             }
@@ -1291,6 +1298,7 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
                     mouse::set_vibration_option(key, value)
                 }
                 "lmb_melee" => mouse::set_lmb_melee(mouse::LmbMelee::parse(value).unwrap_or_default()),
+                "gas_rise" => mouse::set_gas_rise(value.parse().unwrap_or(0)),
                 "vehicle_auto_center" => mouse::set_vehicle_auto_center_mode(
                     mouse::AutoCenterMode::parse(value).unwrap_or(mouse::AutoCenterMode::On)),
                 _ => return,
