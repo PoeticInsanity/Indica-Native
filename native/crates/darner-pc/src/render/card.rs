@@ -371,7 +371,7 @@ pub(super) fn make() -> Result<(), String> {
     for (card, said) in in_turn()? {
         let name = name_of(&said);
         if said.VendorId == driver_profile::NVIDIA {
-            driver_profile::ask_for_room();
+            driver_profile::ask_for_room(said.DedicatedVideoMemory as u64);
         }
         // (It has to be there before the device.)
         streamline::before_device(&said, &name);

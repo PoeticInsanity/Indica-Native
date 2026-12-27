@@ -2,8 +2,8 @@
 //!
 //! The driver keeps settings by program ("profiles", which its control panel shows too). One of them has no name in NVIDIA's own list, [`SETTING`]:
 //! the bytes the driver keeps programs in, 512 MiB if nothing is set. It has been seen to crash with that when a program has as many of them as this
-//! game. It is read here once at the start, and written if it is less than [`ENOUGH`]. The driver lets only an administrator write it, so the line in
-//! the log says what to do if it is too little; it stays when this program is gone.
+//! game. It is read here once at the start, and written if it is less than [`ENOUGH`]. The driver lets only an administrator write it, so Windows asks the
+//! player for that ([`super::driver_room`]), and the line in the log says what to do if it still is too little; it stays when this program is gone.
 use std::ffi::c_void;
 use std::sync::OnceLock;
 
@@ -306,9 +306,9 @@ fn closed(file: &std::path::Path) -> bool {
     std::fs::File::open(file).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
-/// Before the device is made: the setting is there from here on. If it cannot be, the game runs all the same, and the log says what to do. (Test
-/// programs leave the driver's settings alone.)
-pub(super) fn ask_for_room() {
+/// Before the device is made, for a card with so many bytes: the setting is there from here on, or the game begins again with it. If it cannot be, the
+/// game runs all the same, and the log says what to do. (Test programs leave the driver's settings alone.)
+pub(super) fn ask_for_room(memory: u64) {
     if cfg!(test) {
         return;
     }
@@ -327,6 +327,13 @@ pub(super) fn ask_for_room() {
             );
         }
         Err(Refused(why, ADMINISTRATORS_ONLY)) => {
+            if super::driver_room::asked_for(memory, || matches!(set(None), Ok((before, _)) if before >= ENOUGH)) {
+                crate::system::again(Vec::new(), Vec::new());
+                // (Another thread ends this process, and nothing may be made meanwhile.)
+                loop {
+                    std::thread::park();
+                }
+            }
             crate::advice::driver_keeps_little_room();
             tracing::warn!(
             "PC renderer: the driver should keep more room for this program's programs, and only an administrator may say so ({why}): start it as administrator once, or put \

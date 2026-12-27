@@ -36,6 +36,7 @@ pub(crate) use crash::after_loss as watch_the_card;
 pub(crate) mod cvv;
 mod driver;
 mod driver_profile;
+mod driver_room;
 pub(crate) mod created;
 pub mod desc;
 pub(crate) mod dlss;
