@@ -134,6 +134,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | Row | Setting key | Native program |
 | --- | --- | --- |
 | Enable DLSS 5 | dlss5.ini `enabled` | nat-nr |
+| NR Resolution | `neural_rendering_scale` in settings.ini | nat-nr |
 | NR Preset | dlss5.ini `preset` | nat-nr |
 | NR Style | dlss5.ini `style` | nat-nr |
 | NR Intensity | dlss5.ini `intensity` | nat-nr |
