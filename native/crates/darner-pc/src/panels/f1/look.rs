@@ -339,6 +339,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 "look.section.panels",
                 &[
                     "+panel_shown",
+                    "+building_notice",
                     "+perf_overlay",
                     "+stats_see",
                     "+stats_fps",

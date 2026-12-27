@@ -187,6 +187,8 @@
         "look.keybinds.title": "按键预设",
         "look.keybinds.value": "打开",
         "look.section.key_strength": "Key press strength",
+        "look.start.building_notice.about": "游戏过程中画面等待着色器时出现的小窗口。隐藏：画面等待的时间不变，只是不显示窗口。启动前的准备进度仍会显示。立即生效。",
+        "look.start.building_notice.label": "游戏中的着色器提示",
         "look.start.game_keyboard.about": "关闭：游戏不会收到任何按键，适合用手柄游玩、键盘另作他用的情况。F1 和 Darner 自己的按键仍然有效。",
         "look.start.game_keyboard.label": "游戏内键盘",
         "look.start.lt_strength.about": "How hard the keys and mouse buttons bound to the left trigger press it: aim, brake, aircraft throttle down. 100% is a full press, as before; at 60% holding the key holds the trigger at 60%. Controllers are not changed. Applies at once.",

@@ -627,6 +627,8 @@ pub(super) const STARTS: &[Start] = &[
     // The words over the picture when the view changes (`crate::settings::change_first_person`).
     Start { key: "view_notice", store: Store::Menu, values: SHOWN_HIDDEN, first: None },
     Start { key: "view_key", store: Store::Menu, values: ON_OFF, first: None },
+    // The small window while the picture waits for shaders (`crate::panels::building`).
+    Start { key: "building_notice", store: Store::Menu, values: SHOWN_HIDDEN, first: None },
     Start { key: "cutscene_gate", store: Store::Menu, values: OFF_ON, first: Some("DARNER_CUTSCENE_GATE") },
     Start { key: "force_mfg_rtx40", store: Store::Menu, values: OFF_ON, first: Some("DARNER_FORCE_MFG_RTX40") },
     Start { key: "what_limits_fps", store: Store::Menu, values: OFF_ON, first: Some("DARNER_ADVISOR") },
@@ -1149,6 +1151,7 @@ pub(super) const LIVE_ROWS: &[&str] = &[
     "cutscene_gate",
     "view_notice",
     "view_key",
+    "building_notice",
     "pace",
     "screenshot_folder",
     "pause_idle",
@@ -1353,6 +1356,10 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
     if o.key == "cutscene_bars" {
         // (The part keeps nothing but what is drawn now; the menu's file is read at the start.)
         crate::engine::cutscene_bars::show(value == "1");
+        return;
+    }
+    if o.key == "building_notice" {
+        crate::panels::building::tell(value == "1");
         return;
     }
     if o.key == "view_notice" {
