@@ -2,15 +2,36 @@
 //!
 //! The driver reads its size when the game's process begins, and only an administrator may change it. So a start that finds too little has this program
 //! do it as administrator (`nv-profile --mb`), for which Windows asks the player, and the game begins again with it. If nothing came of it, the file
-//! [`DECLINED`] stays in Darner's folder, and later starts only say what to do. `DARNER_NV_HEAP_OFFER=0`: never asked.
+//! [`DECLINED`] stays in Darner's folder, and later starts only say what to do. A question nobody answered is asked again by the next start.
+//! `DARNER_NV_HEAP_OFFER=0`: never asked.
 use std::path::Path;
+use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError};
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 const DECLINED: &str = "nv-heap-declined";
+
+/// Why there is no more than before.
+#[derive(Debug, PartialEq)]
+enum Nothing {
+    /// Nobody was there to answer.
+    Unanswered,
+    Because(String),
+}
+
+/// Windows closes its question by itself after two minutes, with the error a no has. One that stood for so long was not answered.
+const LEFT_ALONE: Duration = Duration::from_secs(100);
+
+/// Why Windows did not begin the program, with its question on the screen for so long.
+fn not_begun(error: u32, open: Duration) -> Nothing {
+    if error == ERROR_CANCELLED && open >= LEFT_ALONE {
+        return Nothing::Unanswered;
+    }
+    Nothing::Because(std::io::Error::from_raw_os_error(error as i32).to_string())
+}
 
 /// MiB for a card with so much memory: less if it has only 8 GB (`docs/troubleshooting-and-crashes.md`).
 fn enough_for(memory: u64) -> u32 {
@@ -18,7 +39,7 @@ fn enough_for(memory: u64) -> u32 {
 }
 
 /// Whether there is more now, for which the game has to begin again: `ask` has it changed, `there` looks whether it is.
-fn raised(home: &Path, setting: Option<&str>, ask: impl FnOnce() -> Result<(), String>, there: impl FnOnce() -> bool) -> bool {
+fn raised(home: &Path, setting: Option<&str>, ask: impl FnOnce() -> Result<(), Nothing>, there: impl FnOnce() -> bool) -> bool {
     let declined = home.join(DECLINED);
     if setting.is_some_and(|text| text.trim() == "0") || declined.exists() {
         return false;
@@ -26,7 +47,11 @@ fn raised(home: &Path, setting: Option<&str>, ask: impl FnOnce() -> Result<(), S
     let why = match ask() {
         Ok(()) if there() => return true,
         Ok(()) => "the driver has no more than before".to_owned(),
-        Err(why) => why,
+        Err(Nothing::Because(why)) => why,
+        Err(Nothing::Unanswered) => {
+            tracing::warn!("PC renderer: no more room for this program's programs: nobody answered Windows' question; the next start asks again");
+            return false;
+        }
     };
     // (Or every start would ask.)
     let left = std::fs::create_dir_all(home).and_then(|()| std::fs::write(&declined, "asked once; F1 > Memory > NVIDIA shader heap sets it\r\n"));
@@ -48,9 +73,9 @@ pub(super) fn asked_for(memory: u64, there: impl FnOnce() -> bool) -> bool {
 }
 
 /// This program as administrator, to tell the driver (`start.rs`), until it is done.
-fn as_administrator(mib: u32) -> Result<(), String> {
+fn as_administrator(mib: u32) -> Result<(), Nothing> {
     let wide = |text: &std::ffi::OsStr| std::os::windows::ffi::OsStrExt::encode_wide(text).chain([0]).collect::<Vec<u16>>();
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| Nothing::Because(e.to_string()))?;
     let (verb, file, arguments) = (wide("runas".as_ref()), wide(exe.as_os_str()), wide(format!("nv-profile --mb {mib}").as_ref()));
     let mut asked = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -61,19 +86,20 @@ fn as_administrator(mib: u32) -> Result<(), String> {
         nShow: SW_HIDE,
         ..Default::default()
     };
+    let began = Instant::now();
     // SAFETY: texts with an end that live through the call; the process it gives is ours to close.
     unsafe {
         if ShellExecuteExW(&mut asked) == 0 {
-            return Err(std::io::Error::last_os_error().to_string());
+            return Err(not_begun(GetLastError(), began.elapsed()));
         }
         if asked.hProcess.is_null() {
-            return Err("Windows began no process".into());
+            return Err(Nothing::Because("Windows began no process".into()));
         }
         let mut code = 1;
         WaitForSingleObject(asked.hProcess, INFINITE);
         GetExitCodeProcess(asked.hProcess, &mut code);
         CloseHandle(asked.hProcess);
-        if code == 0 { Ok(()) } else { Err(format!("nv-profile ended with {code}")) }
+        if code == 0 { Ok(()) } else { Err(Nothing::Because(format!("nv-profile ended with {code}"))) }
     }
 }
 
@@ -81,6 +107,7 @@ fn as_administrator(mib: u32) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 
     /// An empty folder of the test's own, not made yet.
     fn folder(name: &str) -> std::path::PathBuf {
@@ -107,12 +134,30 @@ mod tests {
     #[test]
     fn after_a_no_later_starts_do_not_ask_until_the_file_is_gone() {
         let home = folder("no");
-        assert!(!raised(&home, None, || Err("the player said no".into()), || unreachable!("nothing was changed")));
+        assert!(!raised(&home, None, || Err(Nothing::Because("the player said no".into())), || unreachable!("nothing was changed")));
         assert!(home.join(DECLINED).is_file());
         assert!(!raised(&home, None, || unreachable!("asked again"), || true));
         std::fs::remove_file(home.join(DECLINED)).unwrap();
         assert!(raised(&home, None, || Ok(()), || true));
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// Windows closes its question after two minutes, and says of that what it says of a no.
+    #[test]
+    fn a_question_nobody_answered_is_asked_again() {
+        let home = folder("away");
+        assert!(!raised(&home, None, || Err(Nothing::Unanswered), || unreachable!("nothing was changed")));
+        assert!(!home.join(DECLINED).exists());
+        assert!(raised(&home, None, || Ok(()), || true));
+    }
+
+    #[test]
+    fn only_a_question_that_stood_until_windows_closed_it_was_not_answered() {
+        let after = |seconds| not_begun(ERROR_CANCELLED, Duration::from_secs(seconds));
+        assert_eq!([after(120), after(100)], [Nothing::Unanswered, Nothing::Unanswered]);
+        assert!(matches!(after(99), Nothing::Because(_)));
+        // (What failed for another reason was not a question left alone, however long it took.)
+        assert!(matches!(not_begun(ERROR_FILE_NOT_FOUND, Duration::from_secs(120)), Nothing::Because(_)));
     }
 
     /// Else every start would ask, begin again, and ask.

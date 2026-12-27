@@ -1009,7 +1009,7 @@ may make the same one at once; the first in stays), and each of the engine's sha
 | `pictures.rs` | pictures of the window for whoever asks |
 | `libraries.rs` | what the game asks of the console's graphics libraries: the device, sizes of structures, the few that have a meaning here |
 | `driver_profile.rs` | NVIDIA's profile for the program: room for all of its shaders; how busy the card is |
-| `driver_room.rs` | the start's question for that room, as only an administrator may change it: once (`nv-heap-declined` in Darner's folder), and the game begins again after a yes; `DARNER_NV_HEAP_OFFER=0`: never |
+| `driver_room.rs` | the start's question for that room, as only an administrator may change it: once (`nv-heap-declined` in Darner's folder; again if nobody answered), and the game begins again after a yes; `DARNER_NV_HEAP_OFFER=0`: never |
 | `src/panels/` | what of ours lies over a picture |
 
 ## Upscalers
