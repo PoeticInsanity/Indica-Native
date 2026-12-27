@@ -185,6 +185,14 @@ fn the_mouse_reaches_the_lines_of_a_list(output: [u32; 2]) {
     assert_eq!((picked(), note().as_deref()), (Some(1), Some(again)));
     click(0);
     assert_eq!((picked(), note().as_deref()), (Some(0), Some(again)));
+    // Add-ons the game is not told of are said here, by the name of their row, until it is on.
+    let row = extra::start("dlc_owned").unwrap();
+    let says = || tools::list_view(state().as_ref().unwrap()).unwrap().about.contains(i18n::text("look.start.dlc_owned.label"));
+    assert_eq!(extra::current(state().as_ref().unwrap(), row), 0);
+    assert!(says());
+    extra::set(state().as_mut().unwrap(), row, 1);
+    assert!(!says());
+    extra::set(state().as_mut().unwrap(), row, 0);
     // BACK, behind the saves.
     click(2);
     assert_eq!(picked(), None);

@@ -294,6 +294,7 @@
         "look.home_folder.label": "Dossier Darner",
         "look.host_cache.now": "Cache now: {0} of {1} MiB ({2}%), {3} entries · restores {4} · saved {5} MiB · errors {6}.",
         "look.import_save.about": "Mets un zip de sauvegarde dans Saves, dans le dossier du jeu, puis appuie sur Entrée ici et choisis-le dans la liste. Le jeu redémarre et la met en place ; ton ancienne sauvegarde est d’abord zippée et tes réglages du jeu sont gardés.",
+        "look.import_save.add_ons": "Les vêtements et autres objets des extensions manquent tant que « {0} » est désactivé ; activez-le pour les extensions que vous possédez.",
         "look.import_save.again": "Appuie encore pour importer cette sauvegarde et redémarrer le jeu.",
         "look.import_save.invalid": "Échec de l’import : ce zip est endommagé ou n’est pas une sauvegarde.",
         "look.import_save.label": "Importer une sauvegarde (choisir dans Saves)",

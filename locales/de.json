@@ -294,6 +294,7 @@
         "look.home_folder.label": "Darner-Ordner",
         "look.host_cache.now": "Cache now: {0} of {1} MiB ({2}%), {3} entries · restores {4} · saved {5} MiB · errors {6}.",
         "look.import_save.about": "Leg ein Spielstand-Zip in Saves im Spielordner, drück hier Enter und wähl es aus der Liste. Das Spiel startet neu und setzt es ein; dein alter Spielstand wird vorher gezippt, deine Spieleinstellungen bleiben.",
+        "look.import_save.add_ons": "Kleidung und anderes aus Add-ons fehlt, bis „{0}“ an ist; schalte es für Add-ons ein, die du besitzt.",
         "look.import_save.again": "Nochmal drücken, um diesen Spielstand zu importieren und das Spiel neu zu starten.",
         "look.import_save.invalid": "Import fehlgeschlagen: das Zip ist beschädigt oder kein Spielstand.",
         "look.import_save.label": "Spielstand importieren (aus Saves wählen)",

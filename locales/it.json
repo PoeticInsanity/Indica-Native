@@ -291,6 +291,7 @@
         "look.home_folder.label": "Cartella di Darner",
         "look.host_cache.now": "Cache now: {0} of {1} MiB ({2}%), {3} entries · restores {4} · saved {5} MiB · errors {6}.",
         "look.import_save.about": "Metti uno zip di salvataggio in Saves, nella cartella del gioco, poi premi Invio qui e sceglilo dalla lista. Il gioco si riavvia e lo mette al suo posto; il vecchio salvataggio viene prima compresso e le impostazioni del gioco restano.",
+        "look.import_save.add_ons": "I vestiti e altri oggetti dei componenti aggiuntivi mancano finché «{0}» non è attivo; attivalo per quelli che possiedi.",
         "look.import_save.again": "Premi di nuovo per importare questo salvataggio e riavviare il gioco.",
         "look.import_save.invalid": "Importazione non riuscita: lo zip è danneggiato o non è un salvataggio.",
         "look.import_save.label": "Importa salvataggio (scegli da Saves)",

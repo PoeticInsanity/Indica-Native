@@ -294,6 +294,7 @@
         "look.home_folder.label": "Darner 数据目录",
         "look.host_cache.now": "Cache now: {0} of {1} MiB ({2}%), {3} entries · restores {4} · saved {5} MiB · errors {6}.",
         "look.import_save.about": "将存档 ZIP 放进游戏目录下的 Saves，在此按 Enter 并从列表中选择。游戏会重启并放入该存档；原存档会先压缩备份，游戏设置保留。",
+        "look.import_save.add_ons": "在开启“{0}”之前，附加内容中的服装和其他物品会缺失；请为您拥有的附加内容开启。",
         "look.import_save.again": "再按一次导入此存档并重启游戏。",
         "look.import_save.invalid": "导入失败，ZIP 已损坏或不是存档。",
         "look.import_save.label": "导入存档（从 Saves 中选择）",

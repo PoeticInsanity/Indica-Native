@@ -290,6 +290,7 @@
         "look.home_folder.label": "Folder Darnera",
         "look.host_cache.now": "Cache now: {0} of {1} MiB ({2}%), {3} entries · restores {4} · saved {5} MiB · errors {6}.",
         "look.import_save.about": "Włóż zip z zapisem do Saves w folderze gry, naciśnij tu Enter i wybierz go z listy. Gra uruchomi się ponownie i wstawi go; stary zapis zostanie najpierw spakowany, a ustawienia gry zostaną.",
+        "look.import_save.add_ons": "Ubrań i innych rzeczy z dodatków będzie brakować, dopóki nie włączysz opcji „{0}”; włącz ją dla dodatków, które posiadasz.",
         "look.import_save.again": "Naciśnij ponownie, aby zaimportować ten zapis i uruchomić grę ponownie.",
         "look.import_save.invalid": "Import nieudany: zip jest uszkodzony albo to nie zapis.",
         "look.import_save.label": "Importuj zapis (wybierz z Saves)",

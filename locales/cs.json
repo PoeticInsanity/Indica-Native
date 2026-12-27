@@ -290,6 +290,7 @@
         "look.home_folder.label": "Složka Darneru",
         "look.host_cache.now": "Cache now: {0} of {1} MiB ({2}%), {3} entries · restores {4} · saved {5} MiB · errors {6}.",
         "look.import_save.about": "Vložte ZIP s pozicí do složky Saves ve složce hry. Stiskněte Enter a vyberte pozici. Hra se restartuje a načte ji. Původní pozice se nejdřív zazálohuje do ZIPu. Nastavení hry se nezmění.",
+        "look.import_save.add_ons": "Oblečení a další věci z rozšíření budou chybět, dokud nezapnete „{0}“. Zapněte ji pro rozšíření, která vlastníte.",
         "look.import_save.again": "Dalším stisknutím importujete tuto pozici a restartujete hru.",
         "look.import_save.invalid": "Import se nezdařil. ZIP je poškozený nebo neobsahuje platnou uloženou pozici.",
         "look.import_save.label": "Importovat pozici ze složky Saves",

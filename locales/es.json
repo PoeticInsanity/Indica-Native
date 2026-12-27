@@ -292,6 +292,7 @@
         "look.home_folder.label": "Carpeta de Darner",
         "look.host_cache.now": "Cache now: {0} of {1} MiB ({2}%), {3} entries · restores {4} · saved {5} MiB · errors {6}.",
         "look.import_save.about": "Pon un zip de partida en Saves, en la carpeta del juego, pulsa Enter aquí y elígelo de la lista. El juego se reinicia y la coloca; tu partida anterior se comprime antes y tus ajustes del juego se conservan.",
+        "look.import_save.add_ons": "La ropa y otros objetos de los complementos faltarán hasta que actives «{0}»; actívalo para los complementos que tengas.",
         "look.import_save.again": "Pulsa de nuevo para importar esta partida y reiniciar el juego.",
         "look.import_save.invalid": "La importación falló: ese zip está dañado o no es una partida.",
         "look.import_save.label": "Importar partida (elegir de Saves)",

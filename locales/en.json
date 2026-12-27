@@ -291,6 +291,7 @@
         "look.home_folder.label": "Darner folder",
         "look.host_cache.now": "Cache now: {0} of {1} MiB ({2}%), {3} entries · restores {4} · saved {5} MiB · errors {6}.",
         "look.import_save.about": "Put a save zip into Saves, in the game’s folder, then press Enter here and pick it from the list. The game restarts and puts it in place; your old save is zipped first and your game settings are kept.",
+        "look.import_save.add_ons": "Clothes and other things from add-ons stay missing until “{0}” is on; turn it on for add-ons you own.",
         "look.import_save.again": "Press again to import this save and restart the game.",
         "look.import_save.invalid": "Import failed: that zip is damaged or not a save.",
         "look.import_save.label": "Import save (pick from Saves)",

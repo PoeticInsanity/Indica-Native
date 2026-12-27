@@ -291,6 +291,7 @@
         "look.home_folder.label": "Darner klasörü",
         "look.host_cache.now": "Cache now: {0} of {1} MiB ({2}%), {3} entries · restores {4} · saved {5} MiB · errors {6}.",
         "look.import_save.about": "Oyun klasöründeki Saves'e bir kayıt zip'i koy, sonra burada Enter'a bas ve listeden seç. Oyun yeniden başlar ve kaydı yerine koyar; eski kaydın önce zip'lenir ve oyun ayarların korunur.",
+        "look.import_save.add_ons": "“{0}” açılana kadar eklentilerdeki kıyafetler ve diğer içerikler eksik kalır; sahip olduğunuz eklentiler için açın.",
         "look.import_save.again": "Bu kaydı içe aktarıp oyunu yeniden başlatmak için tekrar bas.",
         "look.import_save.invalid": "İçe aktarma başarısız: zip bozuk ya da bir kayıt değil.",
         "look.import_save.label": "Kaydı içe aktar (Saves'ten seç)",

@@ -290,6 +290,7 @@
         "look.home_folder.label": "Pasta do Darner",
         "look.host_cache.now": "Cache now: {0} of {1} MiB ({2}%), {3} entries · restores {4} · saved {5} MiB · errors {6}.",
         "look.import_save.about": "Coloque um zip de save em Saves, na pasta do jogo, pressione Enter aqui e escolha-o na lista. O jogo reinicia e o coloca no lugar; seu save antigo é zipado antes e suas configurações do jogo são mantidas.",
+        "look.import_save.add_ons": "Roupas e outros itens de DLCs ficam faltando até “{0}” ser ativado; ative para as DLCs que você possui.",
         "look.import_save.again": "Pressione de novo para importar este save e reiniciar o jogo.",
         "look.import_save.invalid": "Falha ao importar: esse zip está danificado ou não é um save.",
         "look.import_save.label": "Importar save (escolher de Saves)",
