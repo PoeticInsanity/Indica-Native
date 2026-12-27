@@ -148,8 +148,14 @@ pub(crate) fn set(value: Option<f64>) {
     WANTED.store(mode(value), Relaxed);
 }
 
-/// The mode the driver is in, by the same numbers.
+/// What [`now`] says while XeSS makes pictures: its own low latency holds the frames back, whatever the setting says.
+pub(crate) const RESTING: u8 = 3;
+
+/// The mode the driver is in, by the same numbers, or [`RESTING`].
 pub(super) fn now() -> u8 {
+    if RESTS.load(Relaxed) {
+        return RESTING;
+    }
     if ACTIVE.load(Relaxed) { GIVEN.load(Relaxed) & !OURS } else { OFF }
 }
 

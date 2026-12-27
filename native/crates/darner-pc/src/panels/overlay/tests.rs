@@ -126,6 +126,13 @@ fn only_what_is_known_has_a_line() {
     assert!(none.rows.windows(2).all(|two| two != [Row::Divider, Row::Divider]));
 }
 
+#[test]
+fn reflex_that_rests_for_xess_is_not_called_off() {
+    let mut facts = facts();
+    facts.made.reflex = crate::render::reflex::RESTING;
+    assert!(values(&facts.stats(&Look::default()).rows).contains(&("REFLEX", "RESTS (XESS)")));
+}
+
 /// Textures that only stay while there is room fill a large card. That is no lack of memory, and the panel says what it is.
 #[test]
 fn a_card_filled_with_what_stays_for_later_is_not_called_full() {

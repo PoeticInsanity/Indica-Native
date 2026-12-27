@@ -203,7 +203,8 @@ impl Facts {
                 Some((name, _)) => metric("UPSCALER", name.to_uppercase() + rays, if missing { theme::AMBER } else { theme::CYAN }),
                 None => metric("UPSCALER", "TITLE'S OWN".to_owned() + rays, if missing { theme::AMBER } else { theme::MUTED }),
             });
-            rows.push(metric("REFLEX", ["OFF", "ON", "ON + BOOST"][usize::from(self.made.reflex.min(2))].into(), on(self.made.reflex > 0)));
+            let reflex = ["OFF", "ON", "ON + BOOST", "RESTS (XESS)"][usize::from(self.made.reflex.min(render::reflex::RESTING))];
+            rows.push(metric("REFLEX", reflex.into(), on(self.made.reflex > 0)));
             rows.push(if self.made.rays { strong("RAY TRACING", "HARDWARE (DXR)".into(), theme::PINK) } else { metric("RAY TRACING", "OFF".into(), theme::MUTED) });
             parts.push(rows);
         }
