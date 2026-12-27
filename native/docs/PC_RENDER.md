@@ -330,7 +330,7 @@ Some starts keep a second set of the frame's pictures that was drawn into in one
 Baphomet's agent, six short starts; at 3840x2160 the three starts that had it were the slow ones).
 
 What is surely over with counts least for Windows (`SetResidencyPriority`), so it leaves a full card before the files' textures do; a picture of the frame's
-size after 1,200 frames, others after 3,600. It counts as before as soon as something is done with it. With room on the card nothing changes. What it gives in
+size after 1,200 frames, others after 3,600. (Sizes are compared rounded up to 32: the second set is 3840x2176 beside a frame of 3840x2160.) It counts as before as soon as something is done with it. With room on the card nothing changes. What it gives in
 the game is not measured.
 
 ## The files' textures

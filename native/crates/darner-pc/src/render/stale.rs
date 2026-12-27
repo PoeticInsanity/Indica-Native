@@ -36,6 +36,11 @@ pub(super) fn frame() -> Option<u32> {
     now.is_multiple_of(EVERY).then_some(now)
 }
 
+/// A size as the one it is counted with: the second set of pictures is rounded up to 32, 3840x2176 beside a frame of 3840x2160.
+fn rounded(size: [u64; 2]) -> [u64; 2] {
+    size.map(|n| n.next_multiple_of(32))
+}
+
 /// When something was last done with a texture.
 pub(super) struct Used {
     last: AtomicU32,
@@ -93,19 +98,19 @@ pub(super) struct Lies {
 /// Which of these are no part of the picture any more:
 ///
 /// * nobody wrote it for [`OLD`], and another was written since in the same memory of the engine's, so on the console nothing of it is left;
-/// * nobody wrote it for [`OLD_PICTURE`], it is as large as the pictures a frame is made of, and is none of them. (One that is still shown, behind a
+/// * nobody wrote it for [`OLD_PICTURE`], it is as large as the pictures a frame is made of ([`rounded`]), and is none of them. (One that is still shown, behind a
 ///   menu, is read once a frame.)
 ///
 /// All others may be read without being written: maps of shadows and of the world are.
 pub(super) fn over_with(all: &[Lies], now: u32) -> Vec<bool> {
     let mut sizes: Vec<([u64; 2], usize)> = Vec::new();
     for l in all.iter().filter(|l| l.size[0] >= WIDE && l.size[0] != l.size[1] && now.saturating_sub(l.last) < LATELY) {
-        match sizes.iter_mut().find(|(size, _)| *size == l.size) {
+        match sizes.iter_mut().find(|(size, _)| *size == rounded(l.size)) {
             Some((_, n)) => *n += 1,
-            None => sizes.push((l.size, 1)),
+            None => sizes.push((rounded(l.size), 1)),
         }
     }
-    let picture = |l: &Lies| sizes.iter().any(|&(size, n)| size == l.size && n >= PICTURES);
+    let picture = |l: &Lies| l.size[0] != l.size[1] && sizes.iter().any(|&(size, n)| size == rounded(l.size) && n >= PICTURES);
     let over = |l: &Lies| l.at != 0 && all.iter().any(|o| o.last > l.last && o.at != 0 && o.at < l.at.saturating_add(l.bytes) && l.at < o.at.saturating_add(o.bytes));
     all.iter().map(|l| (now.saturating_sub(l.last) >= OLD_PICTURE && picture(l)) || (is_old(l.last, now) && over(l))).collect()
 }
@@ -166,6 +171,15 @@ mod tests {
         let found = over_with(&all, NOW_IS);
         assert!(!found[..n].contains(&true));
         assert_eq!(found[n..], [true, false, false, false, false]);
+    }
+
+    #[test]
+    fn the_second_set_is_a_little_larger_than_the_frame() {
+        for (frame, set, other) in [([3840, 2160], [3840, 2176], [3840, 2208]), ([1920, 1080], [1920, 1088], [1920, 1024]), ([2560, 1440], [2560, 1440], [2560, 1472])] {
+            let mut all = vec![lies(0, frame, 1); PICTURES];
+            all.extend([lies(0, set, OLD_PICTURE), lies(0, set, 1), lies(0, other, OLD_PICTURE)]);
+            assert_eq!(over_with(&all, NOW_IS)[PICTURES..], [true, false, false], "{frame:?}");
+        }
     }
 
     #[test]
