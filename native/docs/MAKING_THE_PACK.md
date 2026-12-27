@@ -127,6 +127,8 @@ them over into `render.more.bin` beside the packs and converts them within secon
 What is made stays in the step's folder with a row for each program and a digest, so a stopped start goes on behind the last whole program.
 The converter makes different programs for NVIDIA, AMD and others and for the most lanes of a wave, so a pack is for one kind of card
 (`nvidia-32`, `amd-64-rdna2`, `amd-64-later`), and is made again when another is put in.
+Cards that are neither NVIDIA's nor AMD's get pixel programs that name barycentrics only where they read them: Intel's Arc A series has none and refuses the
+others, which was two pipelines in five. 468 of 8,616 pixel programs read them and are still refused there. (Not tried on such a card.)
 
 ## AMD's cards (`amd-64-rdna2`, `amd-64-later`)
 

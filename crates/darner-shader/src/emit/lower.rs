@@ -2807,6 +2807,19 @@ pub fn host_amd() -> bool {
     HOST_AMD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// See [`set_host_sparing_barycentrics`].
+static HOST_SPARING_BARYCENTRICS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the host may have no barycentrics: a pixel program asks for them only if it reads them after the clean-up.
+pub fn set_host_sparing_barycentrics(sparing: bool) {
+    HOST_SPARING_BARYCENTRICS.store(sparing, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// See [`set_host_sparing_barycentrics`].
+pub fn host_sparing_barycentrics() -> bool {
+    HOST_SPARING_BARYCENTRICS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether the host has no inline ray queries; see [`set_host_ray_queries`].
 static HOST_WITHOUT_RAY_QUERIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
