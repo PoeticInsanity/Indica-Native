@@ -1014,7 +1014,7 @@
         "look.start.view_key.label": "F7 CHANGES THE VIEW",
         "look.start.view_notice.about": "The words at the bottom of the screen that name the view when it changes between first and third person (F7 or a controller button). HIDDEN: the view changes without them. Changes at once.",
         "look.start.view_notice.label": "VIEW CHANGE NOTICE",
-        "look.start.vignette.about": "Off: the picture's vignette is left out. Shaders are translated again, once.",
+        "look.start.vignette.about": "Off: the picture's vignette is left out. Coloured edges that tell you something stay. Shaders are translated again, once.",
         "look.start.vignette.label": "Vignette",
         "look.start.waiting": "Not in this build yet: the part of Darner's renderer it drives is not in the new base. Shown dimmed; it cannot be changed.",
         "look.start.water_light.about": "On: the water gets the light of its own depth. Off: the water is darker and bluer, a little faster. Takes effect at the next start.",

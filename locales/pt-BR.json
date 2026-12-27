@@ -967,7 +967,7 @@
         "look.start.view_key.label": "F7 muda a visão",
         "look.start.view_notice.about": "O texto na parte de baixo da tela que informa a visão ao alternar entre primeira e terceira pessoa (F7 ou um botão do controle). OCULTO: a visão muda sem aviso. Vale na hora.",
         "look.start.view_notice.label": "Aviso de mudança de visão",
-        "look.start.vignette.about": "Desligado: a vinheta da imagem é retirada. Os shaders são traduzidos de novo, uma vez.",
+        "look.start.vignette.about": "Desligado: a vinheta da imagem é retirada. Ficam as bordas coloridas com que o jogo avisa algo. Os shaders são traduzidos de novo, uma vez.",
         "look.start.vignette.label": "Vinheta",
         "look.start.waiting": "Ainda não nesta versão: a parte do renderizador do Darner que ele controla não está na nova base. Mostrado esmaecido; não pode ser alterado.",
         "look.start.water_light.about": "Ligado: a água recebe a luz da sua própria profundidade. Desligado: a água fica mais escura e azul, um pouco mais rápido. Vale no próximo início.",

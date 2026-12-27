@@ -971,7 +971,7 @@
         "look.start.view_key.label": "F7 wechselt die Ansicht",
         "look.start.view_notice.about": "Der Text unten im Bild, der beim Wechsel zwischen Ego- und Verfolgerperspektive (F7 oder eine Controller-Taste) die neue Ansicht nennt. AUSGEBLENDET: Die Ansicht wechselt ohne Hinweis. Wirkt sofort.",
         "look.start.view_notice.label": "Hinweis beim Ansichtswechsel",
-        "look.start.vignette.about": "Aus: die Vignette des Bildes entfällt. Shader werden einmal neu übersetzt.",
+        "look.start.vignette.about": "Aus: die Vignette des Bildes entfällt. Farbige Ränder, mit denen das Spiel etwas anzeigt, bleiben. Shader werden einmal neu übersetzt.",
         "look.start.vignette.label": "Vignette",
         "look.start.waiting": "Noch nicht in diesem Build: Der Teil von Darners Renderer, den es steuert, fehlt in der neuen Basis. Abgeblendet; nicht änderbar.",
         "look.start.water_light.about": "An: das Wasser erhält das Licht seiner eigenen Tiefe. Aus: das Wasser ist dunkler und blauer, etwas schneller. Wirkt ab dem nächsten Start.",

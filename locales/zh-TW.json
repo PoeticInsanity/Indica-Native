@@ -970,7 +970,7 @@
         "look.start.view_key.label": "F7 切換視角",
         "look.start.view_notice.about": "在第一人稱和第三人稱之間切換（F7 或手把按鍵）時，螢幕底部顯示目前視角的文字。隱藏：切換視角時不顯示文字。立即生效。",
         "look.start.view_notice.label": "視角切換提示",
-        "look.start.vignette.about": "關閉：去掉畫面的暗角。著色器會重新翻譯一次。",
+        "look.start.vignette.about": "關閉：去掉畫面的暗角。遊戲用來提示的彩色邊緣會保留。著色器會重新翻譯一次。",
         "look.start.vignette.label": "暗角",
         "look.start.waiting": "此版本尚未包含：它所控制的 Darner 繪製器部分不在新的基礎版本中。顯示為灰色，無法變更。",
         "look.start.water_light.about": "開：水體獲得自身深度的光照。關：水更暗更藍，稍快一些。下次啟動時生效。",
