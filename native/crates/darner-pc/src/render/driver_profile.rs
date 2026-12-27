@@ -156,10 +156,15 @@ pub(super) fn busy() -> Option<f32> {
     (answer == 0 && states.parts[0][0] & 1 != 0).then_some(states.parts[0][1] as f32)
 }
 
+/// A path as the driver knows programs: without the mark (`\\?\`) of one that Windows is to take as it stands.
+fn plain(path: &str) -> &str {
+    path.strip_prefix(r"\\?\").filter(|rest| rest.as_bytes().get(1) == Some(&b':')).unwrap_or(path)
+}
+
 /// Sees to it that this program's profile has [`ENOUGH`], or `exactly` that. The value there was, and the one there is now.
 fn set(exactly: Option<u32>) -> Result<(u32, u32), Refused> {
     let path = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut whole = path.to_str().and_then(text).ok_or("the program's path is too long for the driver")?;
+    let mut whole = path.to_str().map(plain).and_then(text).ok_or("the program's path is too long for the driver")?;
     let name = path.file_name().and_then(|n| n.to_str()).and_then(text).ok_or("the program's name is too long for the driver")?;
     let driver = Driver::load()?;
     // SAFETY: the driver's functions as its header has them; every pointer is to a value of ours that lives through the call.
@@ -215,6 +220,10 @@ unsafe fn in_session(driver: &Driver, all: Handle, whole: &mut Text, name: Text,
                 setting.value[0]
             }
         };
+        // (Said at once: a value that may not be changed was read all the same, and the menu shows it.)
+        if exactly.is_none() && !cfg!(test) {
+            crate::session::room_for_programs(before);
+        }
         // (By a program's whole path the driver finds the profile it goes by, which need not be ours: NVIDIA's own app makes some for a path.)
         let named = name_of(driver, all, profile);
         tracing::info!("PC renderer: the driver's profile for this program is {named:?}, with {} MiB for its programs", before >> 20);
@@ -293,11 +302,7 @@ pub(super) fn ask_for_room() {
     if cfg!(test) {
         return;
     }
-    let there = set(None);
-    if let Ok((before, _)) = &there {
-        crate::session::room_for_programs(*before);
-    }
-    match there {
+    match set(None) {
         Ok((before, now)) if before == now => tracing::info!("PC renderer: the driver keeps {} MiB for this program's programs", now >> 20),
         Ok((before, now)) => {
             tracing::info!("PC renderer: the driver is to keep {} MiB for this program's programs ({} MiB before); from the next start on for certain", now >> 20, before >> 20);
@@ -316,6 +321,13 @@ pub(super) fn ask_for_room() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_driver_gets_a_path_as_it_keeps_them() {
+        assert_eq!(plain(r"\\?\C:\Games\native\darner.exe"), r"C:\Games\native\darner.exe");
+        assert_eq!(plain(r"C:\Games\darner.exe"), r"C:\Games\darner.exe");
+        assert_eq!(plain(r"\\?\UNC\server\share\darner.exe"), r"\\?\UNC\server\share\darner.exe");
+    }
 
     #[test]
     fn the_drivers_structures_say_their_size_and_names_end() {
