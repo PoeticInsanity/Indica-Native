@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-/// A frame that takes the card so many milliseconds is no slow card's.
-const CRAWLS: f64 = 250.0;
+/// A frame that takes the card so many milliseconds is no slow card's. (One such PC had 3.5 to 4 frames a second, whatever the picture's size, and 30
+/// with the same version an hour later.)
+const CRAWLS: f64 = 180.0;
 
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 /// What the note counts for: the card (the last one looked at is the one taken), its driver and Windows.
@@ -83,9 +84,18 @@ pub(super) fn chosen(in_place: bool) {
     IN_PLACE.store(in_place, Relaxed);
 }
 
+/// Whether far more is on the card than it has room for: that makes for such frames too (14 of 10 GiB, at 3840x2160: one a second), and copies are no
+/// help there.
+fn is_over([used, room]: [u64; 2]) -> bool {
+    used > room + room / 10
+}
+
 /// The card took so many milliseconds for each of the frames that were looked at.
 pub(super) fn took(ms: f64) {
     let Some(file) = FILE.get() else { return };
+    if super::card::memory_used().is_some_and(is_over) {
+        return;
+    }
     let pc = PC.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let Some(note) = Note::then(ms, by_copies(), IN_PLACE.load(Relaxed), read(&pc)) else { return };
     if std::env::var_os("DARNER_PC_RENDER_GPU_UPLOAD").is_some() {
@@ -121,6 +131,13 @@ mod tests {
         assert_eq!(then(1906.0, false, true, Some(Note::NoUse)), None);
         // They help: the note stays as it is.
         assert_eq!(then(18.5, true, false, Some(Note::Copies)), None);
+    }
+
+    #[test]
+    fn a_card_that_is_over_full_is_slow_for_that() {
+        let mib = |used: u64, room: u64| is_over([used << 20, room << 20]);
+        assert!(mib(14091, 10312) && mib(14485, 10342));
+        assert!(!mib(6293, 7065) && !mib(7200, 7065) && !mib(0, 0));
     }
 
     #[test]
