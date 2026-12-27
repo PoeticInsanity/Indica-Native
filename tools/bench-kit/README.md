@@ -164,7 +164,8 @@ The tools never edit the title's files, and nothing they change in memory surviv
 `routes\cam-city60.txt` is the first 65 s; `routes\cam-still.txt` holds the camera still at the start (for
 flight-against-still A/Bs). `routes\areas.txt` (165 s, `-Test areas`) flies over five places away from downtown, each a part of its
 own: beach, factory, town, highway, suburb. The camera jumps between them and the kit waits for loading only at the start, so a part's
-first seconds may still load: fly each side at least twice. To find a street's height for a new route, stand on it with the title running and run
+first seconds may still load: leave out the first flight
+of a new build or route and fly each side at least twice. To find a street's height for a new route, stand on it with the title running and run
 `python tools\noclip.py where` from the kit copy.
 
 ## Settings (`kit-config.json`)
