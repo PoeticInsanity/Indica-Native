@@ -250,6 +250,8 @@ pub enum PromptMode {
     /// Keyboard key caps while `bindings.ini` is active, stock Xbox icons otherwise.
     #[default]
     Auto,
+    /// As `Auto`, but only a key brings the key caps back, not the mouse.
+    NoMouse,
     /// Force PC keyboard & mouse key caps matching `bindings.ini`.
     Keys,
     /// Keep stock Xbox icons.
@@ -261,11 +263,12 @@ pub enum PromptMode {
 }
 
 impl PromptMode {
-    pub const ALL: [Self; 5] = [Self::Auto, Self::Keys, Self::Xbox, Self::PlayStation, Self::Nintendo];
+    pub const ALL: [Self; 6] = [Self::Auto, Self::NoMouse, Self::Keys, Self::Xbox, Self::PlayStation, Self::Nintendo];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
+            Self::NoMouse => "nomouse",
             Self::Keys => "keys",
             Self::Xbox => "xbox",
             Self::PlayStation => "playstation",
@@ -276,6 +279,7 @@ impl PromptMode {
     fn parse(s: &str) -> Option<Self> {
         Some(match s.trim().to_ascii_lowercase().as_str() {
             "auto" => Self::Auto,
+            "nomouse" => Self::NoMouse,
             "keys" | "keycaps" | "keyboard" | "kb" => Self::Keys,
             "xbox" => Self::Xbox,
             "playstation" | "ps" | "dualsense" => Self::PlayStation,
@@ -595,6 +599,7 @@ impl FlightControls {
         let yaw_stole_rb = b.buttons.iter().any(|&(vk, bit)| {
             bit == RIGHT_SHOULDER && vk != 0 && yaw.contains(&vk)
         });
+        let mut swapped = false;
         let space_is_only_x = b.buttons.contains(&(0x20, X))
             && !b.buttons.iter().any(|&(vk, bit)| vk == 0x20 && bit != X);
         if yaw_stole_rb && space_is_only_x && !yaw.contains(&0x20) {
@@ -605,11 +610,14 @@ impl FlightControls {
             if first(X) == Some(0x20) && first(RIGHT_SHOULDER) == Some(b.aircraft_yaw_left)
                 && flight.remaining(0x20) != 0 && flight.remaining(b.aircraft_yaw_left) != 0
             {
-                flight.caps = darner_game::prompts::KeyCapLayout::foot(|source| match source {
-                    7 => 11, 11 => 7, other => other,
-                });
+                swapped = true;
             }
         }
+        // Shift is A's first key and lowers the nose here: the prompts name the one that is left, where there is a cap for it.
+        let mut of_a = b.buttons.iter().filter(|&&(vk, bit)| bit == A && vk != 0).map(|&(vk, _)| vk);
+        let left = of_a.clone().find(|&vk| flight.remaining(vk) == vk);
+        let own_a = left.is_some() && of_a.next().is_some_and(|vk| flight.remaining(vk) == 0) && literal_keys(b, A).next() == left;
+        flight.caps = darner_game::prompts::KeyCapLayout::flying(swapped, own_a);
         flight
     }
 
@@ -2282,7 +2290,7 @@ struct GameplayControls {
 }
 
 // Read from the original mask, so swaps and cycles cannot cascade.
-fn route_bits(layout: PadLayout, pressed: u32) -> u32 {
+pub(crate) fn route_bits(layout: PadLayout, pressed: u32) -> u32 {
     if pressed == 0 || layout == PadLayout::default() {
         return pressed;
     }
@@ -2719,7 +2727,7 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
     let radio_buttons = if radio { on_radio(held) } else { 0 };
     let held = |vk: u8| !(radio && matches!(vk, WHEEL_UP | WHEEL_DOWN)) && held(vk);
     // Keys of the game's own actions are nobody else's where these exist. (Under the phone they are the pad's.)
-    let took = crate::actions::poll(held, actual_seat, in_world && !phone_up, radial_wheel);
+    let took = crate::actions::poll(held, &b.focus, actual_seat, in_world && !phone_up, radial_wheel);
     let (all, keys) = (held, keys.without(took.claimed));
     let held = |vk: u8| {
         !took.claimed.has(vk) && if is_mouse_button(vk) || matches!(vk, WHEEL_UP | WHEEL_DOWN) { all(vk) } else { key_held(keys, vk) }
@@ -3090,7 +3098,7 @@ pub(crate) fn window_message(hwnd: HWND, message: u32, wparam: usize, lparam: is
                 | wm::WM_MOUSEWHEEL
         )
     {
-        crate::pad::note_input(crate::pad::LastInput::KeyboardMouse);
+        crate::pad::note_mouse();
     }
     // The title's menus and map: the cursor shows and is theirs.
     let ui = crate::mouselook::ui_mode();
@@ -5131,6 +5139,8 @@ mod tests {
         let key = |control| normal.iter().find(|(c, _)| *c == control).unwrap().1[0];
         assert_eq!(b.flight.caps.foot_label(7), Some(11));
         assert_eq!(b.flight.caps.foot_label(11), Some(7));
+        assert_eq!(b.flight.caps.driving_label(6), Some(6), "not Shift, which lowers the nose");
+        assert_eq!((literal_keys(&b, A).next(), flight_pad(&b, &[13], Seat::AircraftPilot, UiMode::None).buttons), (Some(13), A));
         let (yaw, fire) = (key(C::RightShoulder), key(C::X));
         assert_eq!((yaw, fire), (b'Q', 0x20));
         let fly = |vks: &[u8]| flight_pad(&b, vks, Seat::AircraftPilot, UiMode::None);
@@ -5203,6 +5213,7 @@ mod tests {
             ("switch", PromptMode::Nintendo),
             ("switch-pro", PromptMode::Nintendo),
             ("auto", PromptMode::Auto),
+            ("nomouse", PromptMode::NoMouse),
             ("keys", PromptMode::Auto),
         ] {
             let b = parse(&format!("Enabled = 0\nPrompts = {style}")).unwrap();

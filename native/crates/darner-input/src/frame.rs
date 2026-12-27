@@ -11,7 +11,7 @@ use crate::joined::{AutoHid, MotorTarget, any_pressed, joined_input, select_host
 use crate::keys::{self, Kept, Keys};
 use crate::chord_gate::Gate;
 use crate::hotkeys::{Hotkeys, OURS};
-use crate::pad::{A, LastInput, MENU, PADS, PadState, fallback, note_input, with_keys};
+use crate::pad::{A, LastInput, MENU, PADS, PadState, fallback, note_input, note_mouse, with_keys};
 use crate::pad_bindings::Router;
 use crate::script::Scripted;
 use crate::{Asked, Look, flight, menumouse, mnk, pads, playstation, pointer, rumble, strength};
@@ -325,7 +325,7 @@ pub(crate) fn next() -> Keys {
         None => fallback(keyboard),
     };
     // (TrueKeys has its keys from the engine's table and the mouse from Windows: neither is in `typed`.)
-    let (by_pad, by_key) = ((pad.buttons | typed.buttons) & A != 0, crate::truekeys::confirms(held));
+    let (by_pad, by_key) = ((pad.buttons | typed.buttons) & A != 0, crate::truekeys::confirms(held) || confirms_for_a_mod(held));
     let look = crate::first_look(by_pad || by_key, all.buttons & A != 0 || !down.is_empty());
     KEPT.store(look == Look::Ours, Relaxed);
     match look {
@@ -349,8 +349,13 @@ pub(crate) fn next() -> Keys {
             pad.buttons |= MENU;
         }
     }
-    if !pad.pressed() && (!keyboard.is_empty() || typed.pressed()) {
-        note_input(LastInput::KeyboardMouse);
+    if !pad.pressed() {
+        if !keyboard.without(keys::MOUSE).is_empty() {
+            note_input(LastInput::KeyboardMouse);
+        } else if !keyboard.is_empty() || typed.pressed() {
+            // (What is pressed without a key is the mouse's.)
+            note_mouse();
+        }
     }
     let mut pad = with_keys(pad, &typed);
     // (Mods that sit in the console's controller library have their say, but not while a panel of ours is open.)
@@ -367,6 +372,14 @@ pub(crate) fn next() -> Keys {
     crate::seat::sample(|| !out && crate::vehicle::plays());
     asked.into_iter().for_each(crate::ask);
     keyboard
+}
+
+/// Enter or Space while the keyboard and the mouse are a mod's: neither TrueKeys nor `typed` has them then. (Not the click: nobody here knows whether
+/// the mod's pointer is over that entry.)
+fn confirms_for_a_mod(held: Keys) -> bool {
+    const ENTER: u8 = 0x0D;
+    const SPACE: u8 = 0x20;
+    crate::library::controls_are_a_mods() && (held.has(ENTER) || held.has(SPACE))
 }
 
 /// This frame's input was for an entry of ours in the game's menu.
