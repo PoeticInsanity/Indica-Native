@@ -1,6 +1,6 @@
 # Notices and credits
 
-Darner is free software under the **GNU General Public License, version 3 or later** ([LICENSE](LICENSE)). This file is the one place where the projects Darner's code comes from are named. Elsewhere in the code and docs they are called "the original base", "an earlier fork" or "an earlier project".
+Darner is free software under the **GNU General Public License, version 3 or later** ([LICENSE](LICENSE)). This notice records upstream projects, authorship, and license terms for code and other material used by Darner. Project and product names may also appear in source code and documentation when needed to identify a compatibility target, dependency, protocol, or upstream project. Those names remain the property of their respective owners.
 
 ## Where the code comes from
 
