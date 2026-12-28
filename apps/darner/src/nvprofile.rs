@@ -368,12 +368,33 @@ mod tests {
         assert!(install(2048, &[]).is_err());
         assert!(remove().is_err());
         let path = r"C:\Games\game\darner.exe";
+        let app = |id, name: &str| MatchedApp { profile: std::ptr::without_provenance_mut(id), name: name.to_owned() };
+        // Full path and bare name resolve to the same profile: same_profile is true.
         let (found, same) = effective_application(path, |key| {
-            Ok((key == path).then(|| MatchedApp { profile: std::ptr::without_provenance_mut(7), name: "game".into() }))
+            let id = if key == path {
+                7
+            } else {
+                assert_eq!(key, "darner.exe");
+                7
+            };
+            Ok(Some(app(id, if key == path { "game" } else { "bare" })))
         })
         .unwrap();
         assert_eq!(found.map(|a| a.name), Some("game".to_owned()));
-        assert_eq!(same, true);
+        assert!(same);
+        // Full path and bare name resolve to different profiles: same_profile is false.
+        let (found, same) = effective_application(path, |key| {
+            let id = if key == path {
+                7
+            } else {
+                assert_eq!(key, "darner.exe");
+                8
+            };
+            Ok(Some(app(id, "game")))
+        })
+        .unwrap();
+        assert!(found.is_some());
+        assert!(!same);
     }
 
     #[test]
@@ -403,9 +424,14 @@ mod tests {
 
     #[test]
     fn a_driver_key_needs_room_for_its_utf16_terminator() {
-        let fits = format!("C:\\{}d.exe", "a".repeat(2038));
+        // 3 ("C:\") + 2039 + 5 ("d.exe") = 2047 UTF-16 units: fits under UNICODE_LEN = 2048.
+        // Adding one unit gives 2048, which lookup_name rejects (>= UNICODE_LEN).
+        let fits = format!("C:\\{}d.exe", "a".repeat(2039));
+        assert_eq!(fits.encode_utf16().count(), 2047);
         assert_eq!(lookup_name(&fits).unwrap(), fits);
-        assert!(lookup_name(&format!("{fits}x")).is_err());
+        let too_long = format!("{fits}x");
+        assert_eq!(too_long.encode_utf16().count(), 2048);
+        assert!(lookup_name(&too_long).is_err());
     }
 
     #[test]
