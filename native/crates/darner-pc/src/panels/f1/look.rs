@@ -497,7 +497,10 @@ const TRAINER_OPTIONS: &str = "trainer.section.options";
 
 fn trainer_rows() -> Vec<Item> {
     match super::trainer::page() {
-        None => (0..=super::trainer::BOUND).map(Item::TrainerFold).chain(std::iter::once(Item::TrainerTempt)).collect(),
+        None => (0..=super::trainer::BOUND)
+            .map(Item::TrainerFold)
+            .chain([Item::TrainerTempt, Item::Trainer(super::trainer_choice::ITEM_INDEX)])
+            .collect(),
         Some(k) if super::trainer::is_spawn(k) => (0..super::trainer::vehicle_classes()).map(Item::TrainerVehicle).collect(),
         Some(k) if super::trainer::is_weapons(k) => super::trainer::weapon_classes()
             .chain(std::iter::once(super::trainer::loadout_row()))
@@ -790,7 +793,7 @@ pub(super) fn hotkey_key(s: &mut State, fresh: &[u8]) -> bool {
     let list = rows(&tabs[tab]);
     let at = s.menu.look.row.get(tab).copied().unwrap_or(0).min(list.len().saturating_sub(1));
     match list.get(at) {
-        Some(&item @ Item::Trainer(i)) if not_ready(s, item).is_none() => {
+        Some(&item @ Item::Trainer(i)) if !super::trainer_choice::is_item(i) && not_ready(s, item).is_none() => {
             start_capture(s, i);
             true
         }
@@ -1361,6 +1364,7 @@ fn label_of(s: &State, item: Item) -> String {
         Item::Text => t("look.text.label").to_owned(),
         Item::Neural(k) => neural::label(k),
         Item::Online(r) => online::label(&s.path, r),
+        Item::Trainer(i) if super::trainer_choice::is_item(i) => t("trainer.choice.label").to_owned(),
         Item::Trainer(i) => super::trainer::label(i),
         Item::TrainerFold(k) => super::trainer::fold_label(k),
         Item::TrainerVehicle(c) => super::trainer::class_label(c),
@@ -2030,6 +2034,7 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
             let r = neural::row(k);
             Some((r.values.len(), r.at))
         }
+        Item::Trainer(i) if super::trainer_choice::is_item(i) => Some((super::trainer_choice::TrainerChoice::ALL.len(), super::trainer_choice::current(s).index())),
         Item::Trainer(i) if super::trainer::is_toggle(i) => Some((2, usize::from(crate::panels::f1::base::trainer::is_on(i)))),
         Item::Opt(o) if s.opts[o].env.is_none() => Some((s.opts[o].def.choices.len() + 1, menu::index(s.opts[o].wanted))),
         Item::Text => Some((TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(TEXT_DEFAULT))),
@@ -2065,6 +2070,11 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         Item::TrainerVehicle(c) => {
             super::trainer::pick_vehicle(c, to);
             s.menu.note = Some(super::trainer::spawn_picked(c));
+        }
+        Item::Trainer(i) if super::trainer_choice::is_item(i) => {
+            let choice = super::trainer_choice::TrainerChoice::from_index(to);
+            super::trainer_choice::set(s, choice);
+            s.menu.note = Some(t(choice.note_key()).to_owned());
         }
         Item::Trainer(i) => {
             if let Some(note) = super::trainer::set(&s.path, i, to == 1) {
@@ -2404,7 +2414,7 @@ fn click_inner(s: &mut State, hit: dmenu::Hit) {
             // A trainer option's hotkey slot: Set hotkey.
             let tabs = tabs(s);
             let list = rows(&tabs[tab.min(tabs.len() - 1)]);
-            if tag && let Some(&Item::Trainer(i)) = list.get(item) {
+            if tag && let Some(&Item::Trainer(i)) = list.get(item) && !super::trainer_choice::is_item(i) {
                 start_capture(s, i);
                 return;
             }
@@ -2413,7 +2423,7 @@ fn click_inner(s: &mut State, hit: dmenu::Hit) {
             if matches!(list.get(item), Some(Item::TrainerFold(_) | Item::TrainerTempt))
                 || (!back && matches!(list.get(item), Some(Item::TrainerVehicle(_))))
                 || matches!(list.get(item), Some(&Item::Trainer(i))
-                    if !super::trainer::is_toggle(i) && !(back && crate::panels::f1::base::trainer::is_list(i)))
+                    if !super::trainer_choice::is_item(i) && !super::trainer::is_toggle(i) && !(back && crate::panels::f1::base::trainer::is_list(i)))
             {
                 act_on(s, CONFIRM);
                 return;
@@ -2733,6 +2743,9 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         s.menu.look.tab = (tab + 1) % n;
     } else if act & RESET_ALL != 0 && tabs[tab].name == TRAINER {
         match list.get(at) {
+            Some(&Item::Trainer(i)) if super::trainer_choice::is_item(i) => {
+                set_to(s, Item::Trainer(i), 0);
+            }
             Some(&item @ Item::Trainer(i)) => match not_ready(s, item) {
                 Some(why) => s.menu.note = Some(why.to_owned()),
                 None => start_capture(s, i),
@@ -2781,6 +2794,12 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 let n = TEXTS.len();
                 let to = if act & RESET != 0 { TEXT_DEFAULT } else if back { (now + n - 1) % n } else { (now + 1) % n };
                 menu::set_value(s, "text", (to != TEXT_DEFAULT).then_some(TEXTS[to].0));
+            }
+            Some(&Item::Trainer(i)) if super::trainer_choice::is_item(i) => {
+                let now = super::trainer_choice::current(s).index();
+                let n = super::trainer_choice::TrainerChoice::ALL.len();
+                let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
+                set_to(s, Item::Trainer(i), to);
             }
             Some(&Item::Trainer(i)) => {
                 if super::trainer::is_toggle(i) {
@@ -3306,6 +3325,17 @@ fn view(s: &State) -> View {
                     dim: false,
                     pending: false,
                 },
+                Item::Trainer(i) if super::trainer_choice::is_item(i) => {
+                    let cur = super::trainer_choice::current(s);
+                    Line::Row {
+                        label: t("trainer.choice.label").to_owned(),
+                        value: t(cur.label_key()).to_owned(),
+                        values: super::trainer_choice::TrainerChoice::ALL.iter().map(|c| t(c.label_key()).to_owned()).collect(),
+                        control: Control::Choice,
+                        dim: false,
+                        pending: false,
+                    }
+                }
                 Item::Trainer(i) => {
                     let (values, at) = super::trainer::values(i);
                     Line::Row {
@@ -3592,6 +3622,13 @@ fn view(s: &State) -> View {
             TEXTS.iter().map(|x| (t(x.1).to_owned(), x.0 == text_size(s).0)).collect(),
             Vec::new(),
         ),
+        Some(&Item::Trainer(i)) if super::trainer_choice::is_item(i) => {
+            let pref = super::trainer_choice::current(s);
+            let options = super::trainer_choice::TrainerChoice::ALL.iter().map(|c| (t(c.label_key()).to_owned(), *c == pref)).collect();
+            let mut notes = vec![t(pref.note_key()).to_owned()];
+            notes.extend(super::trainer_choice::shared_note_keys().iter().map(|key| t(key).to_owned()));
+            (t("trainer.choice.label").to_owned(), t("trainer.choice.about").to_owned(), options, notes)
+        }
         Some(&Item::Trainer(i)) => {
             let (values, at) = super::trainer::values(i);
             let options = if super::trainer::is_toggle(i) { values.into_iter().enumerate().map(|(j, v)| (v, j == at)).collect() } else { Vec::new() };
@@ -3847,6 +3884,10 @@ fn view(s: &State) -> View {
                 row.push((upper(t("look.tag.no_frames"), chinese), dmenu::Mark::Warn))
             }
             Item::Bind(i) if menu::rebinding(s) == Some(i) => row.push((upper(t("look.tag.listening"), chinese), dmenu::Mark::Info)),
+            Item::Trainer(i) if super::trainer_choice::is_item(i) => {
+                let choice = super::trainer_choice::current(s);
+                row.push((upper(t(choice.tag_key()), chinese), if choice == super::trainer_choice::TrainerChoice::Kerosene { dmenu::Mark::Warn } else { dmenu::Mark::Quiet }));
+            }
             Item::Trainer(i) if s.menu.look.capture.as_ref().is_some_and(|c| c.option == i) => {
                 row.push((upper(t("trainer.hotkey.tag"), chinese), dmenu::Mark::Info))
             }
@@ -3905,6 +3946,7 @@ fn view(s: &State) -> View {
     let mut kinds = vec![dmenu::RowKind::Plain; lines.len()];
     for &(line, item) in &line_items {
         if let Item::Trainer(i) = item
+            && !super::trainer_choice::is_item(i)
             && !super::trainer::is_toggle(i)
         {
             kinds[line] = dmenu::RowKind::Action;
@@ -3937,7 +3979,7 @@ fn view(s: &State) -> View {
         hover_tab: s.menu.look.hover_tab,
         top: s.menu.look.top.filter(|&(t, ..)| t == tab).map(|(_, top, free)| (top, free)),
         chinese,
-        title: "DARNER".to_owned(),
+        title: crate::panels::theme::menu_title(),
         tabs: tabs.iter().map(|page| {
             let key = match page.name {
                 QUICK => "look.section.quick",

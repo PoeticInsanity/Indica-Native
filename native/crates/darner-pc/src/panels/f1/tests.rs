@@ -38,6 +38,34 @@ fn png(path: &Path, output: [u32; 2], pane: &crate::panels::Pane) {
 }
 
 #[test]
+fn the_menu_draws_from_the_shared_purple_haze_palette() {
+    use overlay::dfont::theme as t;
+    let shared = crate::panels::theme::BG;
+    assert_eq!(t::BG, crate::panels::theme::rgb(shared));
+    assert_eq!(t::ROW_HI, crate::panels::theme::rgb(crate::panels::theme::ROW_HI));
+    assert_eq!(t::PINK, crate::panels::theme::rgb(crate::panels::theme::PINK));
+    assert_eq!(t::CYAN, crate::panels::theme::rgb(crate::panels::theme::CYAN));
+    assert_eq!(t::TEXT, crate::panels::theme::rgb(crate::panels::theme::TEXT));
+    assert_eq!(t::LABEL, crate::panels::theme::rgb(crate::panels::theme::LABEL));
+    assert_eq!(t::MUTED, crate::panels::theme::rgb(crate::panels::theme::MUTED));
+    assert_eq!(t::MENU_BG, crate::panels::theme::rgb(crate::panels::theme::MENU_BG));
+    assert_eq!(crate::panels::theme::menu_title(), "INDICA NATIVE  -  F10");
+    assert_eq!(crate::panels::theme::tools_title(), "INDICA NATIVE TOOLS");
+}
+
+#[test]
+fn trainer_choice_is_ui_only_and_points_at_native_in_n3() {
+    let status = trainer_choice::status(None);
+    assert_eq!((status.preferred.as_str(), status.active.as_str(), status.kerosene_available), ("kerosene", "native", false));
+    let native = trainer_choice::status(Some("native"));
+    assert_eq!((native.preferred, native.active), (trainer_choice::TrainerChoice::Native, trainer_choice::TrainerChoice::Native));
+    let off = trainer_choice::status(Some("off"));
+    assert_eq!((off.preferred, off.active), (trainer_choice::TrainerChoice::Off, trainer_choice::TrainerChoice::Native));
+    // The notice keys are covered by all 12 catalogs (i18n completeness test); conflict notices remain visible.
+    assert_eq!(trainer_choice::shared_note_keys().len(), 5);
+}
+
+#[test]
 fn the_pacing_row_shows_what_the_variable_makes_the_program_do() {
     let row = &extra::STARTS[extra::start("fg_backend").unwrap()];
     let shows = |variable, kept| row.values[extra::shown_of(row, variable, kept)].0;
@@ -236,6 +264,19 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
         }
         press(NEXT_PAGE);
     }
+
+    // The approved F10 title must fit the 1280x720 box and both dock layouts without falling back.
+    assert!(look::show(state().as_ref().unwrap()), "the F10 menu and title fit 1280x720");
+    let small = overlay::painted((1280, 720)).expect("the menu paints at 1280x720");
+    assert!(small.at[0] + small.size[0] <= 1280 && small.at[1] + small.size[1] <= 720);
+    for dock in ["left", "right"] {
+        menu::set_value(state().as_mut().unwrap(), "menu_layout", Some(dock));
+        assert!(look::show(state().as_ref().unwrap()), "the F10 menu and title fit the {dock} dock at 1280x720");
+        let docked = overlay::painted((1280, 720)).expect("the docked menu paints at 1280x720");
+        assert!(docked.at[0] + docked.size[0] <= 1280 && docked.at[1] + docked.size[1] <= 720);
+    }
+    menu::set_value(state().as_mut().unwrap(), "menu_layout", None);
+    assert!(look::show(state().as_ref().unwrap()));
 
     the_logs_zip_is_in_the_simple_footer(output, pictures.as_deref());
 

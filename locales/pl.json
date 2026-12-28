@@ -2439,6 +2439,22 @@
         "online.done.lan_found": "Found {0} on your network.",
         "online.done.scanning": "Looking for lobbies...",
         "look.text_box.pad": "D-pad: move · A: type · X: delete · Y: space · LB: caps · RB: done · B: cancel",
-        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys"
+        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys",
+        "trainer.choice.label": "Wyb?r trenera",
+        "trainer.choice.kerosene": "Kerosene",
+        "trainer.choice.native": "Native",
+        "trainer.choice.off": "Wy??czony",
+        "trainer.choice.about": "Preferowany trener do przysz?ej zmiany backendu. W tej kompilacji wyb?r jest tylko interfejsem: aktywny trener pozostaje dotychczasowym wbudowanym trenerem Native. Kerosene jest preferowany dla N6, ale b?dzie niedost?pny do czasu weryfikacji zgodno?ci loadera/kompilacji; ?aden plugin nie jest ?adowany ani skanowany.",
+        "trainer.choice.tag.kerosene": "Zale?ne od N6",
+        "trainer.choice.tag.native": "Aktywny: Native",
+        "trainer.choice.tag.off": "N3 aktywny: Native",
+        "trainer.choice.note.kerosene": "Kerosene jest niedost?pny w tej kompilacji: zgodno?? loadera/kompilacji nie zosta?a zweryfikowana (zale?ne od N6). ?aden plugin nie jest ?adowany. Aktywny trener pozostaje Native (wbudowany).",
+        "trainer.choice.note.native": "Native (wbudowany w Darnera) jest wybrany jako preferowany trener i pozostaje aktywny w N3.",
+        "trainer.choice.note.off": "Wy??czony jest wybrany jako preferowany trener. Aktywny trener pozostaje Native (wbudowany) w N3; zmiana backendu jest zale?na od N6.",
+        "trainer.choice.note.restart": "Zmiana aktywnego trenera lub za?adowanie Kerosene wymaga ponownego uruchomienia po w??czeniu zmiany backendu w N6.",
+        "trainer.choice.conflict.f4": "Konflikt F4: natywne F4 obecnie prze??cza lini? FPS; w N3 nie jest stosowane ?adne przemapowanie F4 ani skr?t Kerosene.",
+        "trainer.choice.conflict.ws": "Konflikt W/S: TrueKeys u?ywa W/S do ruchu i gazu pojazd?w; sterowanie trenera pozostaje bez zmian w N3; w?asno?? wej?cia jest sprawdzana w N5/N6.",
+        "trainer.choice.conflict.hotkeys": "Konflikty skr?t?w: F9/F10/F11 pozostaj? zarezerwowane (natywne F9 prze??cza nak?adk? wydajno?ci; F10 otwiera to menu).",
+        "trainer.choice.conflict.truekeys": "TrueKeys pozostaje g??wn? ?cie?k? klawiatury/myszy; akcje trenera, skr?ty pada i klawisze s? wzajemnie wykluczaj?ce si? dla aktywnego trenera, bez duplikowania przypisa?."
     }
 }

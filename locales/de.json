@@ -2443,6 +2443,22 @@
         "online.done.lan_found": "Found {0} on your network.",
         "online.done.scanning": "Looking for lobbies...",
         "look.text_box.pad": "D-pad: move · A: type · X: delete · Y: space · LB: caps · RB: done · B: cancel",
-        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys"
+        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys",
+        "trainer.choice.label": "Trainer-Auswahl",
+        "trainer.choice.kerosene": "Kerosene",
+        "trainer.choice.native": "Native",
+        "trainer.choice.off": "Aus",
+        "trainer.choice.about": "Bevorzugter Trainer f?r den sp?teren Backend-Wechsel. In diesem Build ist die Auswahl nur UI: Der aktive Trainer bleibt der vorhandene integrierte Native-Trainer. Kerosene ist f?r N6 bevorzugt, aber erst verf?gbar, wenn Loader-/Build-Kompatibilit?t gepr?ft ist; es wird kein Plugin geladen oder gescannt.",
+        "trainer.choice.tag.kerosene": "N6-gesteuert",
+        "trainer.choice.tag.native": "Aktiv: Native",
+        "trainer.choice.tag.off": "N3 aktiv: Native",
+        "trainer.choice.note.kerosene": "Kerosene ist in diesem Build nicht verf?gbar: Die Loader-/Build-Kompatibilit?t ist nicht gepr?ft (N6-gesteuert). Es wird kein Plugin geladen. Aktiver Trainer bleibt Native (integriert).",
+        "trainer.choice.note.native": "Native (Darner integriert) ist als bevorzugter Trainer gew?hlt und bleibt in N3 aktiv.",
+        "trainer.choice.note.off": "Aus ist als bevorzugter Trainer gew?hlt. Aktiver Trainer bleibt in N3 Native (integriert); der Backend-Wechsel ist N6-gesteuert.",
+        "trainer.choice.note.restart": "Ein Wechsel des aktiven Trainers oder das Laden von Kerosene erfordert einen Neustart, sobald der Backend-Wechsel in N6 aktiviert ist.",
+        "trainer.choice.conflict.f4": "F4-Konflikt: Natives F4 schaltet derzeit die FPS-Zeile um; in N3 werden weder F4 noch ein Kerosene-Hotkey neu belegt.",
+        "trainer.choice.conflict.ws": "W/S-Konflikt: TrueKeys nutzt W/S f?r Bewegung und Fahrzeug-Gas; die Trainer-Steuerung bleibt in N3 unver?ndert; die Eingabe-Zust?ndigkeit wird in N5/N6 gepr?ft.",
+        "trainer.choice.conflict.hotkeys": "Hotkey-Konflikte: F9/F10/F11 bleiben reserviert (Natives F9 wechselt das Performance-Overlay; F10 ?ffnet dieses Men?).",
+        "trainer.choice.conflict.truekeys": "TrueKeys bleibt der prim?re Tastatur-/Maus-Pfad; Trainer-Aktionen, Controller-K?rzel und Hotkeys bleiben je aktivem Trainer gegenseitig ausgeschlossen, ohne doppelte Belegungen."
     }
 }

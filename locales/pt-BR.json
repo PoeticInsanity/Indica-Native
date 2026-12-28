@@ -2439,6 +2439,22 @@
         "online.done.lan_found": "{0} encontrada(s) na sua rede.",
         "online.done.scanning": "Buscando salas…",
         "look.text_box.pad": "D-pad: mover · A: digitar · X: apagar · Y: espaço · LB: maiúsc. · RB: pronto · B: cancelar",
-        "look.text_box.keys": "Digite · Enter: pronto · Esc: cancelar · Backspace: apagar · Ctrl+V: colar · ou clique nas teclas"
+        "look.text_box.keys": "Digite · Enter: pronto · Esc: cancelar · Backspace: apagar · Ctrl+V: colar · ou clique nas teclas",
+        "trainer.choice.label": "Escolha de treinador",
+        "trainer.choice.kerosene": "Kerosene",
+        "trainer.choice.native": "Native",
+        "trainer.choice.off": "Desligado",
+        "trainer.choice.about": "Treinador preferido para a futura troca de backend. Nesta build a escolha ? apenas de interface: o treinador ativo continua sendo o treinador Native integrado existente. Kerosene ? o preferido para N6, mas fica indispon?vel at? a compatibilidade de loader/build ser verificada; nenhum plugin ? carregado ou verificado.",
+        "trainer.choice.tag.kerosene": "Condicionado a N6",
+        "trainer.choice.tag.native": "Ativo: Native",
+        "trainer.choice.tag.off": "N3 ativo: Native",
+        "trainer.choice.note.kerosene": "Kerosene est? indispon?vel nesta build: a compatibilidade de loader/build n?o foi verificada (condicionado a N6). Nenhum plugin ? carregado. O treinador ativo continua Native (integrado).",
+        "trainer.choice.note.native": "Native (integrado do Darner) est? selecionado como treinador preferido e continua ativo em N3.",
+        "trainer.choice.note.off": "Desligado est? selecionado como treinador preferido. O treinador ativo continua Native (integrado) em N3; a troca de backend est? condicionada a N6.",
+        "trainer.choice.note.restart": "Trocar o treinador ativo ou carregar Kerosene exige reiniciar quando a troca de backend for habilitada em N6.",
+        "trainer.choice.conflict.f4": "Conflito F4: o F4 nativo atualmente alterna a linha de FPS; em N3 nenhum remapeamento de F4 ou atalho do Kerosene ? aplicado.",
+        "trainer.choice.conflict.ws": "Conflito W/S: o TrueKeys usa W/S para movimento e acelerador de ve?culos; a dire??o do treinador permanece inalterada em N3; a posse da entrada ? revisada em N5/N6.",
+        "trainer.choice.conflict.hotkeys": "Conflitos de atalhos: F9/F10/F11 permanecem reservados (o F9 nativo alterna a sobreposi??o de desempenho; F10 abre este menu).",
+        "trainer.choice.conflict.truekeys": "O TrueKeys continua sendo o caminho principal de teclado/mouse; a??es do treinador, atalhos do controle e teclas de atalho permanecem mutuamente exclusivos por treinador ativo, sem duplicar atribui??es."
     }
 }

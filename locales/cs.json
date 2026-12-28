@@ -2439,6 +2439,22 @@
         "online.done.lan_found": "Found {0} on your network.",
         "online.done.scanning": "Looking for lobbies...",
         "look.text_box.pad": "D-pad: move · A: type · X: delete · Y: space · LB: caps · RB: done · B: cancel",
-        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys"
+        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys",
+        "trainer.choice.label": "Volba tren?ra",
+        "trainer.choice.kerosene": "Kerosene",
+        "trainer.choice.native": "Native",
+        "trainer.choice.off": "Vypnuto",
+        "trainer.choice.about": "Preferovan? tren?r pro budouc? p?ep?n?n? backendu. V tomto sestaven? je volba pouze v rozhran?: aktivn?m tren?rem z?st?v? st?vaj?c? vestav?n? tren?r Native. Kerosene je preferovan? pro N6, ale je nedostupn?, dokud nebude ov??ena kompatibilita loaderu/sestaven?; ??dn? plugin se nena??t? ani neskenuje.",
+        "trainer.choice.tag.kerosene": "V?z?no na N6",
+        "trainer.choice.tag.native": "Aktivn?: Native",
+        "trainer.choice.tag.off": "N3 aktivn?: Native",
+        "trainer.choice.note.kerosene": "Kerosene je v tomto sestaven? nedostupn?: kompatibilita loaderu/sestaven? nen? ov??ena (v?z?no na N6). ??dn? plugin se nena??t?. Aktivn?m tren?rem z?st?v? Native (vestav?n?).",
+        "trainer.choice.note.native": "Native (vestav?n? v Darneru) je zvolen jako preferovan? tren?r a v N3 z?st?v? aktivn?.",
+        "trainer.choice.note.off": "Vypnuto je zvoleno jako preferovan? tren?r. Aktivn?m tren?rem v N3 z?st?v? Native (vestav?n?); p?ep?n?n? backendu je v?z?no na N6.",
+        "trainer.choice.note.restart": "Zm?na aktivn?ho tren?ra nebo na?ten? Kerosene vy?aduje restart, jakmile bude p?ep?n?n? backendu v N6 zapnuto.",
+        "trainer.choice.conflict.f4": "Konflikt F4: nativn? F4 nyn? p?ep?n? ??dek FPS; v N3 se neprovede ??dn? p?emapov?n? F4 ani kl?vesov? zkratka Kerosene.",
+        "trainer.choice.conflict.ws": "Konflikt W/S: TrueKeys pou??v? W/S pro pohyb a plyn vozidel; ??zen? tren?ra z?st?v? v N3 beze zm?ny; vlastnictv? vstupu se prov??uje v N5/N6.",
+        "trainer.choice.conflict.hotkeys": "Konflikty zkratek: F9/F10/F11 z?st?vaj? vyhrazen? (nativn? F9 p?ep?n? p?ekryv v?konu; F10 otev?r? tuto nab?dku).",
+        "trainer.choice.conflict.truekeys": "TrueKeys z?st?v? hlavn? cestou kl?vesnice/my?i; akce tren?ra, zkratky ovlada?e a kl?vesov? zkratky jsou pro aktivn?ho tren?ra vz?jemn? v?lu?n?, bez duplicitn?ch vazeb."
     }
 }

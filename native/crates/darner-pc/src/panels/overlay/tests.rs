@@ -194,6 +194,37 @@ fn it_is_there_before_the_first_frame() {
     assert_eq!(overlay.graphs[0].len(), 2);
 }
 
+#[test]
+fn overlay_theme_uses_the_shared_purple_haze_palette() {
+    assert_eq!(theme::BG, crate::panels::theme::BG);
+    assert_eq!(theme::BORDER, crate::panels::theme::BORDER);
+    assert_eq!(theme::DIVIDER, crate::panels::theme::DIVIDER);
+    assert_eq!(theme::GRAPH_BG, crate::panels::theme::GRAPH_BG);
+    assert_eq!(theme::PINK, crate::panels::theme::PINK);
+    assert_eq!(theme::CYAN, crate::panels::theme::CYAN);
+    assert_eq!(theme::MINT, crate::panels::theme::MINT);
+    assert_eq!(theme::AMBER, crate::panels::theme::AMBER);
+    assert_eq!(theme::CORAL, crate::panels::theme::CORAL);
+    assert_eq!(theme::TEXT, crate::panels::theme::TEXT);
+    assert_eq!(theme::LABEL, crate::panels::theme::LABEL);
+    assert_eq!(theme::MUTED, crate::panels::theme::MUTED);
+    assert_eq!(theme::SHADOW, crate::panels::theme::SHADOW);
+}
+
+#[test]
+fn f9_small_and_full_panels_paint_with_the_purple_haze_theme() {
+    // F9 visibility remains session-only Off/Small/Medium; both painted sizes use the shared theme and stay inside the picture.
+    let mut overlay = Overlay::default();
+    let numbers = facts().numbers;
+    let sizes = [Says::Little(Said::of(numbers.frame, numbers.slow.map(|s| s[0]), None, true)), Says::All(facts().stats(&Look::default()))];
+    for says in sizes {
+        for picture in [[1280, 720], [1920, 1080], [2560, 1440], [3840, 2160]] {
+            let pane = overlay.painted(says.clone(), Look::default(), picture, 1.0, false).expect("F9 panel paints");
+            assert!(pane.at[0] + pane.size[0] <= picture[0] && pane.at[1] + pane.size[1] <= picture[1]);
+        }
+    }
+}
+
 /// Both sizes over a picture, as files to look at: in the folder `pictures` of the folder that was built in.
 #[test]
 fn pictures_of_both_sizes() {

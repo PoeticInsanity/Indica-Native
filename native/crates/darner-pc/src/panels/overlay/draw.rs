@@ -8,25 +8,26 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use super::super::page::Colour;
 use super::super::paint::Canvas;
 
-/// The colours of every box.
+/// The colours of every box, from the shared Purple Haze palette (`panels/theme.rs`).
 pub(super) mod theme {
     use super::Colour;
-    pub const BG: Colour = [17, 13, 28];
-    pub const BORDER: Colour = [58, 43, 82];
-    pub const DIVIDER: Colour = [42, 32, 61];
-    pub const GRAPH_BG: Colour = [24, 18, 40];
+    use crate::panels::theme as shared;
+    pub const BG: Colour = shared::BG;
+    pub const BORDER: Colour = shared::BORDER;
+    pub const DIVIDER: Colour = shared::DIVIDER;
+    pub const GRAPH_BG: Colour = shared::GRAPH_BG;
     /// The bar on top runs from one to the other.
-    pub const PINK: Colour = [255, 79, 163];
-    pub const CYAN: Colour = [92, 235, 255];
+    pub const PINK: Colour = shared::PINK;
+    pub const CYAN: Colour = shared::CYAN;
     /// On; changed; too much.
-    pub const MINT: Colour = [92, 255, 184];
-    pub const AMBER: Colour = [255, 184, 92];
-    pub const CORAL: Colour = [255, 110, 140];
+    pub const MINT: Colour = shared::MINT;
+    pub const AMBER: Colour = shared::AMBER;
+    pub const CORAL: Colour = shared::CORAL;
     /// A value, the name beside it, and what matters less.
-    pub const TEXT: Colour = [232, 226, 244];
-    pub const LABEL: Colour = [198, 190, 218];
-    pub const MUTED: Colour = [146, 136, 172];
-    pub const SHADOW: Colour = [5, 3, 10];
+    pub const TEXT: Colour = shared::TEXT;
+    pub const LABEL: Colour = shared::LABEL;
+    pub const MUTED: Colour = shared::MUTED;
+    pub const SHADOW: Colour = shared::SHADOW;
 }
 
 /// The scale of a box in percent for a picture so many lines high.

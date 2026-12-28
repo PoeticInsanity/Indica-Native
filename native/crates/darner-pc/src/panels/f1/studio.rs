@@ -930,6 +930,11 @@ fn entries(s: &State, page: PageId) -> Vec<(String, String)> {
         PageId::About => vec![
             row("Darner", crate::panels::f1::base::gpu::build_name()),
             row("Project", "git.gtahub.st/trustno1/darner"),
+            row("Indica Native", "Working title"),
+            row("Licence", "GPL-3.0-or-later (LICENSE)"),
+            row("Credits", "CREDITS.md / NOTICE.md / THIRD-PARTY-NOTICES.md"),
+            row("Trainer credit", "worldsmith by worldsmithh"),
+            row("Controls credit", "TrueKeys by FiveNine"),
             row("Back", ""),
         ],
         PageId::Rename => vec![row("Profile name", &format!("{}|", u.typing))],
@@ -1211,7 +1216,7 @@ pub(super) fn decorate(s: &State, v: &mut View) {
     v.expert = false;
     // The tools are a page of their own, not the simple view: its title says so (Expert
     // stays as it was underneath; anth_iv, 12-17).
-    v.title = "DARNER TOOLS".to_owned();
+    v.title = crate::panels::theme::tools_title();
     v.graph.clear();
     let data = entries(s, page);
     let at = u.cursor.min(data.len() - 1);
