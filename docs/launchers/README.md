@@ -1,5 +1,7 @@
 # Windows Launcher Templates (KB+M, Xbox, PlayStation)
 
+> **Indica Native N2 note:** double-click `Indica.exe` (internal offline target `darner.exe`; exact filename mapped in N10) for the one direct launch; no launcher file is needed. Storage/logs/settings are under `%LOCALAPPDATA%\IndicaNative` (`INDICA_ROOT` for tests), never `%LOCALAPPDATA%\darner` or moved via F1 folders. No automatic driver profile writes/UAC, startup downloads, mod loading, background `native-later` or console prompts occur; the only beside-exe write is the loader-required `D3D12\` folder. Legacy launchers below that use `DARNER_HOME`, `folders.txt`, `nv-profile --mb` or `%LOCALAPPDATA%\darner` are historical upstream Darner templates and are not part of the N2 direct launch path.
+
 Optional, pure-ASCII `.bat` launchers. You do not need them: double-clicking `darner.exe` in the game folder starts the game, and the input mode, button prompts and console are rows of the **F1** menu (see [Setup](../setup-and-quickstart.md)). These files are for players who want one shortcut per controller.
 
 Put them **in the same folder as `darner.exe`**, best the game folder beside `game_scarlett_master.exe`. Each play launcher pairs an input mode (`DARNER_CONTROLS`) with matching on-screen button prompts (`DARNER_PROMPTS`), starts in borderless fullscreen, and runs `darner.exe run ... --console series-s` or `series-x`. Variables a launcher sets win over the matching F1 rows for that start.

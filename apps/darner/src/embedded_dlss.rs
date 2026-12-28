@@ -4,7 +4,11 @@ pub(crate) fn install() -> std::io::Result<()> {
     if MODELS.is_empty() {
         return Ok(());
     }
-    let folder = std::env::current_exe()?.with_file_name("dlss5-compat");
+    // The embedded compatibility models live in the isolated runtime folder
+    // (`<root>\runtime\native\dlss5-compat`), never beside Indica.exe or in
+    // the game folder. The generated host finds them beside its own runtime.
+    let roots = darner_core::paths::Roots::resolve().map_err(std::io::Error::other)?;
+    let folder = roots.native_runtime_dir().join("dlss5-compat");
     std::fs::create_dir_all(&folder)?;
     for (name, bytes) in MODELS {
         use std::io::Write;

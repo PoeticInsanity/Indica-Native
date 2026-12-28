@@ -1,7 +1,13 @@
-//! `darner`: the command-line front end.
+//! Indica Native on Darner: the command-line front end and direct launcher.
 //!
-//! Every command reads the user's own files and writes only to stdout or to
-//! the user's cache directory (outside the repository).
+//! Every command reads the user's own files and writes only under the
+//! isolated root (`%LOCALAPPDATA%\IndicaNative`, or an absolute `INDICA_ROOT`
+//! for tests). Production `Indica.exe` is a Windows GUI-subsystem program so
+//! normal launches show no console or transient helper window; intentional
+//! terminal use attaches to the parent console and redirected handles are
+//! preserved.
+
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod agility;
 mod bare_start;
@@ -61,9 +67,9 @@ static HEAP: darner_gpu::Counting<mimalloc::MiMalloc> = darner_gpu::Counting(mim
 
 #[derive(Parser)]
 #[command(
-    name = "darner",
+    name = "indica",
     version,
-    about = "Make a Windows program from an Xbox Series title and start it"
+    about = "Indica Native - direct game launch through native shader preparation"
 )]
 struct Cli {
     /// Display language (e.g. en, cs, de, fr, es, pl, pt-BR, ru, tr, zh-CN, zh-TW, auto).
@@ -125,8 +131,8 @@ enum Command {
         #[arg(last = true, hide = true)]
         title_args: Vec<String>,
     },
-    /// Show the paths the environment gives (`DARNER_GAME_DIR`,
-    /// `DARNER_CACHE_DIR`, `DARNER_DATA_DIR`) and check them.
+    /// Show the isolated root paths (`%LOCALAPPDATA%\IndicaNative` or
+    /// `INDICA_ROOT`) and the read-only `DARNER_GAME_DIR`, and check them.
     Config,
     /// Count the shader containers in your own game files, without starting the game, and
     /// optionally how many of the programs other files name are among them.
@@ -198,14 +204,14 @@ enum Command {
     /// Fetch Intel's XeSS frame generation files from Intel's GitHub (checked against the
     /// tested copies) to where darner looks for them (`<Darner folder>\intel-xess`).
     GetXess,
-    /// Inspect or set NVIDIA's shader heap (driver setting `0x001ABC0F`) to
-    /// 1024 or 2048 MiB to prevent `0x887A0005` Device Lost crashes.
+    /// Show NVIDIA shader-heap status (read-only). Writing/removing driver
+    /// profiles is disabled in Indica Native N2 (no automatic driver writes).
     #[cfg(windows)]
     NvProfile {
-        /// Set the shader heap to 1024 or 2048 MiB (requires Administrator).
+        /// Disabled in N2: previously set the shader heap to 1024 or 2048 MiB.
         #[arg(long, value_name = "MB")]
         mb: Option<u32>,
-        /// Remove the "Darner (shader heap)" profile (requires Administrator).
+        /// Disabled in N2: previously removed the profile.
         #[arg(long, conflicts_with_all = ["mb", "exes"])]
         remove: bool,
         /// Extra executables, by name or full path. --mb sets the heap for the name, and in the profile a full path has of its own.
@@ -254,6 +260,9 @@ fn main() -> Result<()> {
     if let Some(code) = native::helper() {
         std::process::exit(code);
     }
+    // Intentional terminal use attaches to the parent's existing console;
+    // Explorer/Steam launches keep no console and never allocate one.
+    bare_start::prepare_console();
     // Started with nothing after its name (a double click): the game (`bare_start`).
     let given: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let bare = starts_bare(&given);
@@ -373,10 +382,8 @@ fn start(args: Vec<std::ffi::OsString>) -> Result<()> {
         Command::GetXess => sdk_offer::get_xess(),
         #[cfg(windows)]
         Command::NvProfile { mb, remove, exes } => {
-            if remove {
-                nvprofile::remove()
-            } else if let Some(mb) = mb {
-                nvprofile::install(mb, &exes)
+            if remove || mb.is_some() {
+                anyhow::bail!("nv-profile writes are disabled in Indica Native N2; explicit read-only `nv-profile` status is all that remains")
             } else {
                 nvprofile::status(&exes)
             }
@@ -396,7 +403,7 @@ fn play(played: &Played, log: Option<&std::path::Path>) -> Result<()> {
         native::start(&played.game, played.console, log)
     };
     #[cfg(not(windows))]
-    let came: Result<()> = Err(anyhow::anyhow!("the game is a Windows program: start darner.exe through Wine or Proton"));
+    let came: Result<()> = Err(anyhow::anyhow!("the game is a Windows program: start Indica.exe through Wine or Proton"));
     came.map_err(|why| NotStarted(not_started(&format!("{why:#}"), log)).into())
 }
 
@@ -425,7 +432,25 @@ fn not_started(why: &str, log: Option<&std::path::Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{describe_game_dir, Cli};
-    use clap::Parser;
+    use clap::{CommandFactory, Parser};
+
+    #[test]
+    fn the_help_identity_is_indica_native() {
+        let command = Cli::command();
+        assert_eq!(command.get_name(), "indica");
+        let about = command.get_about().map(ToString::to_string).unwrap_or_default();
+        assert!(about.contains("Indica Native"), "{about}");
+    }
+
+    #[test]
+    fn startup_has_no_automatic_sdk_offer_or_background_later_spawn() {
+        let native = include_str!("native.rs");
+        let sdk = include_str!("sdk_offer.rs");
+        assert!(!native.contains("sdk_offer::at_start"));
+        assert!(!native.contains("job.command(\"native-later\")"));
+        assert!(!native.contains("prepare::stop_later"));
+        assert!(!sdk.contains("pub(crate) fn at_start"));
+    }
 
     #[cfg(windows)]
     #[test]
@@ -487,6 +512,9 @@ fn show_config() -> Result<()> {
     let tag = darner_core::i18n::language();
     let lang_name = darner_core::i18n::language_name(tag).unwrap_or(tag);
     println!("language    : {tag} ({lang_name})");
+    if let Ok(roots) = darner_core::paths::Roots::resolve() {
+        println!("root        : {}", roots.root().display());
+    }
     println!("game_dir    : {game}");
     println!("cache_dir   : {}", cfg.cache_dir.display());
     println!("data_dir    : {}", cfg.data_dir.display());

@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Deref;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -157,9 +157,11 @@ pub(crate) fn begins_again(places: &Places) {
 /// `apps/darner`'s note that everything is made (its `native/prepare.rs` has the same name).
 const DONE: &str = "prepared.txt";
 
-/// Why darner.exe, which has just looked, wants no other look in this start.
+/// Why Indica.exe, which has just looked, wants no other look in this start
+/// (`deferred:` in N2; the older `later:` spelling is also accepted).
 fn not_now(asked: &str) -> Option<&str> {
-    asked.trim().strip_prefix("later:").map(str::trim)
+    let asked = asked.trim();
+    asked.strip_prefix("deferred:").or_else(|| asked.strip_prefix("later:")).map(str::trim)
 }
 
 /// Removes what says that nothing is missing, and with `all` what was compiled, the names of what is finished and of what the driver crashes on. The lists
@@ -468,7 +470,13 @@ fn by_another(mut other: Command, look: &mut dyn FnMut(Far) -> bool) -> Result<(
     let sheet = Shared::new()?;
     // SAFETY: a handle of this process that says no more than whether it still runs; one started from here on can have it.
     let own = Owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, true, std::process::id()) }.map_err(|e| format!("a handle of this process: {e}"))?);
-    other.env(SHARED, format!("{},{}", sheet.memory.number(), own.number())).creation_flags(BELOW_NORMAL_PRIORITY_CLASS.0);
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    other
+        .env(SHARED, format!("{},{}", sheet.memory.number(), own.number()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(BELOW_NORMAL_PRIORITY_CLASS.0 | CREATE_NO_WINDOW);
     let mut start = move || {
         match log_beside("pipelines") {
             Some(log) => other.env("DARNER_LOG_FILE", log),
@@ -515,10 +523,8 @@ fn by_another(mut other: Command, look: &mut dyn FnMut(Far) -> bool) -> Result<(
     };
     look(runs.far(sheet.far(), stopped.is_none()));
     let names = sheet.names();
-    let freed = driver::forget(&names);
-    if freed > 0 {
-        tracing::info!("PC renderer: {} MiB that the driver had kept of the same are deleted", freed >> 20);
-    }
+    // No automatic driver shader-cache deletion: the driver's own cache stays
+    // untouched.
     match (sheet.whole.load(Acquire) != 0, ended.success() || stopped.is_some()) {
         (whole, true) => Ok((whole, names)),
         (_, false) => Err(format!("the process that compiles ended with {ended}")),

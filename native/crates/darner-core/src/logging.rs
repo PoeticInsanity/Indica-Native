@@ -6,7 +6,7 @@
 //! feature can log every level and by default logs the layer's own debug
 //! lines too. Set `DARNER_LOG_FILE` to an absolute path to mirror the same
 //! events to a plain-text file, replacing the previous run's log. If that
-//! file cannot be made, `logs\native.log` beside the program takes its place.
+//! file cannot be made, `<root>\logs\native.log` in the isolated root takes its place.
 //!
 //! # Levels
 //!
@@ -75,17 +75,17 @@ pub fn init() {
         .and_then(|v| EnvFilter::try_new(v).ok())
         .unwrap_or_else(|| EnvFilter::new(DEFAULT));
     let wanted = std::env::var_os("DARNER_LOG_FILE").filter(|path| !path.is_empty()).map(PathBuf::from);
-    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(BESIDE)));
-    let (path, why) = place(wanted, beside);
+    let fallback = crate::paths::Roots::resolve().ok().map(|roots| roots.logs_dir().join(BESIDE));
+    let (path, why) = place(wanted, fallback);
     let _ = subscriber(filter, path.as_deref()).try_init();
     if let Some(why) = why {
         tracing::warn!("the log: it could not be made where it was wanted: {why}");
     }
 }
 
-/// The log's place beside the program, for when the one asked for cannot be had. (Without a log nobody learns why the game did not start: Darner, which
-/// starts it, gives its other output to nobody. One name, so that no more than one lies there. Darner looks for it: `native.rs`, `LOG_BESIDE`.)
-const BESIDE: &str = "logs/native.log";
+/// The fallback log in `<root>\logs` when the requested log cannot be made.
+/// Nothing is written beside the program or under a legacy path.
+const BESIDE: &str = "native.log";
 
 /// Where the log goes, and why it is not where it was wanted.
 fn place(wanted: Option<PathBuf>, beside: Option<PathBuf>) -> (Option<PathBuf>, Option<String>) {
@@ -152,7 +152,7 @@ mod tests {
     }
 
     #[test]
-    fn a_log_that_cannot_be_made_lies_beside_the_program() {
+    fn a_log_that_cannot_be_made_lies_in_the_roots_logs_folder() {
         let dir = Scratch::new("log-beside");
         let (good, bad) = (dir.0.join("play.log"), dir.0.join("not there").join("play.log"));
         let beside = dir.0.join("logs").join("native.log");

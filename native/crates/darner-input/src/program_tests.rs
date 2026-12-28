@@ -221,10 +221,11 @@ fn changed(program: &Program, base: usize) -> Vec<(usize, usize)> {
 #[test]
 #[ignore = "needs the game's program"]
 fn everything_finds_its_place_in_the_program() {
-    let ini = std::env::temp_dir().join(format!("hustler-program-{}.ini", std::process::id()));
+    let root = std::env::temp_dir().join(format!("hustler-program-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
     let this = concat!(module_path!(), "::everything_finds_its_place_in_the_program");
-    if !alone(this, &[("DARNER_MNK", &"1"), ("DARNER_MNK_BINDINGS", &ini), ("DARNER_DS_TRIGGERS", &"1")]) {
-        std::fs::remove_file(ini).unwrap();
+    if !alone(this, &[("DARNER_MNK", &"1"), ("INDICA_ROOT", &root), ("DARNER_DS_TRIGGERS", &"1")]) {
+        let _ = std::fs::remove_dir_all(&root);
         return;
     }
     let program = Program::read();
@@ -282,12 +283,10 @@ fn a_pad_alone_has_the_camera_watched() {
 #[ignore = "needs the game's program"]
 fn truekeys_finds_its_places_in_the_program() {
     let home = std::env::temp_dir().join(format!("hustler-truekeys-{}", std::process::id()));
-    let ini = home.join("bindings.ini");
+    let _ = std::fs::remove_dir_all(&home);
     let this = concat!(module_path!(), "::truekeys_finds_its_places_in_the_program");
-    if !alone(this, &[("DARNER_MNK", &"1"), ("DARNER_MNK_BINDINGS", &ini), ("DARNER_HOME", &home), ("DARNER_PC_CONTROLS", &"truekeys")]) {
-        std::fs::remove_file(home.join("truekeys.ini")).unwrap();
-        std::fs::remove_file(home.join("truekeys-status.txt")).unwrap();
-        std::fs::remove_dir(home).unwrap();
+    if !alone(this, &[("DARNER_MNK", &"1"), ("INDICA_ROOT", &home), ("DARNER_PC_CONTROLS", &"truekeys")]) {
+        let _ = std::fs::remove_dir_all(&home);
         return;
     }
     let program = Program::read();

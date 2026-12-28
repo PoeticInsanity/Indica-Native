@@ -1,4 +1,4 @@
-//! Mouse and keyboard as a pad, from `bindings.ini` (`DARNER_MNK_BINDINGS`,
+//! Mouse and keyboard as a pad, from `<root>\config\bindings.ini` (`DARNER_MNK_BINDINGS` is ignored;
 //! the file's path; unset or a file that does not read: off). Ported from
 //! Darner's `mnk.rs` (v2026.12.04.01): keys and mouse buttons press the
 //! pad's buttons, triggers and left stick as the file binds them; the
@@ -1239,64 +1239,20 @@ struct LiveStore {
     unread: AtomicBool,
 }
 
-/// Resolves an existing `bindings.ini` (env override -> package root -> exe dir ->
-/// `%LOCALAPPDATA%\larp`), or picks where to auto-create one when none exists.
-fn resolve_bindings_path(
-    env_path: Option<PathBuf>,
-    exe_dir: Option<&Path>,
-    local_app_data: Option<&Path>,
-) -> (PathBuf, bool) {
-    if let Some(p) = env_path
-        && !p.as_os_str().is_empty()
-    {
-        let exists = p.is_file();
-        return (p, exists);
-    }
-    let in_bin_dir = exe_dir
-        .and_then(|d| d.file_name())
-        .is_some_and(|n| n.eq_ignore_ascii_case("bin"));
-    let parent_root = if in_bin_dir { exe_dir.and_then(|d| d.parent()) } else { None };
-    let mut candidates: Vec<PathBuf> = Vec::with_capacity(4);
-    if let Some(root) = parent_root {
-        candidates.push(root.join("bindings.ini"));
-    }
-    if let Some(dir) = exe_dir {
-        candidates.push(dir.join("bindings.ini"));
-    }
-    if let Some(lad) = local_app_data {
-        candidates.push(lad.join("darner").join("bindings.ini"));
-    }
-    for cand in &candidates {
-        if cand.is_file() {
-            return (cand.clone(), true);
-        }
-    }
-    // None exist yet: prefer package root if `hustler.exe` lives in `bin\` beside
-    // `options.ini` or `series-x.cmd`, else beside `hustler.exe`, else `%LOCALAPPDATA%\larp`.
-    if let Some(root) = parent_root
-        && (root.join("options.ini").is_file() || root.join("series-x.cmd").is_file())
-    {
-        return (root.join("bindings.ini"), false);
-    }
-    if let Some(dir) = exe_dir {
-        return (dir.join("bindings.ini"), false);
-    }
-    if let Some(lad) = local_app_data {
-        return (lad.join("darner").join("bindings.ini"), false);
-    }
-    (PathBuf::from("bindings.ini"), false)
-}
-
-fn fallback_base() -> Option<PathBuf> {
-    std::env::var_os("DARNER_DATA_DIR")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+/// The one `bindings.ini` under the isolated root's `config` folder.
+/// No env, beside-exe, game-folder or legacy `%LOCALAPPDATA%\darner` path is
+/// consulted.
+fn bindings_file_in(roots: &darner_core::paths::Roots) -> PathBuf {
+    roots.config_dir().join("bindings.ini")
 }
 
 fn configured_path() -> (PathBuf, bool) {
-    let env_path = std::env::var_os("DARNER_MNK_BINDINGS").map(PathBuf::from);
-    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
-    resolve_bindings_path(env_path, exe_dir.as_deref(), fallback_base().as_deref())
+    let path = match darner_core::paths::Roots::resolve() {
+        Ok(roots) => bindings_file_in(&roots),
+        Err(_) => PathBuf::new(),
+    };
+    let exists = !path.as_os_str().is_empty() && path.is_file();
+    (path, exists)
 }
 
 fn controller_prompts(b: &Bindings) -> PromptMode {
@@ -1393,26 +1349,21 @@ fn begin(path: &mut PathBuf, exists: bool) -> std::io::Result<String> {
     if exists {
         return read(path);
     }
-    let elsewhere = fallback_base().map(|base| base.join("darner").join("bindings.ini"));
-    let first = crate::controls_ini::first_bindings(DEFAULT_BINDINGS_INI);
-    let mut why = None;
-    for place in std::iter::once(path.clone()).chain(elsewhere) {
-        match save_first(&place, &first) {
-            Ok(()) => {
-                tracing::info!(file = %place.display(), "mouse and keyboard: created bindings.ini");
-                *path = place;
-                return Ok(first);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                *path = place;
-                return read(path);
-            }
-            Err(e) => why = why.or(Some(e)),
+    // First run uses the embedded defaults only: no legacy observations, no
+    // `controls.ini` conversion and no fallback beside the exe or in Darner's
+    // old folder.
+    let first = DEFAULT_BINDINGS_INI.to_owned();
+    match save_first(path, &first) {
+        Ok(()) => {
+            tracing::info!(file = %path.display(), "mouse and keyboard: created bindings.ini");
+            Ok(first)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read(path),
+        Err(e) => {
+            tracing::warn!(file = %path.display(), "mouse and keyboard: could not create bindings.ini ({e}); its keys are used without it");
+            Ok(first)
         }
     }
-    let why = why.map_or_else(String::new, |e| e.to_string());
-    tracing::warn!(file = %path.display(), "mouse and keyboard: could not create bindings.ini ({why}); its keys are used without it");
-    Ok(first)
 }
 
 /// The lines that are not understood, as they are told to the player.
@@ -3400,21 +3351,25 @@ mod tests {
         assert_eq!(recovered.aim.sensitivity, Some(0.0012));
     }
 
-    /// Has `test` run alone with a `bindings.ini` of its own that is not there yet: its path there, and nothing anywhere else.
+    /// Has `test` run alone with an isolated root whose `config\bindings.ini` is not there yet.
     fn alone_with_bindings(test: &str, watched: bool) -> Option<PathBuf> {
         let (_, name) = test.rsplit_once("::").unwrap();
-        let ini = std::env::temp_dir().join(format!("hustler-{name}-{}.ini", std::process::id()));
-        let mut variables: Vec<(&str, &dyn AsRef<std::ffi::OsStr>)> = vec![("DARNER_MNK", &"1"), ("DARNER_MNK_BINDINGS", &ini)];
+        let root = std::env::temp_dir().join(format!("hustler-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ini = darner_core::paths::Roots::at(&root).unwrap().config_dir().join("bindings.ini");
+        let mut variables: Vec<(&str, &dyn AsRef<std::ffi::OsStr>)> = vec![("DARNER_MNK", &"1"), ("INDICA_ROOT", &root)];
         if !watched {
             variables.push((UNWATCHED, &"1"));
         }
         if crate::alone(test, &variables) {
-            let ini = PathBuf::from(std::env::var_os("DARNER_MNK_BINDINGS").unwrap());
-            assert!(ini.starts_with(std::env::temp_dir()));
+            let root = PathBuf::from(std::env::var_os("INDICA_ROOT").expect("the child's isolated root"));
+            let ini = darner_core::paths::Roots::at(&root).unwrap().config_dir().join("bindings.ini");
+            assert!(ini.starts_with(&root));
             assert_eq!(bindings_path().as_ref(), Some(&ini));
             return Some(ini);
         }
-        std::fs::remove_file(ini).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
         None
     }
 
@@ -3425,15 +3380,16 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt as _;
         const MINE: &str = "MoveUp = Z\nHorn = Qx\nLS = C\n";
         let this = concat!(module_path!(), "::a_file_out_of_reach_is_not_written_over");
-        let ini = std::env::temp_dir().join(format!("hustler-reach-{}.ini", std::process::id()));
-        if !crate::alone(this, &[("DARNER_MNK", &"1"), ("DARNER_MNK_BINDINGS", &ini)]) {
-            for file in [ini.clone(), ini.with_extension("ini.old")] {
-                std::fs::remove_file(file).unwrap();
-            }
+        let root = std::env::temp_dir().join(format!("hustler-reach-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        if !crate::alone(this, &[("DARNER_MNK", &"1"), ("INDICA_ROOT", &root)]) {
+            let _ = std::fs::remove_dir_all(&root);
             return;
         }
-        let ini = PathBuf::from(std::env::var_os("DARNER_MNK_BINDINGS").unwrap());
-        assert!(ini.starts_with(std::env::temp_dir()));
+        let root = PathBuf::from(std::env::var_os("INDICA_ROOT").expect("the child's isolated root"));
+        let ini = darner_core::paths::Roots::at(&root).unwrap().config_dir().join("bindings.ini");
+        assert!(ini.starts_with(&root));
+        std::fs::create_dir_all(ini.parent().unwrap()).unwrap();
         std::fs::write(&ini, MINE).unwrap();
         let held = std::fs::File::options().read(true).share_mode(0).open(&ini).unwrap();
         let forward = || load_bindings().unwrap().axes[5].clone();
@@ -5282,30 +5238,20 @@ mod tests {
         let disabled = parse("Enabled = off\nA = Shift\n").expect("Enabled=off parses");
         assert!(!disabled.enabled);
 
-        // Fallback path resolution checks package root, exe dir, and auto-create target.
+        // `bindings.ini` lives only under `<root>\config`; no beside-exe or
+        // legacy `%LOCALAPPDATA%\darner` fallback is used.
         let tmp = std::env::temp_dir().join(format!("larp-mnk-resolve-{}", std::process::id()));
-        let bin = tmp.join("bin");
-        let lad = tmp.join("lad");
         let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(tmp.join("options.ini"), "frame_rate = 60\n").unwrap();
-        // No bindings.ini anywhere -> chooses package root beside options.ini to auto-create.
-        assert_eq!(
-            resolve_bindings_path(None, Some(&bin), Some(&lad)),
-            (tmp.join("bindings.ini"), false)
-        );
-        // Dropping bindings.ini beside bin\larp.exe (old v2026.12.05 habit) is found automatically.
-        std::fs::write(bin.join("bindings.ini"), "A = Shift\n").unwrap();
-        assert_eq!(
-            resolve_bindings_path(None, Some(&bin), Some(&lad)),
-            (bin.join("bindings.ini"), true)
-        );
-        // Package root bindings.ini takes precedence over bin\bindings.ini.
-        std::fs::write(tmp.join("bindings.ini"), "A = Shift\n").unwrap();
-        assert_eq!(
-            resolve_bindings_path(None, Some(&bin), Some(&lad)),
-            (tmp.join("bindings.ini"), true)
-        );
+        std::fs::create_dir_all(&tmp).unwrap();
+        let roots = darner_core::paths::Roots::at(&tmp).unwrap();
+        assert_eq!(bindings_file_in(&roots), tmp.join("config").join("bindings.ini"));
+        // A stray bindings.ini beside an exe or in old Darner folders is ignored.
+        std::fs::create_dir_all(tmp.join("bin")).unwrap();
+        std::fs::write(tmp.join("bin").join("bindings.ini"), "A = Shift\n").unwrap();
+        std::fs::create_dir_all(tmp.join("darner")).unwrap();
+        std::fs::write(tmp.join("darner").join("bindings.ini"), "A = Shift\n").unwrap();
+        assert_eq!(bindings_file_in(&roots), tmp.join("config").join("bindings.ini"));
+        let _ = std::fs::remove_dir_all(&tmp);
         // Default bindings include IJKL right-stick minigame fallback without polluting R-stick prompts.
         assert_eq!(parsed.axes[6], vec![b'J']);
         assert_eq!(parsed.axes[7], vec![b'L']);

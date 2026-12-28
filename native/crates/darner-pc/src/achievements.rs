@@ -120,10 +120,14 @@ impl Progress {
     }
 }
 
-/// Where Darner has them.
+/// Under the isolated root: `<root>\data\Achievements\progress.txt`.
+fn file_in(roots: &darner_core::paths::Roots) -> PathBuf {
+    roots.data_dir().join("Achievements").join("progress.txt")
+}
+
+/// Where Indica Native keeps them.
 fn file() -> Option<PathBuf> {
-    let local = std::env::var_os("LOCALAPPDATA").filter(|folder| !folder.is_empty())?;
-    Some(PathBuf::from(local).join("darner").join("Achievements").join("progress.txt"))
+    darner_core::paths::Roots::resolve().ok().map(|roots| file_in(&roots))
 }
 
 /// The value of `key` in one of the files of texts, which have one text a line.
@@ -283,6 +287,15 @@ pub(crate) unsafe fn install(base: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_file_is_under_the_isolated_root_data_folder() {
+        let base = std::env::temp_dir().join(format!("hustler-achievements-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let roots = darner_core::paths::Roots::at(&base).unwrap();
+        assert_eq!(file_in(&roots), base.join("data").join("Achievements").join("progress.txt"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn the_file_is_darners() {

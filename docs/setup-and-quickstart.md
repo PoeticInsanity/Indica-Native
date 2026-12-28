@@ -1,6 +1,8 @@
 # Setup, Quick Start & Save Migration Guide
 
-> **Important:** This repository (**Darner**, [`git.gtahub.st/TrustNo1/Darner`](https://git.gtahub.st/TrustNo1/Darner)) contains **only** the open-source `darner.exe` compatibility layer (`GPL-3.0-or-later`). It contains **no** game files, assets, or proprietary SDK DLLs.
+> **Indica Native N2 behavior supersedes older Darner instructions below:** storage is under `%LOCALAPPDATA%\IndicaNative` (`INDICA_ROOT` override for tests); no legacy `%LOCALAPPDATA%\darner` / Indica / game root is read or migrated. Startup does not ask console questions, does not write NVIDIA driver settings or request administrator elevation/restart, does not auto-download SDKs, does not auto-load mods, does not run background preparation after launch, and updates are off. Production `Indica.exe` is GUI-subsystem with no console flash; intentional terminal use attaches to the parent console. TrueKeys by FiveNine is the default keyboard/mouse path with `truekeys.ini` under `<root>\config` (first run uses embedded defaults and never imports `game\truekeys.ini`). Existing legacy docs sections mentioning `darner.exe`, `%LOCALAPPDATA%\darner`, automatic `nv-profile`, startup download offers or moving data folders are historical upstream behavior.
+
+> **Important:** This repository (**Darner**, [`git.gtahub.st/TrustNo1/Darner`](https://git.gtahub.st/TrustNo1/Darner)) contains **only** the open-source compatibility layer (`GPL-3.0-or-later`). It contains **no** game files, assets, or proprietary SDK DLLs.
 
 Playing on Linux through Steam / Proton? See [Linux / Proton](linux-proton.md); this page is for Windows.
 

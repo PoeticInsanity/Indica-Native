@@ -1377,7 +1377,7 @@ mod window {
         // SAFETY: a window of our own class on this thread, with its message loop.
         let made = unsafe {
             let instance = GetModuleHandleW(std::ptr::null());
-            let class = wide("DarnerProfiles");
+            let class = wide("IndicaProfiles");
             let wc = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
                 style: CS_HREDRAW | CS_VREDRAW,
@@ -1389,7 +1389,7 @@ mod window {
                 ..std::mem::zeroed()
             };
             RegisterClassExW(&wc);
-            let title = wide("Darner");
+            let title = wide("Indica Native");
             let hwnd = CreateWindowExW(
                 0,
                 class.as_ptr(),

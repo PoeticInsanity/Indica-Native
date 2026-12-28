@@ -14,7 +14,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
 use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 
 use crate::system::{self, Game};
-use crate::{achievements, advice, engine, impulse, mods, online, panels, player, render, rows, scale, scene, scripthook, session, settings, title, trainer, update_check};
+use crate::{achievements, advice, engine, impulse, online, panels, player, render, rows, scale, scene, scripthook, session, settings, title, trainer};
 
 /// Everything of ours is in place when this comes back: with where the thread goes on, at the engine's own entry point. If the game cannot start, the
 /// process ends here and says why.
@@ -39,13 +39,18 @@ pub fn begin() -> usize {
     system::gone(1)
 }
 
-/// Says it in a window if nobody can read the log.
+/// Says it in a window when nobody can read the log, unless the outer Indica.exe
+/// launcher is already watching this start and will report the same failure
+/// (avoids duplicate dialogs). A game restarted by the menu drops that marker.
 fn tell(why: &str) {
+    if std::env::var_os("DARNER_OUTER_WATCH").is_some() {
+        return;
+    }
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
     // SAFETY: plain calls, with texts that have an end.
     unsafe {
         if GetStdHandle(STD_ERROR_HANDLE).is_null() {
-            let (text, name) = (wide(&format!("The game cannot start: {why}.")), wide("Darner"));
+            let (text, name) = (wide(&format!("The game cannot start: {why}.")), wide("Indica Native"));
             MessageBoxW(std::ptr::null_mut(), text.as_ptr(), name.as_ptr(), MB_OK | MB_ICONERROR);
         }
     }
@@ -135,19 +140,10 @@ fn game(at: &Folders) -> Result<Game, String> {
     })
 }
 
-/// `nv-profile --mb <MiB>`: the menu's row for the driver's store of programs starts the program so, as administrator.
-fn asks_for_room(mut arguments: impl Iterator<Item = String>) -> Option<u32> {
-    let asked = arguments.next()? == "nv-profile" && arguments.next()? == "--mb";
-    arguments.next().filter(|_| asked)?.parse().ok().filter(|mib| [1024, 2048].contains(mib))
-}
-
 /// Where the game begins; nothing: this process is not for playing.
 fn set_up() -> Result<Option<usize>, String> {
-    if let Some(mib) = asks_for_room(std::env::args().skip(1)) {
-        render::keep_room(mib)?;
-        tracing::info!("the driver keeps {mib} MiB for this program's programs from the next start on");
-        return Ok(None);
-    }
+    // The old `nv-profile --mb` administrator write path is disabled in N2:
+    // no automatic driver-profile writes or elevation.
     system::after_the_one_before();
     system::process();
     let own = system::program::own().ok_or("this is not the game's PC program (`darner-native pc-program` makes it)")?;
@@ -182,8 +178,8 @@ fn set_up() -> Result<Option<usize>, String> {
     if !system::program::shows_the_original(&own.info) {
         tracing::warn!("mods: the program shows its own size or sections, not the original's: mods that look for those do nothing");
     }
-    // (Others' changes go into the program as it is, before ours.)
-    mods::load_mods();
+    // Automatic mods/plugin loading is disabled in N2 (root-local mods are
+    // N6-gated). No loader runs before the game starts.
     let image = darner_loader::own_program(own.info, at.game.join(title::PROGRAM)).map_err(said)?;
     let base = image.base();
     // SAFETY: the program of this build, and nothing of it has run.
@@ -215,7 +211,7 @@ fn set_up() -> Result<Option<usize>, String> {
         advice::begins();
         achievements::install(base);
         achievements::pause::install(base);
-        update_check::start();
+        // Updates are off: no update check or network notice at startup.
         // (Only with `DARNER_SCENE`: a test's.)
         scene::install(base, image.info(), &game.temporary);
         system::install(title::BUILD, base, game)?;

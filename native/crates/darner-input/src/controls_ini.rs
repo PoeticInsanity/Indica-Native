@@ -8,14 +8,16 @@ use darner_core::text::read as text_of;
 
 use super::mnk::{key, rewrite, with_lines};
 
-/// The first of these that is there: the file named, the one beside Darner (whose folder has the game's program in one of its own), the one with
-/// the settings.
+/// Root-local `controls.ini` only: `<root>\config\controls.ini`. No env,
+/// beside-exe ancestor, game-folder or legacy Darner data path is consulted.
+pub(crate) fn file_in(roots: &darner_core::paths::Roots) -> PathBuf {
+    roots.config_dir().join("controls.ini")
+}
+
 fn file() -> Option<(PathBuf, String)> {
-    let named = std::env::var_os("DARNER_CONTROLS_INI").filter(|path| !path.is_empty()).map(PathBuf::from);
-    let own = std::env::current_exe().ok();
-    let beside = own.iter().flat_map(|exe| exe.ancestors().skip(1).take(3)).map(|folder| folder.join("controls.ini"));
-    let settings = std::env::var_os("DARNER_DATA_DIR").map(|data| PathBuf::from(data).join("7952987A").join("controls.ini"));
-    named.into_iter().chain(beside).chain(settings).find_map(|path| text_of(&path).ok().map(|text| (path, text)))
+    let roots = darner_core::paths::Roots::resolve().ok()?;
+    let path = file_in(&roots);
+    text_of(&path).ok().map(|text| (path, text))
 }
 
 fn lines(text: &str) -> HashMap<String, String> {
@@ -46,9 +48,10 @@ pub fn kept(name: &str) -> Option<String> {
 pub fn keep(these: &[(&str, &str)]) -> Result<PathBuf, String> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let first = || std::env::var_os("DARNER_DATA_DIR").map(|data| (PathBuf::from(data).join("7952987A").join("controls.ini"), String::new()));
-    let (path, text) = file().or_else(first).ok_or("there is no folder for controls.ini")?;
-    // (Is there a file that could not be read, it is not written over.)
+    let roots = darner_core::paths::Roots::resolve().map_err(|e| e.to_string())?;
+    let path = file_in(&roots);
+    let text = text_of(&path).unwrap_or_default();
+    // (A file that could not be read is not written over.)
     if text.is_empty() && std::fs::metadata(&path).is_ok_and(|file| file.len() > 3) {
         return Err(format!("{} could not be read", path.display()));
     }
@@ -113,14 +116,6 @@ pub fn take_over(darner: &str) -> Result<PathBuf, String> {
     rewrite(|now| taken_over(darner, &with_lines(now, crate::layouts::Layout::Usual.lines())).0)
 }
 
-/// The first `bindings.ini` of a player: `usual`, with the keys they have in Darner.
-pub(crate) fn first_bindings(usual: &str) -> String {
-    let Some((path, darner)) = file() else { return usual.to_owned() };
-    let (text, changed) = taken_over(&darner, usual);
-    tracing::info!(file = %path.display(), changed, "mouse and keyboard: Darner's keys are taken over into the new bindings.ini");
-    text
-}
-
 static SCREENSHOT: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
 
 /// The keys for a screenshot: Darner's, F12 without a line. (Read once, and after [`screenshot_keys_changed`].)
@@ -180,6 +175,17 @@ mod tests {
     fn a_file_without_keys_is_the_classic_layout_as_darner_reads_it() {
         let (text, _) = taken_over("sensitivity = 2\n", USUAL);
         assert_eq!(["Y", "Walk", "QuickThrow", "AimSensitivity"].map(|n| line(&text, n)), ["F, E", "G", "none", "0.00300"]);
+    }
+
+    #[test]
+    fn controls_ini_lives_under_the_root_config_folder_only() {
+        let base = std::env::temp_dir().join(format!("hustler-controls-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let roots = darner_core::paths::Roots::at(base.join("root")).unwrap();
+        let path = file_in(&roots);
+        assert_eq!(path, base.join("root").join("config").join("controls.ini"));
+        let low = path.to_string_lossy().to_ascii_lowercase();
+        assert!(!low.contains("darner") && !low.contains("game"));
     }
 
     #[test]

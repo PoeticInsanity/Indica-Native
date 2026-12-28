@@ -31,9 +31,10 @@ fn of(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-/// The Darner folder: `darner.exe` sets `DARNER_HOME` where the player has moved it.
+/// Explicit fetches live under the isolated root's `downloads` folder only:
+/// no `DARNER_HOME`, `%LOCALAPPDATA%\darner` or beside-exe fallback.
 pub(in super::super) fn home() -> Option<PathBuf> {
-    of("DARNER_HOME").or_else(|| Some(of("LOCALAPPDATA")?.join("darner")))
+    darner_core::paths::Roots::resolve().ok().map(|roots| roots.downloads_dir())
 }
 
 pub(super) fn places(home: Option<&Path>) -> Vec<Place> {

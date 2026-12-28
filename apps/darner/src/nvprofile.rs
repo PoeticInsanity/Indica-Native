@@ -500,8 +500,14 @@ pub fn status(extra: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `exes`: names, or full paths.
-pub fn install(mb: u32, exes: &[String]) -> Result<()> {
+/// `exes`: names, or full paths. Writing is disabled in Indica Native N2:
+/// explicit read-only `status` is the only driver-profile command retained.
+pub fn install(_mb: u32, _exes: &[String]) -> Result<()> {
+    bail!("writing NVIDIA driver profiles is disabled in Indica Native N2 (read-only status only)")
+}
+
+#[allow(dead_code)]
+fn install_legacy(mb: u32, exes: &[String]) -> Result<()> {
     if !SIZES_MB.contains(&mb) {
         bail!("--mb {mb}: use 1024 or 2048");
     }
@@ -559,7 +565,13 @@ fn path_profile_to_set<H: PartialEq>(
     Ok(profile_of(path)?.filter(|(handle, _)| !set.contains(handle)))
 }
 
+/// Writing is disabled in Indica Native N2: no profile deletion.
 pub fn remove() -> Result<()> {
+    bail!("removing NVIDIA driver profiles is disabled in Indica Native N2 (read-only status only)")
+}
+
+#[allow(dead_code)]
+fn remove_legacy() -> Result<()> {
     let drs = Drs::open()?;
     let mut removed = Vec::new();
     if let Some(handle) = drs.find_profile(PROFILE)? {

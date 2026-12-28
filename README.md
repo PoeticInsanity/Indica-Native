@@ -19,10 +19,16 @@ Darner makes a Windows program from an Xbox Series title, on your PC, from files
 | [FAQ](docs/faq.md) | Common questions |
 | [Switches](docs/environment-variables.md) | Every `darner.exe` command and `DARNER_*` switch |
 
-## Folders
+## Folders (Indica Native N2)
 
-- Saves and settings: `%LOCALAPPDATA%\darner\data` (the same place as earlier Darner builds, so saves carry over).
-- Caches: `%LOCALAPPDATA%\darner\cache-next`. This is not `cache`, because earlier Darner builds keep other formats there.
+- One isolated production root: **`%LOCALAPPDATA%\IndicaNative`**. Tests/review use an absolute `INDICA_ROOT`; no legacy, shared or game root is read or written.
+- Layout under the root: `data\` (title `settings.ini`, saves, profiles, trainer), `cache\` (pipelines, derived data), `runtime\native\` (extracted host, packs, D3D12 runtime, compatibility models), `logs\`, `config\` (`truekeys.ini`/status/logs/backups, `bindings.ini`, `controls.ini`, keybind presets), `downloads\` (explicit SDK fetches only), `exports\` (save share), `screenshots\`, and reserved `mods\`/`plugins\kserosene\`.
+- Legacy storage variables (`DARNER_HOME`, `DARNER_DATA_DIR`, `DARNER_CACHE_DIR`, `DARNER_PIPELINE_CACHE_DIR`, `DARNER_CONTROLS_INI`, `DARNER_MNK_BINDINGS`, folder picks/moves) are ignored. `%LOCALAPPDATA%\Indica`, `%APPDATA%\Indica`, `%LOCALAPPDATA%\darner`, Coroq/Sativa/larp and game folders are never used for storage.
+- The only beside-exe write is the loader-required `D3D12\` folder beside `Indica.exe` (D3D12Core.dll and its license) when necessary; all other runtime/data is under the root. `DARNER_GAME_DIR` is a read-only game input.
+- Production `Indica.exe` is Windows GUI-subsystem: no console window or transient helper flashes in normal desktop/Steam launch; intentional terminal launches attach to the existing parent console, and failures with no console use an actionable dialog plus file diagnostics.
+- Updates are off; no automatic NVIDIA driver-profile/power writes, UAC/elevation, driver-cache deletion, SDK offer/download, mod loading or background `native-later` process runs at startup.
+- TrueKeys by FiveNine is the default keyboard/mouse path with its files under `<root>\config`; first run uses embedded defaults and never imports `game\truekeys.ini` or legacy folders. FiveNine credit is retained in `NOTICE.md`, `native/truekeys/README.md`, `native/truekeys/THIRD-PARTY.md` and `native/Cargo.toml`.
+- Exact `Indica.exe` packaging filename is mapped in N10; internal Cargo target naming still outputs `darner.exe` for offline testing.
 
 ## Building from Source
 

@@ -467,6 +467,10 @@ mod tests {
     /// A copy of `original` as [`make`] writes it, mapped by Windows (which runs none of it), shown to `look` with its base.
     fn mapped(original: &[u8], look: impl FnOnce(windows_sys::Win32::Foundation::HMODULE)) {
         let made = make(original, [7; 32], "Seven (d7)", &windows_has).unwrap();
+        // The generated host keeps the original game's PE subsystem (a GUI
+        // host copies its headers untouched; this guards against regressions).
+        let subsystem = |bytes: &[u8]| read_u16(bytes, layout::optional_header_offset(bytes).unwrap() + 68);
+        assert_eq!(subsystem(&made.bytes), subsystem(original), "generated host must preserve the original subsystem");
         println!("from Windows {}, from us {}", made.from_windows, made.from_us);
         assert!(made.from_windows > 0);
         let path = std::env::temp_dir().join(format!("hustler-program-{}.exe", std::process::id()));

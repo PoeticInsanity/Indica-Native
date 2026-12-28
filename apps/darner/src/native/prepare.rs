@@ -4,12 +4,10 @@
 //! How far it is stands in a page of memory it shares with the process that started it ([`Sheet`]), here with `darner native-prepare`, which prints
 //! it for the window. Whoever ends that, ends the compiling: what is made is kept, and the next time goes on there.
 //!
-//! **Behind the game and not beside it**: the files of what is kept have one writer, so a game that runs beside the compiling would keep nothing. After
-//! "Play now", and after a first session that had no list of pipelines yet (before that one only what needs no list is made), `darner native-later` therefore waits until the game is closed, goes on at idle priority without a window, and gives way to the next
-//! start ([`stop_later`]).
+//! N2 removes the background `native-later` process and its lock/stop files:
+//! all preparation happens before the direct launch, or is deferred to the
+//! next direct start. No background app keeps working after launch.
 
-use std::fs::{File, OpenOptions};
-use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -28,9 +26,6 @@ use crate::preload_ui::{STEPS_DONE, step_line};
 
 /// Says for which card, driver, runtime and programs everything was made.
 const DONE: &str = "prepared.txt";
-/// Held open by the process that makes the rest behind the game, and the file that asks it to stop.
-const LOCK: &str = "preparing.lock";
-const STOP: &str = "preparing.stop";
 /// The pipelines this driver's compiler crashes on, in the cache: a line that says for which card and driver, and one for each.
 const BROKEN: &str = "pipelines/pc/broken.txt";
 /// The lists of the engine's pipelines in the cache: what the native program saw it create, and Darner.
@@ -47,7 +42,6 @@ const SILENT: Duration = Duration::from_secs(120);
 const LOOK: Duration = Duration::from_millis(200);
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const IDLE_PRIORITY_CLASS: u32 = 0x40;
 
 /// What the pipelines are made for.
 fn name(card: &str, folder: &Path) -> String {
@@ -140,28 +134,10 @@ impl Job {
         Ok(if over { 0 } else { NOT_ALL })
     }
 
-    /// `darner native-later`.
+    /// N2: the background `native-later` job is retired. Preparation never
+    /// continues behind the game or after it exits.
     pub(super) fn behind_the_game(&self) -> Result<i32> {
-        // (Another one waits already.)
-        let Some(_lock) = held(&self.folder().join(LOCK)) else { return Ok(0) };
-        let stop = self.folder().join(STOP);
-        let _ = std::fs::remove_file(&stop);
-        // The game may start itself again: it is closed when nothing has run for a while.
-        let mut closed = None::<Instant>;
-        while closed.is_none_or(|since| since.elapsed() < Duration::from_secs(10)) {
-            if stop.exists() {
-                return Ok(0);
-            }
-            closed = if super::runs(&self.program) { None } else { closed.or_else(|| Some(Instant::now())) };
-            std::thread::sleep(Duration::from_secs(1));
-        }
-        // (`DARNER_GAME_DIR`: as the game's program was given it.)
-        let game = PathBuf::from(std::env::var_os("DARNER_GAME_DIR").unwrap_or_default()).join(super::GAME);
-        super::list(self.folder(), &game, &crate::pipeline_list::lists_in(&self.cache.join("pipelines")));
-        if !self.has_list() || self.no_room().is_some() {
-            return Ok(NOT_ALL);
-        }
-        Ok(if self.compile(IDLE_PRIORITY_CLASS, &|_| !stop.exists())? { 0 } else { NOT_ALL })
+        bail!("background native-later preparation is disabled in Indica Native N2")
     }
 
     /// Has everything compiled that is missing; whether nothing is, afterwards, which is written down then.
@@ -172,9 +148,8 @@ impl Job {
             other.env("DARNER_LOG_FILE", log);
         }
         other.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW | priority);
+
         let of = format!("{} {}", name(&self.card, self.folder()), self.lists().sum::<u64>());
-        // (What an earlier one left there is not this one's.)
-        let _ = std::fs::remove_file(self.folder().join(super::LOG_BESIDE));
         let (crashes, came) = with_sheet(other, look);
         if crashes > 0 {
             for line in broken(&std::fs::read_to_string(self.cache.join(BROKEN)).unwrap_or_default()) {
@@ -203,33 +178,6 @@ fn broken(list: &str) -> Vec<String> {
     }
     let first = format!("native         {} pipelines are left out, because this driver's compiler crashes on them:", all.len());
     [first].into_iter().chain(all.iter().take(TOLD).map(|line| format!("native         left out: {line}"))).collect()
-}
-
-/// Without a window, and with a life of its own.
-pub(super) fn alone(other: &mut Command) -> &mut Command {
-    other.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
-}
-
-/// The file, open for nobody else until it is dropped.
-fn held(file: &Path) -> Option<File> {
-    OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(file).ok()
-}
-
-/// Has the process that works behind the last game stop, if there is one, and waits for it.
-pub(super) fn stop_later(folder: &Path) {
-    let (lock, stop) = (folder.join(LOCK), folder.join(STOP));
-    if !lock.exists() || held(&lock).is_some() {
-        return;
-    }
-    println!("native         pipelines are being made in the background: that stops now");
-    if std::fs::write(&stop, b"").is_err() {
-        return;
-    }
-    let began = Instant::now();
-    while held(&lock).is_none() && began.elapsed() < PATIENCE + Duration::from_secs(5) {
-        std::thread::sleep(LOOK);
-    }
-    let _ = std::fs::remove_file(&stop);
 }
 
 // ---- What the two processes tell each other ----------------------------------------------------------------------------------------------
@@ -436,7 +384,7 @@ mod tests {
     fn a_job_comes_through_the_command_line() {
         for log in [None, Some(PathBuf::from("C:/logs/a b.log"))] {
             let job = Job { log, ..job(Path::new("C:/games")) };
-            let given: Vec<_> = job.command("native-later").unwrap().get_args().skip(1).map(PathBuf::from).collect();
+            let given: Vec<_> = job.command("native-prepare").unwrap().get_args().skip(1).map(PathBuf::from).collect();
             assert_eq!(Job::read(&given).unwrap(), job);
         }
         assert!(Job::read(&[]).is_err());
@@ -564,21 +512,9 @@ mod tests {
     }
 
     #[test]
-    fn the_next_start_has_the_one_in_the_background_stop() {
+    fn background_native_later_is_retired() {
         let at = Scratch::new("later");
-        let folder = at.0.clone();
-        stop_later(&folder);
-        let lock = held(&folder.join(LOCK)).unwrap();
-        assert!(held(&folder.join(LOCK)).is_none());
-        let stop = folder.join(STOP);
-        let other = std::thread::spawn(move || {
-            while !stop.exists() {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            drop(lock);
-        });
-        stop_later(&folder);
-        other.join().unwrap();
-        assert!(held(&folder.join(LOCK)).is_some() && !folder.join(STOP).exists());
+        let job = job(&at.0);
+        assert!(job.behind_the_game().is_err());
     }
 }

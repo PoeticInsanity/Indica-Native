@@ -12,9 +12,8 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-/// The start of the play logs' names (old Darner's name, so zips and
-/// players' habits find them where they did).
-const PREFIX: &str = "darner-play-";
+/// The start of the play logs' names.
+const PREFIX: &str = "indica-play-";
 /// How many play logs are kept. (A native start writes two, and one more for each restart from its menu.)
 const KEEP: usize = 24;
 
@@ -27,8 +26,8 @@ pub(crate) unsafe fn start() -> Result<PathBuf, String> {
     if std::env::var("DARNER_PLAY_LOG").is_ok_and(|v| v.trim() == "0") {
         return Err("off (DARNER_PLAY_LOG=0)".into());
     }
-    let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("logs")));
-    let places: Vec<PathBuf> = darner_core::folders::home().map(|h| h.join("logs")).into_iter().chain(beside).collect();
+    let roots = darner_core::paths::Roots::resolve().map_err(|e| format!("no isolated root for the play log: {e}"))?;
+    let places: Vec<PathBuf> = vec![roots.logs_dir()];
     let (path, file) = open_first(&places)?;
     // SAFETY: the caller's.
     if unsafe { tee(file) } { Ok(path) } else { Err("the console's output could not be taken".into()) }
@@ -228,6 +227,16 @@ mod tests {
             recorded += usize::from(log.contains(MESSAGE));
         }
         assert_eq!(recorded, 6);
+    }
+
+    #[test]
+    fn play_logs_live_only_under_the_isolated_root_logs_folder() {
+        let base = std::env::temp_dir().join(format!("darner-play-log-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let roots = darner_core::paths::Roots::at(&base).unwrap();
+        assert_eq!(roots.logs_dir(), base.join("logs"));
+        let low = roots.logs_dir().to_string_lossy().to_ascii_lowercase();
+        assert!(!low.ends_with("darner\\logs") && !low.contains("\\darner\\"));
     }
 
     #[test]

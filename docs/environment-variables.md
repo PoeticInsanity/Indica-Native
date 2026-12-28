@@ -1,5 +1,7 @@
 # CLI Commands & Environment Variables Reference
 
+> **Indica Native N2 behavior:** storage is selected only by the absolute `INDICA_ROOT` test override or the default `%LOCALAPPDATA%\IndicaNative`. Legacy storage variables (`DARNER_HOME`, `DARNER_DATA_DIR`, `DARNER_CACHE_DIR`, `DARNER_PIPELINE_CACHE_DIR`, `DARNER_CONTROLS_INI`, `DARNER_MNK_BINDINGS`, `MOVE_*`, `*_PICKED`) are ignored. `Indica.exe config` shows the isolated root paths and the read-only `DARNER_GAME_DIR`. Updates are off; no automatic SDK startup offer/download, no automatic NVIDIA driver-profile writes/UAC/relaunch, no automatic driver-cache deletion, no automatic mod loading, no background `native-later` preparation, and no extra Play step. Explicit `get-dlss`/`get-fsr`/`get-xess` fetch only under `<root>\downloads`; explicit `nv-profile` is read-only status (write/remove disabled). TrueKeys files live under `<root>\config`; legacy/game-folder first-run imports are removed. F1 folder move-copy pickers are retired. `native\` runtime files are under `<root>\runtime\native`. Older sections below describing legacy paths, offers, updates, mods or folder moves are historical upstream Darner behavior.
+
 ---
 
 ## 1. CLI Subcommands (`darner.exe`)

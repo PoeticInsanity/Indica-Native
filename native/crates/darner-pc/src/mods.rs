@@ -145,11 +145,13 @@ fn unlocker_places(named: Option<PathBuf>, home: Option<&Path>, program: Option<
     folders.flat_map(|f| [f.join("winmm.dll"), f.join("MFGUnlocker.dll")]).chain(program.map(|p| p.join("winmm.dll"))).collect()
 }
 
-/// The same for this player.
+/// The same for this player: only an explicit path or the reserved
+/// root-local `mods` folder. Legacy `%LOCALAPPDATA%\darner` and beside-exe
+/// folders are not scanned.
 fn places_of_unlocker() -> Vec<PathBuf> {
     let of = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let home = of("DARNER_HOME").or_else(|| Some(of("LOCALAPPDATA")?.join("darner")));
-    unlocker_places(of("DARNER_MFG_UNLOCKER_DLL"), home.as_deref(), darners_folder().as_deref())
+    let local = darner_core::paths::Roots::resolve().ok().map(|roots| roots.mods_dir());
+    unlocker_places(of("DARNER_MFG_UNLOCKER_DLL"), local.as_deref(), None)
 }
 
 /// That library, if the player has it.
@@ -181,19 +183,11 @@ pub(crate) fn load_unlocker(dll: &Path) {
     }
 }
 
-/// The folders mods are read from, in order, each once: `named` (`DARNER_MODS_DIR`); those Darner reads (`mods` in the folder above `darner.exe`'s,
-/// beside it, and in `%LOCALAPPDATA%\darner`); and `mods` beside this program, whose folder is `program`.
-fn dirs_of(named: Option<PathBuf>, program: Option<&Path>, local: Option<&Path>) -> Vec<PathBuf> {
-    let darner = program.and_then(darners);
-    let beside = [darner.and_then(Path::parent), darner].into_iter().flatten().map(|dir| dir.join("mods"));
-    let local = local.map(|dir| dir.join("darner").join("mods"));
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    for dir in named.into_iter().chain(beside).chain(local).chain(program.map(|dir| dir.join("mods"))) {
-        if !dirs.contains(&dir) {
-            dirs.push(dir);
-        }
-    }
-    dirs
+/// N2: automatic mod loading is disabled and legacy/install-adjacent scan
+/// folders are retired. Root-local mods are reserved for N6 and never
+/// enumerated here.
+fn dirs_of(_named: Option<PathBuf>, _program: Option<&Path>, _local: Option<&Path>) -> Vec<PathBuf> {
+    Vec::new()
 }
 
 /// The names of Windows' libraries under which mods' loaders lie beside `darner.exe`: Windows takes them for that program, and the title is not in it.
@@ -227,58 +221,11 @@ fn misplaced(program: &Path, is_file: impl Fn(&Path) -> bool) -> Vec<&'static st
     NOT_FROM_THERE.into_iter().filter(|name| is_file(&above.join(name)) && !is_file(&program.join(name))).collect()
 }
 
-/// Loads the [`PROXIES`], then the `.dll` and `.asi` mods ([`dirs_of`], [`load_folders`]), the mods unless `DARNER_NO_MODS=1`.
+/// N2: automatic mod/plugin loading is disabled by default. No proxy, `.dll`
+/// or `.asi` file is scanned or loaded at startup; root-local optional mods
+/// remain N6-gated.
 pub fn load_mods() {
-    let program = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned()));
-    let folder = |variable: &str| std::env::var_os(variable).filter(|value| !value.is_empty()).map(PathBuf::from);
-    let darners = program.as_deref().and_then(darners).map(Path::to_owned);
-    let _name = host_name::apply(darners.as_deref());
-    if let Some(program) = &program {
-        load_proxies(program);
-        let misplaced = misplaced(program, Path::is_file);
-        if !misplaced.is_empty() {
-            tracing::warn!("mods: {} beside darner.exe: the game does not load it from there, it runs from the folder native", misplaced.join(", "));
-        }
-    }
-    if std::env::var("DARNER_NO_MODS").is_ok_and(|v| v.trim() == "1") {
-        tracing::info!("mods: off (DARNER_NO_MODS=1)");
-        return;
-    }
-    let dirs = dirs_of(folder("DARNER_MODS_DIR"), program.as_deref(), folder("LOCALAPPDATA").as_deref());
-    let there: Vec<String> = dirs.iter().filter(|dir| dir.is_dir()).map(|dir| dir.display().to_string()).collect();
-    tracing::info!("mods: folders read: {}", if there.is_empty() { "none is there".to_owned() } else { there.join(", ") });
-    // (Files a mod names without a folder are beside `darner.exe` too, where a start without this program looks for them. Nothing of ours is named so.)
-    if let Some(darners) = darners.filter(|_| !there.is_empty())
-        && let Err(e) = std::env::set_current_dir(&darners)
-    {
-        tracing::warn!("mods: {} cannot be the current folder: {e}", darners.display());
-    }
-    let folders: Vec<Vec<PathBuf>> = dirs
-        .iter()
-        .filter_map(|dir| std::fs::read_dir(dir).ok())
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.is_file() && (has_ext(p, "dll") || has_ext(p, "asi")))
-                .collect()
-        })
-        .collect();
-    load_folders(folders, load_library, |event| match event {
-        ModEvent::Loaded(dll) => {
-            let name = file_stem(&dll);
-            tracing::info!(mod_name = %name, path = %dll.display(), "mod loaded");
-        }
-        ModEvent::Failed(dll, code) => {
-            let name = file_stem(&dll);
-            tracing::warn!(mod_name = %name, path = %dll.display(), error = code, "mod failed to load");
-        }
-        ModEvent::LeftToHost { asi, host } => {
-            let name = file_stem(&asi);
-            tracing::info!(mod_name = %name, path = %asi.display(), host = %host.display(), "mod left to its plugin host");
-        }
-    });
-    file_reads::look();
+    tracing::info!("mods: automatic loading is disabled in Indica Native (N2; optional mods are N6-gated)");
 }
 
 #[cfg(test)]
@@ -287,13 +234,10 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[test]
-    fn the_folders_are_darners_wherever_this_program_lies() {
+    fn automatic_mod_folders_are_not_scanned() {
         let local = Path::new("L");
-        let below = dirs_of(None, Some(Path::new("root/bin/native")), Some(local));
-        assert_eq!(below, ["root/mods", "root/bin/mods", "L/darner/mods", "root/bin/native/mods"].map(PathBuf::from));
-        // Where `darner.exe` would be: beside it is its own, once.
-        let beside = dirs_of(Some("mine".into()), Some(Path::new("root/bin")), Some(local));
-        assert_eq!(beside, ["mine", "root/mods", "root/bin/mods", "L/darner/mods"].map(PathBuf::from));
+        assert!(dirs_of(None, Some(Path::new("root/bin/native")), Some(local)).is_empty());
+        assert!(dirs_of(Some("mine".into()), Some(Path::new("root/bin")), Some(local)).is_empty());
         assert!(dirs_of(None, None, None).is_empty());
     }
 
