@@ -37,8 +37,7 @@ fn plays(asked: Option<&str>, off: bool) -> bool {
 }
 
 fn folder() -> Option<PathBuf> {
-    let named = std::env::var_os("DARNER_HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
-    named.or_else(|| Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("darner")))
+    darner_core::paths::Roots::resolve().ok().map(|roots| roots.truekeys_dir())
 }
 
 /// The player's file.
@@ -46,18 +45,16 @@ pub fn file() -> Option<PathBuf> {
     folder().map(|folder| folder.join(FILE))
 }
 
-/// The first file: the one the player has beside the game from TrueKeys itself, or the usual one, in which the camera turns as it did with Darner's
-/// controls where those were played with (`before`: radians for a count, up and down swapped).
-fn first(beside: Option<String>, before: Option<(f32, bool)>) -> String {
-    if let Some(theirs) = beside {
-        return theirs;
-    }
+/// The first root-local file: embedded usual keys, carrying over only the
+/// camera feel of an existing root-local `bindings.ini` (never a game-folder
+/// or legacy `truekeys.ini`).
+fn first(before: Option<(f32, bool)>) -> String {
     let Some((radians, inverted)) = before else { return USUAL.to_owned() };
     let text = with(USUAL, "sensitivity", &format!("{:.2}", (radians / RADIANS).clamp(0.05, 20.0)));
     if inverted { with(&text, "invert_y", "true") } else { text }
 }
 
-fn begin(game: &Path) -> std::io::Result<()> {
+fn begin() -> std::io::Result<()> {
     let Some(file) = file() else { return Ok(()) };
     if file.exists() {
         let theirs = text_of(&file)?;
@@ -89,9 +86,11 @@ fn begin(game: &Path) -> std::io::Result<()> {
         }
         return Ok(());
     }
-    let beside = text_of(&game.join(FILE)).ok();
-    tracing::info!(file = %file.display(), taken_over = beside.is_some(), "keyboard and mouse: truekeys.ini is made");
-    crate::mnk::save_first(&file, &first(beside, crate::mnk::look_before()))
+    // First run uses only the embedded defaults (plus root-local bindings
+    // feel, if present). A `truekeys.ini` in the game folder is never read or
+    // imported.
+    tracing::info!(file = %file.display(), "keyboard and mouse: truekeys.ini is made");
+    crate::mnk::save_first(&file, &first(crate::mnk::look_before()))
 }
 
 /// The lines of a file that set something, but for those about the mouse: section, name, and what it says.
@@ -340,11 +339,11 @@ static CAMERA: truekeys_controls::darner_camera::Camera = truekeys_controls::dar
 ///
 /// # Safety
 /// `base` is where the program of this build is mapped, and nothing of it runs yet.
-pub(crate) unsafe fn install(base: usize, game: &Path) {
+pub(crate) unsafe fn install(base: usize, _game: &Path) {
     if !on() {
         return;
     }
-    if let Err(e) = begin(game) {
+    if let Err(e) = begin() {
         tracing::warn!("keyboard and mouse: truekeys.ini could not be made ({e}); TrueKeys plays with its usual keys");
     }
     let theirs = file().and_then(|file| text_of(&file).ok());
@@ -580,10 +579,21 @@ mod tests {
     }
 
     #[test]
-    fn the_first_file_is_the_players_own_or_turns_as_before() {
-        assert_eq!(first(None, None), USUAL);
-        assert_eq!(first(Some("theirs".into()), Some((0.0015, true))), "theirs");
-        let text = first(None, Some((0.0014, true)));
+    fn the_first_file_is_the_embedded_usual_or_turns_as_the_root_local_bindings_did() {
+        assert_eq!(first(None), USUAL);
+        let text = first(Some((0.0014, true)));
         assert_eq!((value(&text, "sensitivity"), value(&text, "invert_y")), (Some("2.00"), Some("true")));
+    }
+
+    #[test]
+    fn truekeys_files_are_under_the_root_config_folder_and_not_legacy_or_game_paths() {
+        let base = std::env::temp_dir().join(format!("hustler-truekeys-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let roots = darner_core::paths::Roots::at(base.join("root")).unwrap();
+        let folder = roots.truekeys_dir();
+        assert_eq!(folder, base.join("root").join("config"));
+        assert_eq!(folder.join(FILE), base.join("root").join("config").join("truekeys.ini"));
+        assert!(!folder.to_string_lossy().to_ascii_lowercase().contains("darner"));
+        assert!(!folder.to_string_lossy().to_ascii_lowercase().contains("game"));
     }
 }

@@ -625,14 +625,8 @@ fn log_dirs(home: Option<&Path>, root: &Path, bin_dir: &Path) -> Vec<(PathBuf, &
 /// (`folders.txt`; zip-logs moves nothing, so it reads the pick without applying it), else
 /// `%LOCALAPPDATA%\darner`.
 fn darner_home() -> Option<PathBuf> {
-    if let Some(home) = std::env::var_os(darner_core::folders::HOME).filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(home));
-    }
-    let lines = darner_core::folders::read();
-    darner_core::folders::value(&lines, darner_core::folders::HOME)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(darner_core::folders::default_home)
+    // Only the isolated root; legacy folders.txt and DARNER_HOME are ignored.
+    darner_core::folders::default_home()
 }
 
 fn add_logs(entries: &mut Vec<(String, Vec<u8>)>, home: Option<&Path>, root: &Path, bin_dir: &Path) {
@@ -683,52 +677,33 @@ fn add_keys(entries: &mut Vec<(String, Vec<u8>)>, home: &Path) {
 }
 
 pub fn run() -> Result<()> {
-    let exe = std::env::current_exe().context("locating darner.exe")?;
-    let bin_dir = exe.parent().unwrap_or_else(|| Path::new("."));
-    let root = bin_dir.parent().unwrap_or(bin_dir);
-
+    let roots = darner_core::paths::Roots::resolve()?;
     let mut entries = Vec::new();
-    // The play logs are under the Darner folder (`play_log::start`), not beside the exe: without
-    // it the zip had no log at all for a game run from its own folder (2026-12-11).
-    let home = darner_home();
-    add_logs(&mut entries, home.as_deref(), root, bin_dir);
-    let mut add_file = |zip_name: String, path: &Path| add_text_file(&mut entries, zip_name, path);
-
-    // 2. options.ini & controls.ini, and the package's build note
-    for name in ["options.ini", "BUILD.txt"] {
-        let path = root.join(name);
-        if path.is_file() {
-            add_file(name.to_owned(), &path);
+    let logs = roots.logs_dir();
+    if let Ok(rd) = fs::read_dir(&logs) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_file() && is_log_text(&p) {
+                if let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) {
+                    add_text_file(&mut entries, format!("logs/{name}"), &p);
+                }
+            }
         }
     }
-    let explicit = std::env::var("DARNER_CONTROLS_INI").ok();
-    if let Some(controls) = controls_file(explicit.as_deref(), root, bin_dir, std::env::current_dir().ok().as_deref()) {
+    let mut add_file = |zip_name: String, path: &Path| add_text_file(&mut entries, zip_name, path);
+    let controls = roots.config_dir().join("controls.ini");
+    if controls.is_file() {
         add_file("controls.ini".to_owned(), &controls);
     }
-    if let Some(home) = home.as_deref() {
-        add_keys(&mut entries, home);
-    }
-
-    // 3. data\*\crashes.log, settings.ini, menu_style.ini & trainer.ini
-    let configured = darner_core::Config::load().ok().map(|c| c.data_dir);
-    let env_set = std::env::var_os("DARNER_DATA_DIR").is_some_and(|v| !v.is_empty());
-    for (prefix, data_dir) in data_dirs(configured, env_set, root) {
-        add_title_files(&mut entries, prefix, &data_dir);
-    }
-
-    // 4. the text files beside the compiled pipelines
-    let cache = darner_core::Config::load().ok().map(|c| c.cache_dir);
-    let explicit = std::env::var("DARNER_PIPELINE_CACHE_DIR").ok();
-    add_pipeline_notes(&mut entries, &pipeline_dirs(explicit.as_deref(), cache.as_deref(), root));
+    add_keys(&mut entries, &roots.config_dir());
+    add_title_files(&mut entries, "data", &roots.data_dir());
+    add_pipeline_notes(&mut entries, &[roots.cache_dir().join("pipelines")]);
 
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let out_dir = if root.join("logs").is_dir() {
-        root.join("logs")
-    } else {
-        root.to_path_buf()
-    };
+    fs::create_dir_all(&logs)?;
+    let out_dir = logs;
     let zip_path = write_zip_unique(&out_dir, stamp, &entries)?;
 
     for (name, _) in &entries {

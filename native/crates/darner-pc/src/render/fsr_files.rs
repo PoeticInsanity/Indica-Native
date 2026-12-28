@@ -1,14 +1,14 @@
 //! Where AMD's files for FSR are looked for, which the player has: this program brings none.
 //!
-//! In this order: the folder `DARNER_FSR_PATH` names; `fsr` beside this program; `fsr` beside `darner.exe`, which is one folder above `native`,
-//! where it puts this program; and the folder `darner get-fsr` fills, once every file of that is there. The first with what it takes is it.
+//! In this order: the folder `DARNER_FSR_PATH` names; `fsr` beside this program; `fsr` beside `Indica.exe`, which is one folder above `runtime\native`,
+//! where it puts this program; and the folder `Indica.exe get-fsr` fills under `<root>\downloads`, once every file of that is there. The first with what it takes is it.
 use std::path::{Path, PathBuf};
 
 use super::{LIBRARY, UPSCALER, generated::PART};
 
 /// What it takes to make a picture larger.
 const USED: [&str; 2] = [LIBRARY, UPSCALER];
-/// What `darner get-fsr` fetches: only with all of them did it come to its end.
+/// What `Indica.exe get-fsr` fetches: only with all of them did it come to its end.
 const FETCHED: [&str; 3] = [LIBRARY, UPSCALER, PART];
 
 /// Where Intel's for its frame generation are looked for: the same places, by other names.
@@ -16,7 +16,7 @@ pub(in super::super) fn places_of_intels(home: Option<&Path>) -> Vec<Place> {
     use super::super::xess::{LATENCY, PART};
     const FILES: [&str; 2] = [PART, LATENCY];
     let program = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from));
-    let fetched = Place { what: "what darner get-xess fetches", folder: home.map(|h| h.join("intel-xess")), files: &FILES };
+    let fetched = Place { what: "what Indica.exe get-xess fetches", folder: home.map(|h| h.join("intel-xess")), files: &FILES };
     beside(Place { what: "DARNER_XESS_PATH", folder: of("DARNER_XESS_PATH"), files: &FILES }, "xess", program.as_deref(), fetched)
 }
 
@@ -31,9 +31,10 @@ fn of(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-/// The Darner folder: `darner.exe` sets `DARNER_HOME` where the player has moved it.
+/// Explicit fetches live under the isolated root's `downloads` folder only:
+/// no `DARNER_HOME`, `%LOCALAPPDATA%\darner` or beside-exe fallback.
 pub(in super::super) fn home() -> Option<PathBuf> {
-    of("DARNER_HOME").or_else(|| Some(of("LOCALAPPDATA")?.join("darner")))
+    darner_core::paths::Roots::resolve().ok().map(|roots| roots.downloads_dir())
 }
 
 pub(super) fn places(home: Option<&Path>) -> Vec<Place> {
@@ -42,17 +43,17 @@ pub(super) fn places(home: Option<&Path>) -> Vec<Place> {
 }
 
 fn all(named: Option<PathBuf>, program: Option<&Path>, home: Option<&Path>) -> Vec<Place> {
-    let fetched = Place { what: "what darner get-fsr fetches", folder: home.map(|h| h.join("amd-fidelityfx")), files: &FETCHED };
+    let fetched = Place { what: "what Indica.exe get-fsr fetches", folder: home.map(|h| h.join("amd-fidelityfx")), files: &FETCHED };
     beside(Place { what: "DARNER_FSR_PATH", folder: named, files: &USED }, "fsr", program, fetched)
 }
 
-/// The folder that is `named`, those called `folder` beside the program and beside `darner.exe`, and the one with what was `fetched`.
+/// The folder that is `named`, those called `folder` beside the program and beside `Indica.exe`, and the one with what was `fetched`.
 fn beside(named: Place, folder: &str, program: Option<&Path>, fetched: Place) -> Vec<Place> {
     let files = named.files;
     let above = program.filter(|p| p.file_name().is_some_and(|name| name.eq_ignore_ascii_case("native"))).and_then(Path::parent);
     let mut all = vec![named, Place { what: "beside the program", folder: program.map(|p| p.join(folder)), files }];
     if let Some(above) = above {
-        all.push(Place { what: "beside darner.exe", folder: Some(above.join(folder)), files });
+        all.push(Place { what: "beside Indica.exe", folder: Some(above.join(folder)), files });
     }
     all.push(fetched);
     all
@@ -117,7 +118,7 @@ mod tests {
             put(folder, &USED);
             assert_eq!(look(given), Ok((folder.clone(), String::new())));
         }
-        // Only `native` has darner.exe above it.
+        // Only `runtime\native` has Indica.exe above it.
         assert_eq!(all(None, Some(&root), None).len(), 3);
         assert_eq!(all(None, Some(&program), None).len(), 4);
         std::fs::remove_dir_all(&root).unwrap();

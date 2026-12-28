@@ -20,80 +20,13 @@ fn has_list(pipelines: &Path) -> bool {
     }
 }
 
-/// The list of the game's pipelines that earlier runs of the title at `exe` wrote, if there is one (carried over from an earlier cache).
+/// The list of the game's pipelines that earlier runs of the title at `exe`
+/// wrote under the isolated root cache, if there is one. No legacy cache is
+/// searched or carried over.
 #[cfg(windows)]
 pub(crate) fn list_of(exe: &Path) -> Option<std::path::PathBuf> {
     let dir = crate::title::pipelines_for(Some(exe)).ok()?;
-    if let Some(home) = darner_core::folders::home() {
-        carry_list(&home, &dir);
-    }
     has_list(&dir).then(|| dir.join(PIPELINE_LIST)).filter(|list| list.is_file())
-}
-
-/// The files of a list of the game's pipelines that carry over to another cache: the list,
-/// its shaders, and which of them earlier runs drew (blobs and done marks are the host's and
-/// stay behind).
-const LIST_FILES: [&str; 4] = [PIPELINE_LIST, SHADER_STORE, "drawn-pipelines.txt", "quad-pipelines.txt"];
-
-/// A migration source needs both the recorded pipelines and their shaders.
-fn has_preload_pair(dir: &Path) -> bool {
-    [PIPELINE_LIST, SHADER_STORE].iter().all(|name| {
-        std::fs::metadata(dir.join(name)).is_ok_and(|m| m.is_file() && m.len() > BOOK_HEADER_BYTES)
-    })
-}
-
-/// The newest list of another cache under `home` (`cache`, old Darner's, and any other
-/// `cache*` folder), for a `pipelines` folder that has none.
-fn older_list(home: &Path, pipelines: &Path) -> Option<PathBuf> {
-    let own = std::fs::canonicalize(pipelines).unwrap_or_else(|_| pipelines.to_owned());
-    std::fs::read_dir(home)
-        .ok()?
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("cache") && e.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|e| e.path().join("pipelines"))
-        .filter(|d| std::fs::canonicalize(d).map_or(true, |d| d != own) && has_preload_pair(d))
-        .max_by_key(|d| std::fs::metadata(d.join(LIST_FILES[0])).and_then(|m| m.modified()).ok())
-}
-
-/// A `pipelines` folder with no list gets the newest list of an older cache, so that the
-/// first start of a build with a new cache folder preloads what the player's earlier runs
-/// listed instead of making it all behind a black screen at load (2026-12-10: players from
-/// old Darner, whose lists are in `cache`, saw no preload on the new base's first start).
-/// Each file is copied to a temporary name and renamed, the list last. Whether one came.
-fn carry_list(home: &Path, pipelines: &Path) -> bool {
-    if has_list(pipelines) {
-        return false;
-    }
-    let Some(from) = older_list(home, pipelines) else { return false };
-    let copy = |name: &str| -> std::io::Result<()> {
-        let src = from.join(name);
-        let required = matches!(name, PIPELINE_LIST | SHADER_STORE);
-        if !required && !src.is_file() {
-            return Ok(());
-        }
-        let temp = pipelines.join(format!("{name}.carry-{}", std::process::id()));
-        std::fs::copy(&src, &temp)
-            .and_then(|bytes| {
-                if required && bytes <= BOOK_HEADER_BYTES {
-                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "preload book became empty"));
-                }
-                std::fs::rename(&temp, pipelines.join(name))
-            })
-            .inspect_err(|_| {
-                let _ = std::fs::remove_file(&temp);
-            })
-    };
-    let done = std::fs::create_dir_all(pipelines).and_then(|()| LIST_FILES.iter().rev().try_for_each(|n| copy(n)));
-    match done {
-        Ok(()) => {
-            println!("preload        the game's list of pipelines carried over from {}", from.display());
-            true
-        }
-        Err(e) => {
-            println!("preload        could not carry over the list of pipelines from {}: {e}", from.display());
-            false
-        }
-    }
 }
 
 /// The pipelines' folder's entries `clear_shaders` deletes: the blobs' folders,
@@ -176,7 +109,7 @@ fn clear_shaders_in(cache: &Path, pipelines: &Path) -> std::io::Result<u64> {
 }
 
 /// `darner clear-shaders [EXE]`: deletes what is kept there. Settings, saves and logs are not in the cache and stay; so does what the Windows program
-/// goes by, in the folder `native` beside `darner.exe`, and the graphics driver's own shader cache, which Windows' Disk Cleanup clears.
+/// goes by, in `<root>\runtime\native`, and the graphics driver's own shader cache, which Windows' Disk Cleanup clears.
 pub(crate) fn clear_shaders(exe: Option<&Path>) -> Result<()> {
     let cfg = darner_core::Config::load()?;
     let pipelines = crate::title::pipelines_for(exe)?;
@@ -190,42 +123,6 @@ pub(crate) fn clear_shaders(exe: Option<&Path>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_empty_cache_gets_the_newest_older_list() {
-        let home = std::env::temp_dir().join(format!("darner-carry-list-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        let put = |dir: &str, body: &[u8]| {
-            let d = home.join(dir).join("pipelines");
-            std::fs::create_dir_all(&d).unwrap();
-            for name in LIST_FILES {
-                std::fs::write(d.join(name), body).unwrap();
-            }
-            std::thread::sleep(std::time::Duration::from_millis(30));
-        };
-        put("cache-f3", b"VICPSOS1 older");
-        put("cache", b"VICPSOS1 newest");
-        put("cache-incomplete", b"VICPSOS1 no shaders");
-        let incomplete = home.join("cache-incomplete").join("pipelines");
-        std::fs::remove_file(incomplete.join(LIST_FILES[1])).unwrap();
-        put("cache-headers-only", b"VICPSOS1 headers only");
-        let header_only = home.join("cache-headers-only").join("pipelines");
-        std::fs::write(header_only.join(LIST_FILES[1]), b"VICSHDR1").unwrap();
-        std::fs::create_dir_all(home.join("other").join("pipelines")).unwrap();
-        let new = home.join("cache-next").join("pipelines");
-        assert!(!has_list(&new));
-        assert!(carry_list(&home, &new));
-        assert_eq!(std::fs::read(new.join(LIST_FILES[0])).unwrap(), b"VICPSOS1 newest");
-        assert_eq!(std::fs::read(new.join(LIST_FILES[1])).unwrap(), b"VICPSOS1 newest");
-        // A list of its own is kept.
-        std::fs::write(new.join(LIST_FILES[0]), b"VICPSOS1 its own").unwrap();
-        assert!(!carry_list(&home, &new));
-        assert_eq!(std::fs::read(new.join(LIST_FILES[0])).unwrap(), b"VICPSOS1 its own");
-        // No older list: nothing comes.
-        let lone = std::env::temp_dir().join(format!("darner-carry-none-{}", std::process::id()));
-        assert!(!carry_list(&lone, &lone.join("cache-next").join("pipelines")));
-        let _ = std::fs::remove_dir_all(&home);
-    }
 
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("darner-preload-start-{tag}-{}", std::process::id()));

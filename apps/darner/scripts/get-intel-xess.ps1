@@ -1,8 +1,8 @@
 # Fetches Intel's XeSS frame generation (libxess_fg.dll) and its low latency library (libxell.dll) from Intel's own
-# GitHub (the XeSS SDK, intel/xess) into a folder: <To>, by default %LOCALAPPDATA%\darner\intel-xess, where
-# darner.exe looks for them (`darner get-xess`, and the offer at a start, run this with -To). They are Intel's, under
-# Intel's licence (saved beside them: read it); this repository does not carry them, so each person gets them from
-# Intel directly. The archive is checked against the SHA-256 of the one Darner was tested with, each file against its own.
+# GitHub (the XeSS SDK, intel/xess) into an explicit -To folder (Indica.exe passes <root>\downloads\intel-xess;
+# no default path). They are Intel's, under Intel's licence (saved beside them: read it); this repository does not
+# carry them, so each person gets them from Intel directly. The archive is checked against the SHA-256 of the one
+# Darner was tested with, each file against its own.
 param(
     [string]$To = '',
     # For tests only: another address for the archive (a file:// address works) instead of Intel's.
@@ -10,7 +10,8 @@ param(
 )
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-$bin = if ($To) { $To } else { Join-Path $env:LOCALAPPDATA 'darner\intel-xess' }
+if (-not $To) { throw 'Pass -To <explicit downloads folder> (no default Darner path)' }
+$bin = $To
 $url = if ($From) { $From } else { 'https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip' }
 $archive = '88B8A373F30E33F3558A77A93E634F11B8132FC3047EA1A8EDEEAD32B8471990'
 $files = [ordered]@{

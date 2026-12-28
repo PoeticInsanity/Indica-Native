@@ -1,4 +1,4 @@
-//! The port's own parts, carried in `darner.exe` (`build.rs`, `DARNER_NATIVE_DIR`) and written to `native\` beside it; the list of the engine's pipelines
+//! The port's own parts, carried in `Indica.exe` (`build.rs`, `DARNER_NATIVE_DIR`) and written to `<root>\runtime\native`; the list of the engine's pipelines
 //! it carries ([`GIVEN`], `DARNER_NATIVE_LIST`); and the Direct3D runtime there.
 
 use std::path::Path;
@@ -23,7 +23,7 @@ impl Part {
     pub(super) fn bytes(&self) -> Result<Vec<u8>> {
         let bytes = crate::packed::inflate(self.packed).with_context(|| format!("unpacking {}", self.name))?;
         if blake3::hash(&bytes).to_hex().as_str() != self.hash {
-            bail!("{} is damaged in this darner.exe", self.name);
+            bail!("{} is damaged in this Indica.exe", self.name);
         }
         Ok(bytes)
     }
@@ -49,7 +49,7 @@ pub(super) fn write(folder: &Path, parts: &[Part]) -> Result<Vec<&'static str>> 
         written.push(part.name);
     }
     if let Some(missing) = [LIBRARY, MAKER].into_iter().find(|name| !folder.join(name).is_file()) {
-        bail!("{} lacks {missing}, and this darner.exe does not carry it", folder.display());
+        bail!("{} lacks {missing}, and this Indica.exe does not carry it", folder.display());
     }
     Ok(written)
 }
@@ -75,7 +75,7 @@ fn put_runtime(to: &Path, ours: Option<(Vec<u8>, Option<Vec<u8>>)>) -> Result<()
         Some((core, _)) if have.as_ref() == Some(&core) => Ok(()),
         Some((core, license)) => crate::agility::write_runtime(to, &core, license.as_deref()).with_context(|| format!("writing {}", to.display())),
         None if have.is_some_and(|core| crate::agility::agility_version(&core) == Some(DIRECT3D)) => Ok(()),
-        None => bail!("Microsoft's D3D12Core.dll 1.{DIRECT3D} is not there, and this darner.exe does not carry it"),
+        None => bail!("Microsoft's D3D12Core.dll 1.{DIRECT3D} is not there, and this Indica.exe does not carry it"),
     }
 }
 

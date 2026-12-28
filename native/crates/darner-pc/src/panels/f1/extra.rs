@@ -1530,6 +1530,7 @@ fn restart_full(switch: Option<&str>, forget: Option<&str>, profile: Option<&str
     for var in SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         cmd.env_remove(var);
     }
+    cmd.env_remove("DARNER_OUTER_WATCH");
     // Set because of the Controls choice (a DualSense: PlayStation prompts): the new start
     // decides again from the menu, so a changed Controls row is not overruled.
     for var in SET_BY_CONTROLLER.lock().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -1546,6 +1547,14 @@ fn restart_full(switch: Option<&str>, forget: Option<&str>, profile: Option<&str
     // handlers beside the title's threads: `exit` crashed there on some PCs, leaving a crash
     // window and both games open.
     crate::panels::f1::base::modules::lifecycle::wait_for_us(&mut cmd);
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+    }
     match cmd.spawn() {
         Ok(_) => {
             tracing::info!("settings       menu: restarting{}", switch.map(|s| format!(" (shaders: {s})")).unwrap_or_default());
@@ -1577,32 +1586,10 @@ pub(super) fn asked() -> Option<u32> {
     *ASKED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-#[link(name = "shell32")]
-unsafe extern "system" {
-    fn ShellExecuteW(
-        hwnd: *mut std::ffi::c_void,
-        verb: *const u16,
-        file: *const u16,
-        params: *const u16,
-        dir: *const u16,
-        show: i32,
-    ) -> isize;
-}
-
-/// Runs `darner nv-profile --mb <mb>` as Administrator (Windows asks first)
-/// for darner.exe and the title's executable. True if it was started.
+/// Disabled in N2: the menu no longer launches an elevated `nv-profile --mb`
+/// write or asks Windows for consent to change NVIDIA driver settings.
 pub(super) fn set_heap(mb: u32) -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
-    // (The profile is this program's own, by its name.)
-    let params = format!("nv-profile --mb {mb}");
-    let wide = |t: &str| t.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (verb, file, params) = (wide("runas"), wide(&exe.to_string_lossy()), wide(&params));
-    // SAFETY: zero-ended strings that live through the call; no window.
-    let r = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), params.as_ptr(), std::ptr::null(), 0) };
-    let started = r > 32;
-    if started {
-        *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(mb);
-    }
-    tracing::info!("settings       menu: shader heap {mb} MiB {}", if started { "asked as Administrator" } else { "not asked (refused)" });
-    started
+    tracing::info!("settings       menu: NVIDIA shader-heap write is disabled in N2 ({mb} MiB not applied)");
+    let _ = &ASKED;
+    false
 }

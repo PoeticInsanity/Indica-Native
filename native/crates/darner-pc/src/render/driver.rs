@@ -121,6 +121,11 @@ fn compile(device: &ID3D12Device, number: u32) -> Result<Duration, String> {
     }
 }
 
+/// N2 guard: deleting the driver's own shader cache is disabled.
+pub(super) fn automatic_cache_deletion_enabled() -> bool {
+    false
+}
+
 /// The part of a file's name below `AppData\Local`, if it is one of those the driver or Windows keep shaders in.
 fn of_shaders(file: &str) -> Option<&str> {
     const LOCAL: &str = r"\AppData\Local\";
@@ -255,64 +260,14 @@ pub(super) fn quiet(look: &mut dyn FnMut(Duration) -> bool) {
     }
 }
 
-/// What belongs to one program among the driver's own files. (Of the other makers' nobody has looked at that yet.)
-fn of_program(name: &str) -> Option<&str> {
-    name.strip_prefix(r"NVIDIA\DXCache\")?.strip_suffix(".nvph").is_some_and(number).then_some(name)
-}
-
-/// Deletes what the driver kept by itself for a program that compiled everything and has ended: `names` as [`files`] said them there. How many
-/// bytes that were.
-pub(super) fn forget(names: &[String]) -> u64 {
-    local().map_or(0, |local| forget_in(&local, names))
-}
-
-fn forget_in(local: &Path, names: &[String]) -> u64 {
-    let all: BTreeSet<PathBuf> = names.iter().filter_map(|name| of_program(name)).map(|name| local.join(name)).collect();
-    let mut bytes = 0;
-    for path in all {
-        let had = std::fs::metadata(&path).map_or(0, |m| m.len());
-        match std::fs::remove_file(&path) {
-            Ok(()) => bytes += had,
-            Err(why) => tracing::info!("{}: {why}; it stays", path.display()),
-        }
-    }
-    bytes
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::render::testgpu::Gpu;
 
     #[test]
-    fn what_the_driver_kept_for_one_program_goes_and_nothing_else() {
-        let local = crate::render::compiled::tests::folder("forget");
-        let file = |name: &str| {
-            let path = local.join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, [7; 100]).unwrap();
-        };
-        let ours = [r"NVIDIA\DXCache\0002a91ab3aa6b95.nvph", r"NVIDIA\DXCache\7c2aa91a6a9d96db.nvph"];
-        let others = [
-            r"D3DSCache\c20a976f3ebf293a\6F75932F-7DFC.dxcache-shm",
-            r"NVIDIA\DXCache\7c2aa91ab3aa6b95.nvph",
-            r"NVIDIA\DXCache\settings.txt",
-            r"D3DSCache\61e0fc577efe3f6\A.dxcache",
-            r"D3DSCache\loose.txt",
-            r"AMD\DxCache\1234.bin",
-            r"Else\1234\5.bin",
-        ];
-        ours.iter().chain(&others).for_each(|f| file(f));
-        let mut names: Vec<String> = ours.iter().chain(&others[..1]).map(|n| (*n).to_owned()).collect();
-        // (Names that nobody says, and that nothing may come of.)
-        names.extend([r"NVIDIA\DXCache\settings.txt", r"NVIDIA\DXCache\..\..\Else\1234", r"D3DSCache\loose.txt", r"D3DSCache\..\Else", ""].map(str::to_owned));
-        names.extend([others[5].to_owned(), others[6].to_owned(), r"D3DSCache\ffff\gone.bin".to_owned()]);
-        assert_eq!(forget_in(&local, &names), 200);
-        assert!(ours.iter().all(|name| !local.join(name).exists()));
-        for name in others {
-            assert!(local.join(name).exists(), "{name}");
-        }
-        let _ = std::fs::remove_dir_all(&local);
+    fn automatic_driver_cache_deletion_is_disabled() {
+        assert!(!automatic_cache_deletion_enabled());
     }
 
     #[test]

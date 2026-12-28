@@ -8,7 +8,7 @@
 //! one) and shows them as a bar.
 //!
 //! The window says what is done as well as how far: the time in the step, and a note when the count of pipelines has stood still for a minute (a large
-//! pipeline, not a hang). The lines, printed and logged, are also written to `<Darner folder>\logs\darner-preload-<time>-<pid>.log`, which a player can
+//! pipeline, not a hang). The lines, printed and logged, are also written to `<root>\logs\darner-preload-<time>-<pid>.log`, which a player can
 //! attach to a report.
 //!
 //! Drawn by hand with GDI in the colours, face and shapes of the settings menu, so it needs no manifest and no common controls. It follows Windows'
@@ -338,9 +338,9 @@ fn log_path_in(logs: &Path, now: u64, pid: u32) -> Option<PathBuf> {
     Some(logs.join(format!("{LOG_PREFIX}{}-{pid}.log", stamp(now))))
 }
 
-/// The log of this preload in the Darner folder's `logs` (`darner_core::folders::home`).
+/// The log of this preload under `<root>\logs` only (no beside-exe/legacy folder).
 fn log_path() -> Option<PathBuf> {
-    let logs = darner_core::folders::home()?.join("logs");
+    let logs = darner_core::paths::Roots::resolve().ok()?.logs_dir();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     log_path_in(&logs, now, std::process::id())
 }
@@ -371,18 +371,14 @@ pub(crate) fn show(mut command: Command, look: &'static Look) -> Outcome {
     command.stdin(Stdio::null());
     {
         use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Console::GetConsoleWindow;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         // Translating the shaders takes every core in the preload itself (its children, which
         // make the pipelines, run at idle priority): the player's other programs go first.
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
-        command.creation_flags(BELOW_NORMAL_PRIORITY_CLASS);
-        // Without a console of ours the preload would open one of its own: its lines are
-        // shown here, so it gets none. With one it shares ours (Ctrl+C ends both).
-        // SAFETY: a plain query.
-        if unsafe { GetConsoleWindow() }.is_null() {
-            command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
-        }
+        // Unconditionally hidden: the progress window shows the lines, so the
+        // helper never allocates or flashes a console, whether or not the
+        // launcher itself was started from a terminal.
+        command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
     }
     let child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let mut child = match child {
@@ -416,12 +412,15 @@ pub(crate) fn show(mut command: Command, look: &'static Look) -> Outcome {
     // Stopping the child closes stdout and sets ENDED too. Keep the state at the decision.
     let ended = ENDED.load(Ordering::Relaxed);
     if choice != 0 && !ended {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         // The preload makes pipelines in processes of its own: all of them go.
         let _ = Command::new("taskkill")
             .args(["/PID", &child.id().to_string(), "/T", "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
             .status();
     }
     let status = child.wait();
@@ -958,7 +957,7 @@ mod window {
         // SAFETY: a window of our own class on this thread, with its message loop.
         let made = unsafe {
             let instance = GetModuleHandleW(std::ptr::null());
-            let class = wide("DarnerPreload");
+            let class = wide("IndicaNativePreload");
             let wc = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
                 style: CS_HREDRAW | CS_VREDRAW,
@@ -976,7 +975,7 @@ mod window {
             AdjustWindowRect(&mut r, style, 0);
             let (w, h) = (r.right - r.left, r.bottom - r.top);
             let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2);
-            let title = wide(&format!("Darner {}", crate::header::build_name()));
+            let title = wide("Indica Native");
             let hwnd = CreateWindowExW(
                 0,
                 class.as_ptr(),

@@ -46,48 +46,19 @@ fn title_settings(cfg: &darner_core::Config, title: &darner_hle::runtime::Title)
     cfg.data_dir.join(format!("{:08X}", title.id)).join("settings.ini")
 }
 
-/// The folder earlier runs of the title at `exe` kept its pipelines in ([`pipelines_dir`]); without `exe`, `DARNER_PIPELINE_CACHE_DIR`, else the
-/// cache's `pipelines`.
-pub(crate) fn pipelines_for(exe: Option<&Path>) -> Result<std::path::PathBuf> {
+/// The folder compiled pipelines are kept in: always `<root>\cache\pipelines`.
+/// Legacy `DARNER_PIPELINE_CACHE_DIR` and `pipeline_cache_dir` overrides are
+/// ignored so no storage escapes the isolated root.
+pub(crate) fn pipelines_for(_exe: Option<&Path>) -> Result<std::path::PathBuf> {
     let cfg = darner_core::Config::load()?;
-    let settings = exe.map_or_else(std::path::PathBuf::new, |exe| title_settings(&cfg, &title_of(exe)));
-    pipelines_dir(&cfg, &settings)
+    pipelines_dir(&cfg)
 }
 
-/// The folder compiled pipelines are kept in: `DARNER_PIPELINE_CACHE_DIR`,
-/// else `pipeline_cache_dir` of the title's settings file (read here, before
-/// the title starts), else the cache's `pipelines`. A folder asked for that
-/// is inside the source tree or cannot be made is said once, and the
-/// cache's is used.
-fn pipelines_dir(cfg: &darner_core::Config, settings: &Path) -> Result<std::path::PathBuf> {
-    use darner_core::config::{PipelinesFrom, cache_dir_at, pipelines_override};
-    let setting = darner_hle::settings::layer_value(settings, "pipeline_cache_dir");
-    let env = std::env::var_os("DARNER_PIPELINE_CACHE_DIR");
-    if let Some((dir, from)) = pipelines_override(env.as_deref(), setting.as_deref()) {
-        let by = match from {
-            PipelinesFrom::Env => "DARNER_PIPELINE_CACHE_DIR".to_owned(),
-            PipelinesFrom::Settings => format!("pipeline_cache_dir in {}", settings.display()),
-        };
-        match cache_dir_at(&dir) {
-            Ok(dir) => {
-                let fixed = from == PipelinesFrom::Env && pipelines_override(None, setting.as_deref()).is_some();
-                println!(
-                    "pipelines      kept in {} (from {by}){}",
-                    dir.display(),
-                    if fixed { "; fixed by the environment: pipeline_cache_dir (DARNER_PIPELINE_CACHE_DIR)" } else { "" }
-                );
-                return Ok(dir);
-            }
-            Err(e) => tracing::warn!(
-                "pipeline cache: {} (from {by}) cannot be used ({e:#}); the cache's pipelines folder is used",
-                dir.display()
-            ),
-        }
-    }
+fn pipelines_dir(cfg: &darner_core::Config) -> Result<std::path::PathBuf> {
     cfg.cache_subdir("pipelines")
 }
 
-/// The title's settings file (`settings.ini` beside its storage folder in the data folder),
+/// The title's settings file under `<root>\data\<title id>\settings.ini`,
 /// whose options the menu writes; `None` without a data folder.
 pub(crate) fn settings_file(exe: &Path) -> Option<std::path::PathBuf> {
     let cfg = darner_core::Config::load().ok()?;

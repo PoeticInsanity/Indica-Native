@@ -19,17 +19,17 @@ static UNDER_WAY: AtomicBool = AtomicBool::new(false);
 const WAITS: Duration = Duration::from_secs(10);
 
 fn folder() -> Option<PathBuf> {
-    let of = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let home = of("DARNER_HOME").or_else(|| Some(of("LOCALAPPDATA")?.join("darner")));
+    let home = darner_core::paths::Roots::resolve().ok().map(|roots| roots.screenshots_dir());
     let set = std::env::var("DARNER_SCREENSHOT_DIR").ok().filter(|set| !set.trim().is_empty());
-    folder_for(Some(set.as_deref().unwrap_or(crate::settings::screenshot_folder())), of("USERPROFILE"), home)
+    folder_for(Some(set.as_deref().unwrap_or(crate::settings::screenshot_folder())), home)
 }
 
-fn folder_for(set: Option<&str>, profile: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+fn folder_for(set: Option<&str>, home: Option<PathBuf>) -> Option<PathBuf> {
     match set.map(str::trim).unwrap_or_default() {
-        "" | "darner" => home.map(|home| home.join("screenshots")),
-        "pictures" => profile.map(|own| own.join("Pictures").join("Darner")),
-        "captures" => profile.map(|own| own.join("Videos").join("Captures")),
+        "" | "darner" => home,
+        // Explicit categories stay under the isolated root's screenshots folder.
+        "pictures" => home.map(|home| home.join("pictures")),
+        "captures" => home.map(|home| home.join("captures")),
         path => Some(PathBuf::from(path)),
     }
 }
@@ -137,13 +137,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn it_goes_where_darners_go() {
-        let of = |set| folder_for(set, Some("U".into()), Some("H".into())).unwrap();
+    fn default_screenshots_go_under_the_isolated_root() {
+        let of = |set| folder_for(set, Some(PathBuf::from("H").join("screenshots"))).unwrap();
         assert_eq!([of(None), of(Some(" ")), of(Some("darner"))], [(); 3].map(|()| Path::new("H").join("screenshots")));
-        assert_eq!(of(Some("pictures")), Path::new("U").join("Pictures").join("Darner"));
-        assert_eq!(of(Some("captures")), Path::new("U").join("Videos").join("Captures"));
+        assert_eq!(of(Some("pictures")), Path::new("H").join("screenshots").join("pictures"));
+        assert_eq!(of(Some("captures")), Path::new("H").join("screenshots").join("captures"));
         assert_eq!(of(Some(r"D:\Shots")), Path::new(r"D:\Shots"));
-        assert_eq!(folder_for(None, Some("U".into()), None), None);
+        assert_eq!(folder_for(None, None), None);
     }
 
     #[test]

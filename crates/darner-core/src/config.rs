@@ -1,5 +1,7 @@
-//! Where the user's files live: each from its environment variable, else
-//! the default.
+//! Where the user's files live: under the one isolated Indica Native root
+//! (`%LOCALAPPDATA%\IndicaNative`, or an absolute `INDICA_ROOT` for tests).
+//! Legacy storage variables are ignored; `DARNER_GAME_DIR` stays a read-only
+//! input naming the game's files.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -10,24 +12,23 @@ use crate::policy::ensure_outside_repo;
 
 #[derive(Debug, Default, Clone)]
 pub struct Config {
-    /// The user's dump of the title (`DARNER_GAME_DIR`).
+    /// The user's dump of the title (`DARNER_GAME_DIR`, read-only input).
     pub game_dir: Option<PathBuf>,
-    /// Root for all derived data (`DARNER_CACHE_DIR`). Always outside the
+    /// Root for all derived data (`<root>\cache`). Always outside the
     /// repository.
     pub cache_dir: PathBuf,
     /// What titles write and must keep, persistent local storage
-    /// (`DARNER_DATA_DIR`). Never inside the cache, which may be deleted at
+    /// (`<root>\data`). Never inside the cache, which may be deleted at
     /// any time.
     pub data_dir: PathBuf,
 }
 
 impl Config {
-    /// Loads configuration from the environment.
+    /// Loads configuration from the isolated root and the read-only game input.
     pub fn load() -> Result<Self> {
         let env_path = |k: &str| std::env::var_os(k).and_then(|v| env_path_value(&v));
-        let cache_dir = env_path("DARNER_CACHE_DIR").map_or_else(|| default_dir("cache-next"), Ok)?;
-        let data_dir = env_path("DARNER_DATA_DIR").map_or_else(|| default_dir("data"), Ok)?;
-        Ok(Config { game_dir: env_path("DARNER_GAME_DIR"), cache_dir, data_dir })
+        let roots = crate::paths::Roots::resolve()?;
+        Ok(Config { game_dir: env_path("DARNER_GAME_DIR"), cache_dir: roots.cache_dir(), data_dir: roots.data_dir() })
     }
 
     /// Returns `<cache>/<sub>`, creating it, after checking that it is outside the source tree.
@@ -106,17 +107,6 @@ pub fn cache_dir_at(dir: &Path) -> Result<PathBuf> {
     ensure_outside_repo(&dir)?;
     make_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
     Ok(dir)
-}
-
-/// `%LOCALAPPDATA%/darner/<name>` (elsewhere the XDG or home cache). The
-/// cache is `cache-next`: the older Darner keeps other formats under `cache`.
-fn default_dir(name: &str) -> Result<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .context("cannot determine a user directory; set DARNER_CACHE_DIR and DARNER_DATA_DIR")?;
-    Ok(base.join("darner").join(name))
 }
 
 #[cfg(test)]

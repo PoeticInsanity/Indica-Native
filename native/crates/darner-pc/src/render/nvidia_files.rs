@@ -1,7 +1,7 @@
 //! Where NVIDIA's files for DLSS are looked for, which the player has: this program brings none.
 //!
-//! In this order: the folder `DARNER_DLSS_PATH` names; `dlss` beside the program and beside `darner.exe`, which is one folder above it; beside either; and
-//! the folder `darner get-dlss` fills, once every file of that is there (Darner's `fetched.rs`, GPL-3.0-or-later). NGX gets the folders in the order they are to count.
+//! In this order: the folder `DARNER_DLSS_PATH` names; `dlss` beside the program and beside `Indica.exe`, which is one folder above it; beside either; and
+//! the folder `Indica.exe get-dlss` fills under `<root>\downloads`, once every file of that is there (Darner's `fetched.rs`, GPL-3.0-or-later). NGX gets the folders in the order they are to count.
 //!
 //! The library for neural rendering goes about in two kinds with one name: NVIDIA's own, and the one of Darner's releases, which nobody signed and
 //! which NGX refuses. So a folder with one that is not signed goes behind the others where one of those has a signed one.
@@ -12,7 +12,7 @@ pub(super) const NEURAL: &str = "nvngx_dlssnr.dll";
 pub(super) const UPSCALER: &str = "nvngx_dlss.dll";
 /// Ray Reconstruction's. (A fetch from before Darner fetched it lacks it, and still counts.)
 pub(super) const RAYS: &str = "nvngx_dlssd.dll";
-/// What `darner get-dlss` fetches: only with all of them did it come to its end.
+/// What `Indica.exe get-dlss` fetches: only with all of them did it come to its end.
 const FETCHED: [&str; 8] =
     ["sl.interposer.dll", "sl.common.dll", "sl.dlss.dll", "sl.dlss_g.dll", "sl.reflex.dll", "sl.pcl.dll", UPSCALER, "nvngx_dlssg.dll"];
 
@@ -20,12 +20,12 @@ const FETCHED: [&str; 8] =
 pub(super) fn folders() -> Vec<PathBuf> {
     let of = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let program = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from));
-    let home = of("DARNER_HOME").or_else(|| Some(of("LOCALAPPDATA")?.join("darner")));
+    let home = darner_core::paths::Roots::resolve().ok().map(|roots| roots.downloads_dir());
     let programs: Vec<_> = program.into_iter().chain(crate::mods::darners_folder()).collect();
     in_order(there(of("DARNER_DLSS_PATH"), &programs, home), signed)
 }
 
-/// `programs`: this program's folder and that of `darner.exe`, which may be the same.
+/// `programs`: this program's folder and that of `Indica.exe`, which may be the same.
 fn there(named: Option<PathBuf>, programs: &[PathBuf], home: Option<PathBuf>) -> Vec<PathBuf> {
     let has = |folder: &PathBuf, file: &str| folder.join(file).is_file();
     let dlss = programs.iter().map(|p| p.join("dlss"));

@@ -11,7 +11,7 @@
 //! With the exports and no such folder the loader makes no device, so the
 //! two files (the package `Microsoft.Direct3D.D3D12` on nuget.org, its
 //! `build/native/bin/x64`; both redistributable) go into `D3D12\` beside
-//! `darner.exe`. vkd3d-proton reads neither export.
+//! `Indica.exe`. vkd3d-proton reads neither export.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -36,20 +36,21 @@ pub static D3D12SDKVersion: AtomicU32 = AtomicU32::new(620);
 /// - a `D3D12Core.dll` there of another version than 620: that version
 ///   (asking for 620 of a 1.618 or 1.614 file makes Windows refuse
 ///   Direct3D 12 altogether, 0x887E0003).
-pub fn choose() {
-    ensure();
+pub fn choose() -> Result<(), String> {
+    ensure()?;
     let off = std::env::var("DARNER_AGILITY").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "system"));
     let core = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("D3D12").join("D3D12Core.dll")));
     let bytes = core.as_ref().and_then(|c| std::fs::read(c).ok());
     let (version, why) = match (off, bytes.as_deref().map(agility_version)) {
         (true, _) => (os_runtime(), "DARNER_AGILITY=0"),
-        (false, None) => (os_runtime(), "no D3D12\\D3D12Core.dll beside darner.exe"),
+        (false, None) => (os_runtime(), "no D3D12\\D3D12Core.dll beside Indica.exe"),
         (false, Some(None)) => (os_runtime(), "D3D12\\D3D12Core.dll is no Agility SDK runtime"),
-        (false, Some(Some(620))) => return,
+        (false, Some(Some(620))) => return Ok(()),
         (false, Some(Some(v))) => (v, "the version of D3D12\\D3D12Core.dll"),
     };
     D3D12SDKVersion.store(version, Ordering::Relaxed);
     eprintln!("D3D12 runtime: asking Windows for SDK version {version} ({why})");
+    Ok(())
 }
 
 /// Asks Direct3D 12 for GPU upload heaps where Windows does not offer them (before 11 24H2,
@@ -284,26 +285,23 @@ mod bundled {
 /// Writes the carried `D3D12Core.dll` (and its license) to `D3D12\` beside the
 /// program, before `d3d12.dll` is loaded, where none is there or the one there is
 /// older. Windows' own runtime on older Windows has no enhanced barriers, which the
-/// host needs: a player with only `darner.exe` then had no device at all (2026-12-10,
+/// host needs: a player with only `Indica.exe` then had no device at all (2026-12-10,
 /// Windows build 22000, runtime 5). An older one (1.614, copied from an earlier
-/// Darner folder) made Windows refuse Direct3D 12 (0x887E0003) even asked for its own
+/// runtime folder) made Windows refuse Direct3D 12 (0x887E0003) even asked for its own
 /// version: it and its debug layer are renamed `*.<version>.old` and ours written. A
 /// newer one is left as it is; a file that is no Agility SDK runtime is moved aside too.
-fn ensure() {
-    let Some(packed) = bundled::CORE else { return };
-    let core = match crate::packed::inflate(packed) {
-        Ok(core) => core,
-        Err(e) => {
-            eprintln!("D3D12 runtime: the carried runtime could not be unpacked ({e}); Windows' own is used");
-            return;
-        }
-    };
+fn ensure() -> Result<(), String> {
+    let Some(packed) = bundled::CORE else { return Ok(()) };
+    let core = crate::packed::inflate(packed).map_err(|e| format!("the carried D3D12 runtime could not be unpacked: {e}"))?;
     let core = core.as_slice();
     let license = bundled::LICENSE.and_then(|l| crate::packed::inflate(l).ok());
-    let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("D3D12"))) else { return };
+    let exe = std::env::current_exe().map_err(|e| format!("cannot locate Indica.exe for the D3D12 runtime folder: {e}"))?;
+    // The only beside-exe write allowed: the D3D12 loader requires `D3D12\`
+    // relative to Indica.exe for the Agility runtime and its license.
+    let dir = exe.parent().ok_or("Indica.exe has no folder for the D3D12 runtime")?.join("D3D12");
     let target = dir.join("D3D12Core.dll");
     match prepare(&dir, core) {
-        Ok(Ready::Keep) => return,
+        Ok(Ready::Keep) => return Ok(()),
         Ok(Ready::Missing) => {}
         Ok(Ready::MovedAside(old)) => eprintln!(
             "D3D12 runtime: {} was {}: moved aside (renamed .old), this build's 1.{} written in its place",
@@ -312,13 +310,23 @@ fn ensure() {
             agility_version(core).unwrap_or(620),
         ),
         Err(e) => {
-            eprintln!("D3D12 runtime: could not move aside the older {}: {e}; it is used as it is", target.display());
-            return;
+            return Err(format!(
+                "cannot replace the older D3D12 runtime {}: {e}. Make {} writable (the Agility runtime is loader-required beside Indica.exe) and start again",
+                target.display(),
+                dir.display()
+            ));
         }
     }
     match write_runtime(&dir, core, license.as_deref()) {
-        Ok(()) => eprintln!("D3D12 runtime: wrote {} (Microsoft's Agility SDK runtime this build carries)", target.display()),
-        Err(e) => eprintln!("D3D12 runtime: could not write {}: {e}; Windows' own is used", target.display()),
+        Ok(()) => {
+            eprintln!("D3D12 runtime: wrote {} (Microsoft's Agility SDK runtime this build carries)", target.display());
+            Ok(())
+        }
+        Err(e) => Err(format!(
+            "cannot write the loader-required D3D12 runtime to {}: {e}. Make {} writable (the only beside-exe write Indica Native allows) or install the runtime there, then start again",
+            target.display(),
+            dir.display()
+        )),
     }
 }
 

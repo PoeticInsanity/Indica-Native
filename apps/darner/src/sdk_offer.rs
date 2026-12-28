@@ -1,25 +1,14 @@
-//! Darner's start-up offer of NVIDIA's, AMD's and Intel's files, and `darner get-dlss` /
-//! `darner get-fsr` / `darner get-xess` (Intel's only where XeSS is picked).
+//! Explicit vendor-SDK fetches: `Indica.exe get-dlss`, `get-fsr` and `get-xess`.
 //!
-//! NVIDIA's DLSS, DLSS frame generation and Streamline files, and AMD's FSR files, are theirs
-//! and not part of this program. At a start of the game (`darner run ... --execute`, which the
-//! double-click start is) where they would be used and are not found, the player is asked once
-//! in the console whether to fetch them from NVIDIA's and AMD's own GitHub ([Y/n]). A "no" is
-//! kept as a `declined` file in the download folder, and the start then only says they are
-//! missing; so does a start with no console to ask in (a launcher reading the output). A
-//! "yes" runs the fetcher, with its checks: Authenticode signatures by NVIDIA for NVIDIA's
-//! files, the SHA-256 of the tested copies for AMD's. The folders are
-//! `<Darner folder>\nvidia-sdk\Streamline\bin\x64` and `<Darner folder>\amd-fidelityfx`
-//! (`darner_gpu::fetched`), where the layer's lookups find them on that same start and later
-//! ones: the DLSS model folder, Streamline's folder and AMD's runtime.
-//!
-//! A pick of DLSS or FSR made in the settings (or by its variable) asks again after a "no"
-//! given without that pick (Darner #514: players who said no and later picked DLSS never got
-//! it), but not after a "no" given with it.
-//!
-//! The fetchers are `apps/darner/scripts/get-nvidia-sdks.ps1` and `get-amd-fsr.ps1`, built in
-//! and run by Windows PowerShell on native Windows. Under Wine, the Rust fetcher
-//! uses pinned SHA-256 digests and does not start PowerShell.
+//! N2 removes the automatic startup offer, console question and network access
+//! entirely. Nothing is fetched or prompted during normal launch. Explicit
+//! fetches target `<root>\downloads` only (`nvidia-sdk`, `amd-fidelityfx`,
+//! `intel-xess`), with the fetcher hidden (`CREATE_NO_WINDOW`, null stdio)
+//! unless deliberately run in an intentional terminal. The fetchers are
+//! `scripts/get-nvidia-sdks.ps1`, `get-amd-fsr.ps1`, `get-intel-xess.ps1`
+//! (built in, run by Windows PowerShell; under Wine the Rust fetcher with
+//! pinned SHA-256 digests is used). Scripts require an explicit `-To` target.
+//! Explicit Windows consent/error dialogs remain for intentional flows.
 
 mod portable_fetch;
 
@@ -150,8 +139,8 @@ fn amd_missing(folder: Option<&Path>) -> bool {
 fn has_intels() -> bool {
     let named = std::env::var_os("DARNER_XESS_PATH").filter(|v| !v.is_empty()).map(PathBuf::from);
     let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from));
-    let beside = beside.into_iter().flat_map(|here| [here.join("native").join("xess"), here.join("xess")]);
-    let fetched = darner_core::folders::home().map(|home| fetched::intel_home_in(&home));
+    let beside = beside.into_iter().flat_map(|here| [here.join("xess"), here.join("native").join("xess")]);
+    let fetched = darner_core::paths::Roots::resolve().ok().map(|roots| fetched::intel_home_in(&roots.downloads_dir()));
     named.into_iter().chain(beside).chain(fetched).any(|folder| fetched::fetched_intel(&folder))
 }
 
@@ -166,7 +155,7 @@ fn should_ask(declined: Option<&str>, picked: bool) -> bool {
 
 /// The `declined` file's text for a "no", given with DLSS or FSR `picked` or not.
 fn declined_text(command: &str, picked: bool) -> String {
-    let mut text = format!("asked once; `darner {command}` fetches them\r\n");
+    let mut text = format!("asked once; `Indica.exe {command}` fetches them\r\n");
     if picked {
         text.push_str(DECLINED_PICKED);
         text.push_str("\r\n");
@@ -180,13 +169,6 @@ fn says_no(answer: &str) -> bool {
     answer.trim().to_ascii_lowercase().starts_with('n')
 }
 
-/// Whether the player can be asked here: what they type comes from a console, and what we
-/// print goes straight to one (Darner's `can_ask`: a launcher reading our output line by line
-/// shows a question that ends without a new line only when something else ends the line).
-fn can_ask() -> bool {
-    darner_core::console::can_ask()
-}
-
 /// The three downloads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -196,7 +178,7 @@ enum Kind {
 }
 
 impl Kind {
-    /// The fetch's folder (the script's `-To`) under the Darner folder `home`.
+    /// The fetch's folder (the script's `-To`) under the isolated root's `downloads` folder.
     fn folder(self, home: &Path) -> PathBuf {
         match self {
             Kind::Nvidia => fetched::nvidia_home_in(home),
@@ -219,14 +201,33 @@ impl Kind {
 /// then loads 7's Microsoft.PowerShell.Utility, which it cannot use, and `Get-FileHash` and
 /// `Get-AuthenticodeSignature` are missing. Windows PowerShell rebuilds its own path when the
 /// variable is not set.
+fn hidden_fetcher(has_console: bool) -> bool {
+    // Only an intentional terminal launch shows the fetcher's console; hidden
+    // starts (F1 fetch, redirect/desktop) get CREATE_NO_WINDOW and null stdio.
+    !has_console
+}
+
 fn run_fetcher(script: &Path, to: &Path) -> std::io::Result<std::process::ExitStatus> {
-    std::process::Command::new("powershell.exe")
+    let mut command = std::process::Command::new("powershell.exe");
+    command
         .env_remove("PSModulePath")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(script)
         .arg("-To")
-        .arg(to)
-        .status()
+        .arg(to);
+    if hidden_fetcher(crate::bare_start::has_console()) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW);
+        }
+    }
+    command.status()
 }
 
 /// Detect Wine without relying on launcher variables (also works outside Steam).
@@ -275,10 +276,10 @@ fn fetch(kind: Kind, to: &Path) -> Result<PathBuf> {
     Ok(bin)
 }
 
-/// Fetches `kind` into the Darner folder, says where, and forgets an earlier "no".
+/// Explicit fetch (`get-dlss` / `get-fsr` / `get-xess`) into `<root>\downloads` only.
 fn get(kind: Kind) -> Result<()> {
-    let home = darner_core::folders::home().context("no %LOCALAPPDATA% (or DARNER_HOME) to keep the files in")?;
-    let to = kind.folder(&home);
+    let roots = darner_core::paths::Roots::resolve()?;
+    let to = kind.folder(&roots.downloads_dir());
     let _ = std::fs::remove_file(to.join(DECLINED));
     let bin = fetch(kind, &to).inspect_err(|_| println!("{}", by_hand(kind, &to)))?;
     say_ready(kind, &bin);
@@ -308,54 +309,27 @@ fn ready_text(kind: Kind, bin: &Path) -> String {
     tr_format(key, &[&bin.display()])
 }
 
-/// `darner get-dlss`.
+/// `Indica.exe get-dlss`.
 pub(crate) fn get_dlss() -> Result<()> {
     get(Kind::Nvidia)
 }
 
-/// `darner get-fsr`.
+/// `Indica.exe get-fsr`.
 pub(crate) fn get_fsr() -> Result<()> {
     get(Kind::Amd)
 }
 
-/// `darner get-xess`.
+/// `Indica.exe get-xess`.
 pub(crate) fn get_xess() -> Result<()> {
     get(Kind::Intel)
 }
 
-/// Where the start-up offer asks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AskIn {
-    /// The console window: the question, answered on its line.
-    Console,
-    /// A Yes/No box. Under Wine (Proton) a Steam shortcut starts darner with no console to ask
-    /// in, and Steam drops arguments such as `get-dlss` after `%command%` in a non-Steam
-    /// shortcut, so a player there had no way to fetch the files.
-    Box,
-}
-
-/// Where to ask, with a console to ask in or not, under Wine or not. `None`: nowhere (a
-/// launcher on Windows reads the output and says what is missing itself).
-fn ask_in(console: bool, wine: bool) -> Option<AskIn> {
-    match (console, wine) {
-        (true, _) => Some(AskIn::Console),
-        (false, true) => Some(AskIn::Box),
-        (false, false) => None,
-    }
-}
-
-/// The console's question without its `[Y/n]`, for the box's Yes and No buttons.
-fn box_question(question: &str) -> &str {
-    let question = question.trim_end();
-    question.strip_suffix("[Y/n]").unwrap_or(question).trim_end()
-}
-
-/// Shows `text` in a box titled Darner with `flags`; the button pressed.
+/// Shows `text` in a box titled Indica Native with `flags`; the button pressed.
 #[cfg(windows)]
 fn message_box(text: &str, flags: u32) -> i32 {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW};
     let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let (text, title) = (wide(text), wide("Darner"));
+    let (text, title) = (wide(text), wide("Indica Native"));
     // SAFETY: both strings end with a nul and live through the call; no owner window.
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), flags | MB_TOPMOST | MB_SETFOREGROUND) }
 }
@@ -369,14 +343,6 @@ fn box_answer(result: i32) -> Option<bool> {
         IDNO => Some(false),
         _ => None,
     }
-}
-
-/// Asks `lines` and the question in a Yes/No box.
-#[cfg(windows)]
-fn ask_in_box(lines: &[String]) -> Option<bool> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONQUESTION, MB_YESNO};
-    let text = format!("{}\n\n{}", lines.join("\n"), box_question(tr("play.download_multiple")));
-    box_answer(message_box(&text, MB_YESNO | MB_ICONQUESTION))
 }
 
 /// A question with Yes and No, wherever this was started from. Yes where no box can be shown.
@@ -407,95 +373,17 @@ fn box_says(text: &str, failed: bool) {
 }
 
 #[cfg(not(windows))]
-fn ask_in_box(_lines: &[String]) -> Option<bool> {
-    None
-}
-
-#[cfg(not(windows))]
 pub(crate) fn yes_in_box(_text: &str) -> bool {
     true
 }
 
 #[cfg(not(windows))]
-fn box_says(_text: &str, _failed: bool) {}
-
-/// Asks once whether to fetch `kind`'s files (`picked`: DLSS or FSR was picked; `card`: the
-/// card's name where FSR is taken on it by default), and fetches them on a "yes".
-fn offer(kind: Kind, picked: bool, card: Option<&str>) {
-    let Some(home) = darner_core::folders::home() else { return };
-    let to = kind.folder(&home);
-    let declined = to.join(DECLINED);
-    let missing = match kind {
-        Kind::Nvidia => "play.dlss.missing",
-        Kind::Amd => "play.fsr.missing",
-        Kind::Intel => "play.xess.missing",
-    };
-    let ask = ask_in(can_ask(), on_wine());
-    let Some(ask) = ask.filter(|_| should_ask(std::fs::read_to_string(&declined).ok().as_deref(), picked)) else {
-        println!("{}", tr(missing));
-        return;
-    };
-    let lines: Vec<String> = match kind {
-        Kind::Nvidia => vec![tr("play.dlss.offer").to_owned(), tr("play.dlss.licence").to_owned()],
-        Kind::Amd => {
-            let mut lines = match card {
-                Some(card) => vec![tr_format("play.fsr.instead_of_dlss", &[&card]), tr("play.fsr.offer_supported").to_owned()],
-                None => vec![tr("play.fsr.offer").to_owned()],
-            };
-            lines.push(tr("play.fsr.licence").to_owned());
-            lines.push(tr("play.fsr.download_size").to_owned());
-            lines
-        }
-        Kind::Intel => vec![tr("play.xess.offer").to_owned(), tr("play.xess.licence").to_owned()],
-    };
-    for line in &lines {
-        println!("{line}");
-    }
-    let yes = match ask {
-        AskIn::Console => {
-            print!("{}", tr("play.download_multiple"));
-            let _ = std::io::stdout().flush();
-            let mut answer = String::new();
-            let _ = std::io::stdin().read_line(&mut answer);
-            !says_no(&answer)
-        }
-        AskIn::Box => {
-            let Some(yes) = ask_in_box(&lines) else {
-                println!("{}", tr(missing));
-                return;
-            };
-            println!("{} {}", box_question(tr("play.download_multiple")), if yes { "yes" } else { "no" });
-            yes
-        }
-    };
-    if !yes {
-        let _ = std::fs::create_dir_all(&to);
-        let _ = std::fs::write(&declined, declined_text(kind.command(), picked));
-        let skipped = match kind {
-            Kind::Nvidia => "play.dlss.skipped",
-            Kind::Amd => "play.fsr.skipped",
-            Kind::Intel => "play.xess.skipped",
-        };
-        println!("{}", tr(skipped));
-        return;
-    }
-    let _ = std::fs::remove_file(&declined);
-    match fetch(kind, &to) {
-        Ok(bin) => {
-            say_ready(kind, &bin);
-            if ask == AskIn::Box {
-                box_says(&ready_text(kind, &bin), false);
-            }
-        }
-        Err(e) => {
-            let text = format!("{e:#}\n{}", by_hand(kind, &to));
-            println!("{text}");
-            if ask == AskIn::Box {
-                box_says(&text, true);
-            }
-        }
-    }
+pub(crate) fn answer_in_box(_text: &str) -> Option<bool> {
+    Some(true)
 }
+
+#[cfg(not(windows))]
+pub(crate) fn say_in_box(_text: &str) {}
 
 /// An option's value at this start: its variable where set (it wins over the file, as the
 /// layer reads it), else the settings file's line.
@@ -506,56 +394,19 @@ fn option(settings: Option<&Path>, var: &str, key: &str) -> Option<String> {
         .or_else(|| settings.and_then(|s| darner_hle::settings::layer_value(s, key)))
 }
 
-/// At a start of the game, before the title (and before the menu's choices are read, so that
-/// what they prepare from AMD's folder sees a fetch of this start): offers the files of NVIDIA
-/// and AMD that the start would use and that are not found.
-pub(crate) fn at_start(exe: &Path) {
-    let settings = crate::title::settings_file(exe);
-    let settings = settings.as_deref();
-    let upscaler = upscaler_pick(option(settings, "DARNER_UPSCALER", "upscaler").as_deref());
-    let generation = generation_on(option(settings, "DARNER_FRAME_GENERATION", "frame_generation").as_deref());
-    let generator = generator_pick(option(settings, "DARNER_FRAME_GENERATOR", "frame_generator").as_deref());
-    // F1's pacing row is in the menu's own file.
-    let backend = std::env::var("DARNER_FG_BACKEND")
-        .ok()
-        .or_else(|| settings.and_then(|s| darner_hle::settings::menu_value(s, "fg_backend")));
-    let streamline = backend.is_some_and(|b| b.trim().eq_ignore_ascii_case("streamline"));
-    if upscaler == Pick::Off && !generation && !streamline {
-        return;
-    }
-    let gpu = darner_hle::rig::detect().gpu;
-    let rtx = gpu.as_ref().and_then(darner_hle::rig::Gpu::rtx).map(|(generation, _)| generation);
-    let plan = plan(upscaler, generation, generator, streamline, rtx);
-    if plan.dlss {
-        let model = darner_gpu::dlss::model_folder().map(PathBuf::from);
-        let streamline_found = !plan.streamline || darner_gpu::slfg::find_runtime().is_ok();
-        // Ray Reconstruction asked (`DARNER_RR=1` or F1's row): its own model too.
-        let rr = crate::native::is_on(option(settings, "DARNER_RR", "ray_reconstruction").as_deref(), None);
-        if nvidia_missing(model.as_deref(), plan.dlssg, streamline_found, rr) {
-            offer(Kind::Nvidia, plan.dlss_picked, None);
-        }
-    }
-    if plan.fsr && amd_missing(darner_gpu::ffx::amd_folder().as_deref()) {
-        let card = gpu.as_ref().map(|g| g.name.as_str()).filter(|_| !plan.fsr_picked);
-        offer(Kind::Amd, plan.fsr_picked, card);
-    }
-    if plan.xess && !has_intels() {
-        offer(Kind::Intel, true, None);
-    }
-}
+// N2 removes the automatic startup SDK offer/prompt entirely. There is no
+// `at_start` entry point: files are fetched only by an explicit `get-dlss`,
+// `get-fsr` or `get-xess` command (from an intentional terminal or the F1
+// row's explicit hidden fetch), always into `<root>\downloads`.
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn with_no_console_under_wine_the_offer_asks_in_a_box() {
-        // A Steam shortcut under Proton: no console, so the console question cannot be asked.
-        assert_eq!(ask_in(false, true), Some(AskIn::Box));
-        assert_eq!(ask_in(true, true), Some(AskIn::Console));
-        assert_eq!(ask_in(true, false), Some(AskIn::Console));
-        // A launcher on Windows reads the output: it is told what is missing, nothing asks.
-        assert_eq!(ask_in(false, false), None);
+    fn automatic_offer_is_removed_and_hidden_fetches_use_no_window() {
+        assert!(hidden_fetcher(false), "F1/hidden/desktop fetch never shows a console");
+        assert!(!hidden_fetcher(true), "intentional terminal fetch may show its output");
     }
 
     #[test]
@@ -581,14 +432,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&to);
     }
 
-    #[test]
-    fn the_box_asks_the_consoles_question_without_its_y_n() {
-        assert_eq!(box_question("Download them now? [Y/n] "), "Download them now?");
-        assert_eq!(box_question("现在下载吗？[Y/n]"), "现在下载吗？");
-        assert_eq!(box_question("Download them now?"), "Download them now?");
-        darner_core::i18n::initialize(None);
-        assert!(!box_question(tr("play.download_multiple")).contains("[Y/n]"));
-    }
 
     #[test]
     fn options_are_read_by_their_text_or_their_number() {
@@ -685,7 +528,7 @@ mod tests {
         assert!(should_ask(None, false));
         assert!(should_ask(None, true));
         let plain = declined_text("get-dlss", false);
-        assert!(plain.contains("darner get-dlss"));
+        assert!(plain.contains("Indica.exe get-dlss"));
         assert!(!should_ask(Some(&plain), false));
         assert!(should_ask(Some(&plain), true), "DLSS picked after a no without it (#514)");
         let with_pick = declined_text("get-fsr", true);
@@ -706,13 +549,14 @@ mod tests {
     }
 
     #[test]
-    fn the_fetch_folders_are_darners() {
-        let home = Path::new(r"C:\Users\x\AppData\Local\darner");
-        assert_eq!(Kind::Nvidia.folder(home), home.join("nvidia-sdk"));
-        assert_eq!(Kind::Amd.folder(home), home.join("amd-fidelityfx"));
+    fn the_fetch_folders_are_under_the_isolated_roots_downloads_folder() {
+        let downloads = Path::new(r"C:\Users\x\AppData\Local\IndicaNative\downloads");
+        assert_eq!(Kind::Nvidia.folder(downloads), downloads.join("nvidia-sdk"));
+        assert_eq!(Kind::Amd.folder(downloads), downloads.join("amd-fidelityfx"));
         assert_eq!(Kind::Nvidia.command(), "get-dlss");
         assert_eq!(Kind::Amd.command(), "get-fsr");
-        assert_eq!((Kind::Intel.folder(home), Kind::Intel.command()), (home.join("intel-xess"), "get-xess"));
+        assert_eq!((Kind::Intel.folder(downloads), Kind::Intel.command()), (downloads.join("intel-xess"), "get-xess"));
+        assert!(!downloads.to_string_lossy().contains("darner"));
     }
 
     #[test]

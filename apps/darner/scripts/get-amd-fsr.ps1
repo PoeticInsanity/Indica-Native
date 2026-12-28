@@ -1,9 +1,8 @@
 # Fetches the AMD files for FSR upscaling (FSR 4 / FSR 3.1) and FSR frame generation (about 85 MB) from AMD's own
-# GitHub (the FidelityFX SDK, GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) into a folder: <To>, by default
-# %LOCALAPPDATA%\darner\amd-fidelityfx, where darner.exe looks for them (`darner get-fsr`, and the offer at a
-# start, run this with -To). They are AMD's, under AMD's licence (saved beside them: read it); this repository does
-# not carry them, so each person gets them from AMD directly. Each file is checked against the SHA-256 of the
-# copy Darner was tested with; one that differs is not kept.
+# GitHub (the FidelityFX SDK, GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) into a folder given explicitly as -To
+# (Indica.exe passes <root>\downloads\amd-fidelityfx; no default path). They are AMD's, under AMD's licence
+# (saved beside them: read it); this repository does not carry them, so each person gets them from AMD directly.
+# Each file is checked against the SHA-256 of the copy Darner was tested with; one that differs is not kept.
 param(
     [string]$Tag = 'v2.4.0',
     [string]$To = '',
@@ -12,7 +11,8 @@ param(
 )
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-$bin = if ($To) { $To } else { Join-Path $env:LOCALAPPDATA 'darner\amd-fidelityfx' }
+if (-not $To) { throw 'Pass -To <explicit downloads folder> (no default Darner path)' }
+$bin = $To
 $base = if ($Base) { $Base } else { "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/$Tag/Kits/FidelityFX" }
 # What the game loads, and the SHA-256 of the copies tested (FidelityFX SDK v2.4.0).
 $files = [ordered]@{

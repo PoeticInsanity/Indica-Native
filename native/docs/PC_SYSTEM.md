@@ -1,5 +1,7 @@
 # The game's side of the system on a PC
 
+> **Indica Native N2:** the outer `Indica.exe` resolves the isolated root (`%LOCALAPPDATA%\IndicaNative`, absolute `INDICA_ROOT` for tests) and passes the same root/default to the generated host; native `Config` ignores portable `<exe>\data`/`cache` and legacy `%LOCALAPPDATA%\darner`/`DARNER_HOME`/`DARNER_DATA_DIR`/`DARNER_CACHE_DIR`. Data lives under `<root>\data`, cache under `<root>\cache`, generated runtime/packs under `<root>\runtime\native`, logs under `<root>\logs`. The game folder named by `DARNER_GAME_DIR` is read-only: save share exports and pending imports use `<root>\exports`, TrueKeys files and bindings live under `<root>\config`, and `game\truekeys.ini` is never imported. Updates are off, automatic mod loading is disabled, no automatic NVIDIA driver-profile/power writes, admin relaunch or driver-cache deletion occur, and background `native-later` preparation is retired (deferred work waits for the next direct start). Training/profiling output goes under `<root>\data\profile` in such builds. This N2 note supersedes legacy paths in the upstream notes below.
+
 The renderer (`docs/PC_RENDER.md`) replaced what the game asks of the graphics card. This is about everything else it asked of the console:
 how it is started, memory, files, saves, the player, work in the background, sound, input. It is a PC program: Windows starts the
 game's own exe, what Windows has is asked of Windows, and what only a console has is code of ours (`crates/darner-pc/src/system/`,

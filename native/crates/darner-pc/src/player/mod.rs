@@ -82,7 +82,7 @@ fn save_folders() -> std::io::Result<(PathBuf, PathBuf)> {
     save_share::data().zip(save_share::share()).ok_or_else(|| std::io::Error::other("the game has not begun"))
 }
 
-/// The save of the profile that plays, in a new zip in `Saves` beside the game's program. (What the game handed in is on disk first.)
+/// The save of the profile that plays, in a new zip under `<root>\exports`. (What the game handed in is on disk first.)
 pub fn export_save() -> std::io::Result<PathBuf> {
     const AT_MOST: Duration = Duration::from_secs(5);
     let (data, share) = save_folders()?;
@@ -132,20 +132,22 @@ fn has_a_save(data: &Path) -> bool {
 
 // ---- Logs --------------------------------------------------------------------------------------------------------------------------------
 
-/// The logs and settings in a new zip in Darner's folder `logs`, with the player's name left out of paths.
+/// The logs and settings in a new zip under `<root>\logs`, with the player's
+/// name left out of paths. No legacy home or beside-game log folder is read.
 pub fn zip_logs() -> std::io::Result<PathBuf> {
     let data = shared()?;
-    let of = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let home = of("DARNER_HOME").or_else(|| Some(of("LOCALAPPDATA")?.join("darner")));
-    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("logs")));
-    let mut logs: Vec<_> = home.iter().map(|home| ("logs", home.join("logs"))).chain(beside.map(|at| ("logs-beside-the-game", at))).collect();
-    let keys = home.as_deref().map(logs::keys).unwrap_or_default();
-    let to = home.map_or_else(|| data.to_owned(), |home| home.join("logs"));
+    let roots = darner_core::paths::Roots::resolve().map_err(std::io::Error::other)?;
+    let logs_dir = roots.logs_dir();
+    let config = roots.config_dir();
+    let mut logs: Vec<(&str, PathBuf)> = vec![("logs", logs_dir.clone())];
+    let keys = logs::keys(&config);
+    let to = logs_dir.clone();
     let mut files = vec![("settings.ini", data.join("settings.ini")), ("crashes.log", data.join("crashes.log"))];
     files.extend(darner_input::mnk::bindings_path().map(|path| ("bindings.ini", path)));
     files.extend(darner_input::controls_ini_path().map(|path| ("controls.ini", path)));
     files.extend(keys.iter().map(|(name, path)| (name.as_str(), path.clone())));
-    files.extend(of("DARNER_LOG_FILE").filter(|own| logs.iter().all(|(_, folder)| own.parent() != Some(folder))).map(|own| ("this-run.log", own)));
+    let named_log = std::env::var_os("DARNER_LOG_FILE").filter(|v| !v.is_empty()).map(PathBuf::from);
+    files.extend(named_log.filter(|own| own.parent() != Some(logs_dir.as_path())).map(|own| ("this-run.log", own)));
     logs.retain(|(_, folder)| folder.is_dir());
     logs::collect(&logs, &files, &to, &save_share::stamp().replace(' ', "_"), save_share::dos_now())
 }

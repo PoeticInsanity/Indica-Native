@@ -1,11 +1,11 @@
-# Fetches the NVIDIA files DLSS, Ray Reconstruction and DLSS frame generation need (about 120 MB) from NVIDIA's own GitHub into
-# <To>\Streamline\bin\x64, by default %LOCALAPPDATA%\darner\nvidia-sdk, where darner.exe looks for them
-# (`darner get-dlss`, and the offer at a start, run this with -To). They are NVIDIA's, under NVIDIA's licences
+# Fetches the NVIDIA files DLSS, Ray Reconstruction and DLSS frame generation (about 120 MB) from NVIDIA's own GitHub into
+# <To>\Streamline\bin\x64. Indica.exe passes <root>\downloads\nvidia-sdk explicitly (no default path).
+# They are NVIDIA's, under NVIDIA's licences
 # (saved beside them: read them); this repository does not and may not carry them, so each person gets them
 # from NVIDIA directly. Nothing of NVIDIA's is needed to build darner: the files are loaded when the game runs.
 param(
     [string]$StreamlineTag = 'v2.14.16',
-    # The folder for them (`darner get-dlss` names <Darner folder>\nvidia-sdk).
+    # The folder for them (Indica.exe get-dlss passes <root>\downloads\nvidia-sdk explicitly).
     [string]$To = '',
     # Skip the signature check below (only if NVIDIA's files fail it for a reason you have looked into).
     [switch]$SkipSignatureCheck,
@@ -14,7 +14,8 @@ param(
 )
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest's progress bar makes it many times slower
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-$sdk = if ($To) { $To } else { Join-Path $env:LOCALAPPDATA 'darner\nvidia-sdk' }
+if (-not $To) { throw 'Pass -To <explicit downloads folder> (no default Darner path)' }
+$sdk = $To
 $sl = Join-Path $sdk 'Streamline'
 $bin = Join-Path $sl 'bin\x64'
 # What is loaded when the game runs: Streamline's interposer and plugins, DLSS, Ray Reconstruction and the frame generation model.

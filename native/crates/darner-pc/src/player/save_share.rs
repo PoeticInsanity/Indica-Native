@@ -2,17 +2,17 @@
 //!
 //! A save is the title's data folder's `saves` (the game's save containers)
 //! and `storage` (its persistent local storage), under `<data>\<title id>`.
-//! Export writes them into one zip file in `Saves` beside the game's
-//! executable, to send as it is; another player puts that zip into their own
-//! `Saves` and picks it in the menu's list. An import is staged
+//! Export writes them into one zip file under `<root>\exports` (never the
+//! game folder), to send as it is; another player puts that zip into their
+//! own root's `exports` and picks it in the menu's list. An import is staged
 //! (`import-pending` in the data folder) and put in place at the next start,
 //! before the title runs: the running game holds its saves and would write
 //! over an import with its next autosave. The save it replaces is zipped into
-//! `Saves` first ("backup before import ..."), so nothing is lost.
+//! `exports` first ("backup before import ..."), so nothing is lost.
 //!
 //! A zip zipped again by hand (Windows' "Compress to ZIP file", with the
 //! export's folder around it) imports too, and so does a save folder put in
-//! `Saves` as it is (as the first test build exported them).
+//! `exports` as it is (as the first test build exported them).
 
 use super::zip;
 use std::io;
@@ -118,7 +118,7 @@ fn bring_home(saves: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The folders [`start`] found: `<data>\<title id>` and `Saves` in the game's folder.
+/// The folders [`start`] found: `<data>\<title id>` and `<root>\exports`.
 static FOLDERS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
 
 /// `<data>\<title id>` (a profile's folder in it): where the running title's saves are (set by [`start`]).
@@ -126,9 +126,14 @@ pub fn data() -> Option<PathBuf> {
     FOLDERS.get().map(|f| f.0.clone())
 }
 
-/// `Saves` beside the game's executable (set by [`start`]).
+/// `<root>\exports` (set by [`start`]); never the game's folder.
 pub fn share() -> Option<PathBuf> {
     FOLDERS.get().map(|f| f.1.clone())
+}
+
+/// The root-local share folder: `<root>\exports`, never `<game>\Saves`.
+fn share_in(roots: &darner_core::paths::Roots) -> PathBuf {
+    roots.exports_dir()
 }
 
 /// A folder of our own for work in progress, deleted when dropped unless kept
@@ -585,8 +590,8 @@ pub fn apply(data: &Path, share: &Path, stamp: &str) -> io::Result<Option<PathBu
 /// At start, before the title runs: the folders the menu uses (`data`,
 /// `<data>\<title id>`; `Saves` in `game`, the executable's folder), and a
 /// staged import put in place. The player is told on the screen how that went. A line for the console, if one was.
-pub fn start(data: &Path, game: &Path) -> Option<String> {
-    let share = game.join("Saves");
+pub fn start(data: &Path, _game: &Path) -> Option<String> {
+    let share = darner_core::paths::Roots::resolve().ok().map(|roots| share_in(&roots))?;
     let _ = FOLDERS.set((data.to_path_buf(), share.clone()));
     match apply(data, &share, &stamp()) {
         Ok(None) => None,
@@ -651,6 +656,22 @@ mod tests {
         apply(data.path(), share.path(), "retry").unwrap().unwrap();
         assert_eq!(read(&data.path().join(SLOT)), "second progress");
         assert!(!data.path().join("storage/cache").exists());
+    }
+
+    #[test]
+    fn exports_live_under_the_isolated_root_and_never_in_the_game_folder() {
+        let base = std::env::temp_dir().join(format!("larp-save-share-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let roots = darner_core::paths::Roots::at(base.join("root")).unwrap();
+        let share = share_in(&roots);
+        assert_eq!(share, base.join("root").join("exports"));
+        let game = base.join("game");
+        std::fs::create_dir_all(game.join("Saves")).unwrap();
+        std::fs::write(game.join("Saves").join("sentinel.txt"), b"untouched").unwrap();
+        assert_eq!(share, base.join("root").join("exports"));
+        assert!(!share.starts_with(&game));
+        assert_eq!(std::fs::read(game.join("Saves").join("sentinel.txt")).unwrap(), b"untouched");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

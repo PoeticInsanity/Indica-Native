@@ -1,13 +1,13 @@
 //! The game as a Windows program of its own (`native/`, from Hustler by CoinTosser, GPL-3.0-or-later): a start without arguments makes that program
 //! from the player's own copy of the game and starts it.
 //!
-//! All of it lies in the folder `native` beside `darner.exe`, and a player is given `darner.exe` alone:
+//! All of it lies in the isolated root's folder `runtime\native`, and a player is given `Indica.exe` alone:
 //!
 //! - `darner_native.dll`, `darner-native.exe` and Microsoft's `D3D12\D3D12Core.dll` are carried and written there ([`parts`]);
 //! - `render.pack` is made there once from the game's files ([`making`]);
 //! - `render.raw.pack` is made there for players who want raw reflections (`rr_raw`), beside the other, which stays as it is ([`raw`]);
 //! - `render.more.pack` is made there of programs the game asked for that its own files do not have, as mods bring them ([`more`]);
-//! - `render.pipelines`, the list of the engine's pipelines, is no part of the game's files: only the game having run says it. `darner.exe` carries one,
+//! - `render.pipelines`, the list of the engine's pipelines, is no part of the game's files: only the game having run says it. `Indica.exe` carries one,
 //!   and it is joined with what the engine created here ([`making::list`]), so a first start has everything made before play ([`prepare`]). A build
 //!   without that list does without: before play only what needs none is made, and the rest once the first session is over;
 //! - `darner.exe`, the game's program, is made by `darner-native.exe` at every start that finds another version of it;
@@ -26,6 +26,7 @@ mod prepare;
 mod programs;
 mod still;
 
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -33,6 +34,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use crate::preload_ui::{self, Look, Outcome, PREPARING};
+
+/// Hidden helpers allocate no console window.
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// The build of the game `native/` is for: the BLAKE3 of its executable (`native/`'s `title::BUILD`).
 const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
@@ -43,8 +47,9 @@ const PROGRAM: &str = "darner.exe";
 /// What the program's log says once all of ours is in place, and how long a start may take to get there.
 const BEGINS: &str = "everything is in place; the game begins";
 const START: Duration = Duration::from_secs(90);
-/// Where the program's log is, in its folder, if it could not be made where we want it (`native/crates/darner-core/src/logging.rs`).
-const LOG_BESIDE: &str = "logs/native.log";
+/// The fallback log's file name under `<root>\logs` when the play log cannot
+/// be made (`native/crates/darner-core/src/logging.rs`).
+const LOG_FALLBACK: &str = "native.log";
 /// How long converting what mods brought may take. (It is seconds.)
 const PATIENCE_FOR_MODS: Duration = Duration::from_secs(180);
 /// Behind it, or without a log, the program is watched for so long.
@@ -65,14 +70,13 @@ static MAKING_FIRST: Look = Look { about: "native.make.first", ..MAKING };
 /// lies beside it.
 pub(crate) fn start(game: &Path, console: Option<crate::Console>, log: Option<&Path>) -> Result<()> {
     let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned())).context("this program's folder")?;
-    let folder = beside.join("native");
+    let roots = darner_core::paths::Roots::resolve()?;
+    let folder = roots.native_runtime_dir();
     if parts::PARTS.is_empty() && !folder.is_dir() {
-        bail!("this build of darner.exe was made without the game's Windows program");
+        bail!("this build of Indica.exe was made without the game's Windows program");
     }
     // (It runs in that folder, where the way to the game from here leads elsewhere.)
     let game = &std::path::absolute(game).unwrap_or_else(|_| game.to_owned());
-    // (What goes on behind the last game would take the card and the processor from this one.)
-    prepare::stop_later(&folder);
     let settings = crate::title::settings_file(game);
     let kept = |key: &str| settings.as_deref().and_then(|s| darner_hle::settings::menu_value(s, key));
     // (What is shown before the game is there speaks the menu's language too.)
@@ -165,11 +169,9 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
         if !put.is_empty() {
             println!("native         Windows lacks {}: the game's own go beside its program", put.join(", "));
         }
-        // NVIDIA's and AMD's files this start would use and lacks: asked for before the long work.
-        crate::sdk_offer::at_start(game);
-        // (The player may keep Darner's pipelines elsewhere than in the cache.)
-        let mut from = crate::pipeline_list::lists_in(&config.cache_dir.join("pipelines"));
-        from.extend(crate::left_over::list_of(game).filter(|darners| !from.contains(darners)));
+        // No automatic SDK offer, prompt or download starts here (N2).
+        // Only the isolated root's cache is used; legacy carry-over lists are retired.
+        let from = crate::pipeline_list::lists_in(&config.cache_dir.join("pipelines"));
         list(folder, game, &from);
         if !make(game, folder, &made_for, &job)? {
             return Ok(());
@@ -189,6 +191,10 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
             .arg("pc-program")
             .args([game, &program])
             .arg(crate::header::build_name())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
             .context("making the game's Windows program")?;
         if !made.status.success() {
@@ -204,7 +210,9 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
     let around = |run: &mut Command| -> Result<()> {
         run.current_dir(folder)
             .env("DARNER_GAME_DIR", game.parent().context("the game's folder")?)
-            .envs(folders([&config.data_dir, &config.cache_dir], darner_core::folders::outside));
+            .env("DARNER_OUTER_WATCH", "1");
+        // The child resolves the same isolated root from INDICA_ROOT / the
+        // default; no legacy DARNER_* storage markers are passed.
         // (It may start itself again with raw reflections turned on, and has them made by us then.)
         if let Some(by) = std::env::current_exe().ok().and_then(|own| raw_by(&own, game, &made_for)) {
             run.env(RAW_BY, by);
@@ -218,8 +226,9 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
         }
         Ok(())
     };
-    // What is not compiled before play: whether it is made behind the game.
-    let (mut later, mut skipped) = (None, String::new());
+    // N2: anything not prepared before play is deferred to the next direct
+    // start. No background `native-later` process is spawned.
+    let (mut deferred, mut skipped) = (false, String::new());
     // (Twice where the first time finds that the programs came to harm on the disk: they are made again in between.)
     for again in [true, false] {
         if runs(&program) || job.is_done() {
@@ -228,9 +237,9 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
         skipped.clear();
         // (Before a first session only what needs no list is made.)
         let first = !job.has_list();
-        later = Some(first);
+        deferred = first;
         if first {
-            println!("native         no list of the game's pipelines yet: those of compute are made before play, the rest when the game is closed; this first session may stutter");
+            println!("native         no list of the game's pipelines yet: those of compute are made before play, the rest at the next start; this first session may stutter");
         }
         if let Some(why) = job.no_room() {
             println!("native         pipelines are not made before play: {why}");
@@ -239,14 +248,15 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
             let mut other = job.command("native-prepare")?;
             around(&mut other)?;
             match preload_ui::show(other, &PREPARING) {
-                Outcome::Finished(Ok(ended)) if ended.success() => later = first.then_some(true),
+                Outcome::Finished(Ok(ended)) if ended.success() => deferred = first,
                 Outcome::Finished(ended) => {
                     let why = preload_ui::why().unwrap_or_else(|| ended.map_or_else(|e| e.to_string(), |ended| ended.to_string()));
                     println!("native         not every pipeline was made before play: {why}");
                     skipped = format!("not all were made: {why}");
+                    deferred = true;
                 }
                 Outcome::PlayNow => {
-                    later = Some(true);
+                    deferred = true;
                     skipped = "the player did not want to wait".to_owned();
                     break;
                 }
@@ -263,50 +273,30 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
     }
     let mut run = Command::new(&program);
     around(&mut run)?;
-    if later.is_some() && std::env::var_os("DARNER_PC_RENDER_PREPARE").is_none() {
+    if deferred && std::env::var_os("DARNER_PC_RENDER_PREPARE").is_none() {
         // (It would open the same window once more. The game's log says why, and a start the menu asks for to have them made does not heed it.)
-        let why = if skipped.is_empty() { "what needs no list was made" } else { &skipped };
-        run.env("DARNER_PC_RENDER_PREPARE", format!("later: {}", why.replace('\0', " ")));
+        let why = if skipped.is_empty() { "what needs no list was made; the rest waits for the next start" } else { &skipped };
+        run.env("DARNER_PC_RENDER_PREPARE", format!("deferred: {}", why.replace('\0', " ")));
     }
     let its = named("native");
     if let Some(its) = &its {
         run.env("DARNER_LOG_FILE", its);
     }
-    // (Not our pipes: they end with this process.)
-    run.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    // (What an earlier one left there is not this one's.)
-    let _ = std::fs::remove_file(folder.join(LOG_BESIDE));
+    // (Not our pipes: they end with this process. The host is GUI-subsystem;
+    // CREATE_NO_WINDOW keeps any console helper from flashing.)
+    run.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    let fallback_log = roots.logs_dir().join(LOG_FALLBACK);
     let running = run.spawn().with_context(|| format!("starting {}", program.display()))?;
     println!("native         {}", program.display());
-    watch(running, its.as_deref(), folder)?;
-    if later == Some(true) {
-        let mut other = job.command("native-later")?;
-        around(&mut other)?;
-        match prepare::alone(&mut other).spawn() {
-            Ok(_) => println!("native         pipelines go on being made after the game is closed"),
-            Err(e) => println!("native         the pipelines are left to the next start: {e}"),
-        }
-    }
+    watch(running, its.as_deref(), folder, &fallback_log)?;
     Ok(())
 }
 
-/// The player's data and the cache as the game's program is told them. Where nobody set them in Windows (`outside`), they are marked as our own: a
-/// program of ours that the game starts inherits them, and would otherwise keep to them after another Darner folder was picked in the menu, whose files
-/// it had just copied. What was saved in that run would then be missing from the next start.
-fn folders(now: [&Path; 2], outside: impl Fn(&str) -> bool) -> Vec<(&'static str, std::ffi::OsString)> {
-    use darner_core::folders::{CACHE, DATA, PICKED_CACHE, PICKED_DATA};
-    let mut all = Vec::new();
-    for (path, name, ours) in [(now[0], DATA, PICKED_DATA), (now[1], CACHE, PICKED_CACHE)] {
-        all.push((name, path.into()));
-        if !outside(name) {
-            all.push((ours, "1".into()));
-        }
-    }
-    all
-}
-
 /// Waits until the game has begun. `Err`: it ended before.
-fn watch(mut game: std::process::Child, log: Option<&Path>, folder: &Path) -> Result<()> {
+fn watch(mut game: std::process::Child, log: Option<&Path>, folder: &Path, fallback_log: &Path) -> Result<()> {
     let started = Instant::now();
     let mut begun = log.is_none().then_some(started);
     while begun.map_or(started.elapsed() < START, |begun| begun.elapsed() < WATCHED) {
@@ -314,7 +304,7 @@ fn watch(mut game: std::process::Child, log: Option<&Path>, folder: &Path) -> Re
             if ended.success() {
                 return Ok(());
             }
-            let said = said(log, folder);
+            let said = said(log, fallback_log);
             let why = said.as_ref().and_then(|(_, text)| cannot(text)).unwrap_or_else(|| in_words(ended.code()).map_or_else(|| ended.to_string(), str::to_owned));
             let its = match said {
                 None if wrong_library(ended.code()) => strange_libraries(folder),
@@ -327,7 +317,7 @@ fn watch(mut game: std::process::Child, log: Option<&Path>, folder: &Path) -> Re
             };
             bail!("the game ended while starting: {why}{its}");
         }
-        if begun.is_none() && said(log, folder).is_some_and(|(_, text)| text.contains(BEGINS)) {
+        if begun.is_none() && said(log, fallback_log).is_some_and(|(_, text)| text.contains(BEGINS)) {
             begun = Some(Instant::now());
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -359,9 +349,9 @@ fn strange_libraries(folder: &Path) -> String {
     format!(" (Windows could not use a library it found. These are not Darner's: {}. Move them out of {} and start again)", names.join(", "), folder.display())
 }
 
-/// What the program has said so far, and where: in the log it was given, else in the one beside it.
-fn said(log: Option<&Path>, folder: &Path) -> Option<(PathBuf, String)> {
-    [log?.to_owned(), folder.join(LOG_BESIDE)].into_iter().find_map(|at| {
+/// What the program has said so far, and where: in the log it was given, else in the root logs fallback.
+fn said(log: Option<&Path>, fallback: &Path) -> Option<(PathBuf, String)> {
+    log.into_iter().map(Path::to_path_buf).chain(std::iter::once(fallback.to_path_buf())).find_map(|at| {
         let text = std::fs::read(&at).ok().filter(|text| !text.is_empty())?;
         Some((at, String::from_utf8_lossy(&text).into_owned()))
     })
@@ -442,10 +432,16 @@ fn more(game: &Path, folder: &Path, build: &str, wanted: &Path) -> Result<()> {
 
 /// Has a few programs made in a process of its own: what the converter is told of the card counts for all of a process. (Some seconds, without a window.)
 fn unseen(what: &str, game: &Path, folder: &Path, build: &str) -> Result<()> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut other = Command::new(std::env::current_exe()?);
-    let ended = other.arg(what).args([game, folder]).arg(build).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output()?;
+    let ended = other
+        .arg(what)
+        .args([game, folder])
+        .arg(build)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()?;
     let said = String::from_utf8_lossy(&ended.stdout);
     said.lines().filter(|line| line.starts_with("native ")).for_each(|line| println!("{line}"));
     if !ended.status.success() {
@@ -483,15 +479,20 @@ pub(crate) fn helper() -> Option<i32> {
     let given: Vec<PathBuf> = given.map(PathBuf::from).collect();
     darner_core::logging::init();
     let came = match (&*what, &given[..]) {
-        ("native-card", []) => {
+        ("native-card", []) => (|| -> Result<i32> {
             card::say_where_it_crashes();
-            crate::agility::choose();
+            if let Err(why) = crate::agility::choose() {
+                // The outer watcher reads `no card:` lines and shows this actionable
+                // error (for example an unwritable loader-required D3D12 folder).
+                println!("no card: D3D12 runtime: {why}");
+                return Ok(0);
+            }
             card::windows_own_libraries();
             // (As the native program does before its device, or a card would be sent away here that has them there.)
             crate::agility::ask_for_upload_heaps();
             println!("{}", card::look());
             Ok(0)
-        }
+        })(),
         ("native-make", [game, folder, build]) => making::all(game, folder, &build.to_string_lossy(), &making::STEPS).map(|()| 0),
         ("native-raw", [game, folder, build]) => making::raw(game, folder, &build.to_string_lossy()).map(|()| 0),
         ("native-more", [game, folder, build]) => {
@@ -504,7 +505,6 @@ pub(crate) fn helper() -> Option<i32> {
             making::more(game, folder, &build.to_string_lossy()).map(|()| 0)
         }
         ("native-prepare", job) => prepare::Job::read(job).and_then(|job| job.before_play()),
-        ("native-later", job) => prepare::Job::read(job).and_then(|job| job.behind_the_game()),
         _ => return None,
     };
     Some(came.unwrap_or_else(|why| {
@@ -588,14 +588,6 @@ mod tests {
     }
 
     #[test]
-    fn folders_nobody_set_in_windows_are_marked_as_our_own() {
-        let now = [Path::new("D"), Path::new("C")];
-        let names = |all: Vec<(&'static str, std::ffi::OsString)>| all.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
-        assert_eq!(names(folders(now, |_| false)), ["DARNER_DATA_DIR", "DARNER_DATA_DIR_PICKED", "DARNER_CACHE_DIR", "DARNER_CACHE_DIR_PICKED"]);
-        assert_eq!(names(folders(now, |name| name == "DARNER_DATA_DIR")), ["DARNER_DATA_DIR", "DARNER_CACHE_DIR", "DARNER_CACHE_DIR_PICKED"]);
-    }
-
-    #[test]
     fn the_driver_is_asked_for_memory_only_if_the_player_says_so() {
         assert!(!cvv(None, None) && !cvv(None, Some("off")) && !cvv(None, Some("default")));
         assert!(cvv(None, Some("on")) && cvv(Some("1"), Some("off")) && cvv(Some("what"), Some("On")));
@@ -655,36 +647,37 @@ mod tests {
     fn a_game_that_ends_while_starting_says_why() {
         let at = Scratch::new("watch");
         let log = at.0.join("game.log");
+        let fallback = at.0.join("logs").join(LOG_FALLBACK);
+        std::fs::create_dir_all(fallback.parent().unwrap()).unwrap();
         std::fs::write(&log, "INFO one\nERROR darner_pc::start: the game cannot start: there is no card\nINFO gone\n").unwrap();
-        let ends = |code: &str| Command::new("cmd").args(["/c", "exit", code]).spawn().unwrap();
-        let why = watch(ends("1"), Some(&log), &at.0).unwrap_err().to_string();
+        let ends = |code: &str| Command::new("cmd").args(["/c", "exit", code]).stdout(Stdio::null()).spawn().unwrap();
+        let why = watch(ends("1"), Some(&log), &at.0, &fallback).unwrap_err().to_string();
         assert!(why.starts_with("the game ended while starting: there is no card (its log: "), "{why}");
-        watch(ends("0"), Some(&log), &at.0).unwrap();
+        watch(ends("0"), Some(&log), &at.0, &fallback).unwrap();
         std::fs::write(&log, "INFO one\nERROR darner_pc::system::ending: the game ends here: a crash at darner.exe+0x12\nINFO gone\n").unwrap();
-        let why = watch(ends("1"), Some(&log), &at.0).unwrap_err().to_string();
+        let why = watch(ends("1"), Some(&log), &at.0, &fallback).unwrap_err().to_string();
         assert!(why.starts_with("the game ended while starting: a crash at darner.exe+0x12 (its log: "), "{why}");
-        assert!(watch(ends("3"), None, &at.0).unwrap_err().to_string().contains('3'));
+        assert!(watch(ends("3"), None, &at.0, &fallback).unwrap_err().to_string().contains('3'));
         // The card was lost: in words, not as a number.
         std::fs::write(&log, "INFO one\nERROR darner_pc::system::ending: host GPU device removed: a present\n").unwrap();
-        let why = watch(ends(&(0x887A_0005_u32 as i32).to_string()), Some(&log), &at.0).unwrap_err().to_string();
+        let why = watch(ends(&(0x887A_0005_u32 as i32).to_string()), Some(&log), &at.0, &fallback).unwrap_err().to_string();
         assert!(why.contains("Restart the PC") && why.contains("its log: ") && !why.contains("0x887"), "{why}");
         assert_eq!([None, Some(1), Some(0)].map(in_words), [None; 3]);
-        // Without that log: the one beside the program, or that there is none.
+        // Without that log: the root logs fallback, or that there is none.
         let none = at.0.join("none.log");
         // Another program's library is in the way: it is named, ours are not.
         let wrong = || ends(&(0xC000_0139_u32 as i32).to_string());
-        let why = watch(wrong(), Some(&none), &at.0).unwrap_err().to_string();
+        let why = watch(wrong(), Some(&none), &at.0, &fallback).unwrap_err().to_string();
         assert!(why.contains("Visual C++"), "{why}");
         for name in ["darner_native.dll", "winmm.dll", "DXGI.DLL", "notes.txt"] {
             std::fs::write(at.0.join(name), "").unwrap();
         }
-        let why = watch(wrong(), Some(&none), &at.0).unwrap_err().to_string();
+        let why = watch(wrong(), Some(&none), &at.0, &fallback).unwrap_err().to_string();
         assert!(why.contains("not Darner's: DXGI.DLL, winmm.dll. Move them out of "), "{why}");
-        let why = watch(ends("1"), Some(&none), &at.0).unwrap_err().to_string();
+        let why = watch(ends("1"), Some(&none), &at.0, &fallback).unwrap_err().to_string();
         assert!(why.contains("it left no log"), "{why}");
-        std::fs::create_dir_all(at.0.join("logs")).unwrap();
-        std::fs::write(at.0.join(LOG_BESIDE), "WARN one\nERROR darner_pc::start: the game cannot start: the disk is full\n").unwrap();
-        let why = watch(ends("1"), Some(&none), &at.0).unwrap_err().to_string();
+        std::fs::write(&fallback, "WARN one\nERROR darner_pc::start: the game cannot start: the disk is full\n").unwrap();
+        let why = watch(ends("1"), Some(&none), &at.0, &fallback).unwrap_err().to_string();
         assert!(why.starts_with("the game ended while starting: the disk is full (its log: ") && why.contains("native.log"), "{why}");
     }
 }

@@ -25,7 +25,7 @@ pub(crate) fn to_fetch() -> bool {
 
 /// Has them fetched, which takes as long as the download does. The game knows of them from its next start on.
 pub(crate) fn fetch() -> Result<(), String> {
-    super::xess::fetched_by(&super::xess::fetcher().ok_or("darner.exe was not found")?, "get-fsr", super::xess::PATIENCE)?;
+    super::xess::fetched_by(&super::xess::fetcher().ok_or("Indica.exe was not found")?, "get-fsr", super::xess::PATIENCE)?;
     files::first(&files::places(files::home().as_deref())).map(|_| ()).map_err(|looked| format!("they are not there: {looked}"))
 }
 #[path = "fsr_generated.rs"]
@@ -279,7 +279,7 @@ pub(super) fn install(device: &ID3D12Device) {
             folder
         }
         Err(looked) => {
-            tracing::info!("FSR: not to be had. Looked in {looked}. `darner get-fsr` fetches AMD's files");
+            tracing::info!("FSR: not to be had. Looked in {looked}. `Indica.exe get-fsr` fetches AMD's files");
             return;
         }
     };

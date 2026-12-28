@@ -15,6 +15,7 @@ pub mod logging;
 #[path = "../../../../crates/darner-core/src/masked.rs"]
 pub mod masked;
 pub mod pad;
+pub mod paths;
 pub mod patience;
 pub mod policy;
 pub mod switch;

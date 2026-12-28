@@ -16,6 +16,7 @@ pub mod live;
 pub mod logging;
 pub mod masked;
 pub mod pad;
+pub mod paths;
 pub mod policy;
 pub mod runinfo;
 pub mod supersample;

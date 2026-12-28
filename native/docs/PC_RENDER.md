@@ -1,5 +1,7 @@
 # The PC renderer
 
+> **Indica Native N2:** startup performs no automatic NVIDIA driver-profile or power writes, no administrator elevation/relaunch, and no automatic driver-cache deletion. The compile child runs hidden (`CREATE_NO_WINDOW`, null stdio, log file) and no background preparation continues after the game launches; remaining pipelines are deferred to the next direct start. Only the documented loader-required `D3D12\` folder beside `Indica.exe` may be written outside the isolated root (`%LOCALAPPDATA%\IndicaNative`; pipeline caches under `<root>\cache`). Embedded compatibility models are extracted to `<root>\runtime\native\dlss5-compat`; explicit SDK downloads live under `<root>\downloads`. `DARNER_PC_RENDER_LEARN=0` remains an explicit opt-in only.
+
 The game's own renderer decides what to draw; on the console it wrote packets for the console's graphics chip. Here the engine's functions that wrote
 those packets are ours, and they make ordinary Direct3D 12 calls on Windows: `crates/darner-pc/src/render`. The device the engine asks for everything,
 its queues, lists and fences, the loading of the game's textures and the picture on the screen are ours as well. Nothing stands between the engine and

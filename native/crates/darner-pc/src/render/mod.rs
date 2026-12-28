@@ -36,7 +36,6 @@ pub(crate) use crash::after_loss as watch_the_card;
 pub(crate) mod cvv;
 mod driver;
 mod driver_profile;
-mod driver_room;
 pub(crate) mod created;
 pub mod desc;
 pub(crate) mod dlss;
@@ -245,11 +244,6 @@ pub(crate) fn card_memory_left() -> Option<(i64, bool)> {
 /// The card's name.
 pub(crate) fn card_name() -> Option<String> {
     figures::card_name()
-}
-
-/// NVIDIA's driver keeps so many MiB for this program's programs, from the next start on.
-pub(crate) fn keep_room(mib: u32) -> Result<(), String> {
-    driver_profile::keep_room(mib)
 }
 
 /// How busy the card is, in percent, by its driver's word and by the time of our own lists ([`work`]).

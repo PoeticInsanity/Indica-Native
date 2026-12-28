@@ -62,18 +62,10 @@ pub(super) fn folder_picked(cache: bool) -> String {
 /// with its free space (`X:\darner`, or `X:\darner-cache` for the cache), and the picked one if
 /// it is none of those. The drives are looked at once a run.
 pub(super) fn folder_choices(cache: bool) -> Vec<(String, String)> {
-    static DRIVES: OnceLock<Vec<(char, u64)>> = OnceLock::new();
-    let mut all = vec![(String::new(), t(if cache { "look.cache_folder.default" } else { "look.home_folder.default" }).to_owned())];
-    for &(letter, free_gb) in DRIVES.get_or_init(fixed_drives) {
-        let path = if cache { format!("{letter}:\\darner-cache") } else { format!("{letter}:\\darner") };
-        let shown = crate::panels::f1::base::core::i18n::format("look.folder.free", &[&path, &free_gb]);
-        all.push((path, shown));
-    }
-    let picked = folder_picked(cache);
-    if !picked.is_empty() && !all.iter().any(|(v, _)| v.eq_ignore_ascii_case(&picked)) {
-        all.push((picked.clone(), picked));
-    }
-    all
+    // Indica Native stores data under its isolated root; moving data/cache to
+    // arbitrary drives is retired, so only the fixed default is offered.
+    let _ = fixed_drives;
+    vec![(String::new(), t(if cache { "look.cache_folder.default" } else { "look.home_folder.default" }).to_owned())]
 }
 
 /// The index of the picked folder in [`folder_choices`].
@@ -89,10 +81,10 @@ pub(super) fn folder_fixed(cache: bool) -> bool {
 
 /// The folders this run uses: the Darner folder and the shader cache.
 fn folders_in_use() -> (PathBuf, Option<PathBuf>) {
-    let home = crate::panels::f1::base::core::folders::home().unwrap_or_default();
-    let cache = std::env::var_os(crate::panels::f1::base::core::folders::CACHE).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let cache = cache.unwrap_or_else(|| home.join(crate::panels::f1::base::core::folders::CACHE_IN_HOME));
-    (home, Some(cache))
+    match darner_core::paths::Roots::resolve() {
+        Ok(roots) => (roots.root().to_path_buf(), Some(roots.cache_dir())),
+        Err(_) => (crate::panels::f1::base::core::folders::home().unwrap_or_default(), None),
+    }
 }
 
 /// The folder in use for a row, for its help.
@@ -105,11 +97,9 @@ pub(super) fn folder_in_use(cache: bool) -> String {
 pub(super) fn folder_pending(cache: bool) -> bool {
     let picked = folder_picked(cache);
     let now = folder_in_use(cache);
-    let default = if cache {
-        crate::panels::f1::base::core::folders::home().map(|h| h.join(crate::panels::f1::base::core::folders::CACHE_IN_HOME))
-    } else {
-        crate::panels::f1::base::core::folders::default_home()
-    };
+    let default = darner_core::paths::Roots::resolve().ok().map(|roots| {
+        if cache { roots.cache_dir() } else { roots.root().to_path_buf() }
+    });
     let wanted = if picked.is_empty() { default.map(|d| d.display().to_string()).unwrap_or_default() } else { picked };
     !wanted.trim_end_matches('\\').eq_ignore_ascii_case(now.trim_end_matches('\\'))
 }

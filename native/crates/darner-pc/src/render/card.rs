@@ -370,9 +370,8 @@ pub(super) fn make() -> Result<(), String> {
     let mut refused = Vec::new();
     for (card, said) in in_turn()? {
         let name = name_of(&said);
-        if said.VendorId == driver_profile::NVIDIA {
-            driver_profile::ask_for_room(said.DedicatedVideoMemory as u64);
-        }
+        // No automatic NVIDIA driver-profile write, power setting or elevation
+        // happens at startup (N2).
         // (It has to be there before the device.)
         streamline::before_device(&said, &name);
         let device = match device_of(&card) {
