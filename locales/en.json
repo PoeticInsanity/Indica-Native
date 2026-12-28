@@ -2440,6 +2440,22 @@
         "online.done.lan_found": "Found {0} on your network.",
         "online.done.scanning": "Looking for lobbies...",
         "look.text_box.pad": "D-pad: move · A: type · X: delete · Y: space · LB: caps · RB: done · B: cancel",
-        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys"
+        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys",
+        "trainer.choice.label": "Trainer choice",
+        "trainer.choice.kerosene": "Kerosene",
+        "trainer.choice.native": "Native",
+        "trainer.choice.off": "Off",
+        "trainer.choice.about": "Preferred trainer for future backend switching. In this build the choice is UI-only: the active trainer remains the existing Native built-in trainer. Kerosene is preferred for N6 but is unavailable until loader/build compatibility is verified; no plugin is loaded or scanned.",
+        "trainer.choice.tag.kerosene": "N6-gated",
+        "trainer.choice.tag.native": "Active: Native",
+        "trainer.choice.tag.off": "N3 active: Native",
+        "trainer.choice.note.kerosene": "Kerosene is unavailable in this build: loader/build compatibility is not verified (N6-gated). No plugin is loaded. Active trainer remains Native (built-in).",
+        "trainer.choice.note.native": "Native (Darner built-in) is selected as the preferred trainer and remains active in N3.",
+        "trainer.choice.note.off": "Off is selected as the preferred trainer. Active trainer remains Native (built-in) in N3; backend switching is N6-gated.",
+        "trainer.choice.note.restart": "Changing the active trainer or loading Kerosene requires a restart once backend switching is enabled in N6.",
+        "trainer.choice.conflict.f4": "F4 conflict: native F4 currently toggles the FPS line; no F4 remap or Kerosene hotkey is applied in N3.",
+        "trainer.choice.conflict.ws": "W/S conflict: TrueKeys uses W/S for movement and vehicle throttle; trainer steering remains unchanged in N3; input ownership is reviewed in N5/N6.",
+        "trainer.choice.conflict.hotkeys": "Hotkey conflicts: F9/F10/F11 stay reserved (native F9 cycles the performance overlay; F10 opens this menu).",
+        "trainer.choice.conflict.truekeys": "TrueKeys remains the primary keyboard/mouse path; trainer actions, controller shortcuts and hotkeys stay mutually exclusive per active trainer, with no duplicate bindings."
     }
 }

@@ -2442,6 +2442,22 @@
         "online.done.lan_found": "Found {0} on your network.",
         "online.done.scanning": "Looking for lobbies...",
         "look.text_box.pad": "D-pad: move · A: type · X: delete · Y: space · LB: caps · RB: done · B: cancel",
-        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys"
+        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys",
+        "trainer.choice.label": "修改器選擇",
+        "trainer.choice.kerosene": "Kerosene",
+        "trainer.choice.native": "Native",
+        "trainer.choice.off": "關閉",
+        "trainer.choice.about": "供日後切換後端使用的首選修改器。在此版本中此選擇僅為介面設定：目前生效的修改器仍是現有的內建 Native 修改器。Kerosene 是 N6 的首選，但在驗證載入器/建置相容性之前無法使用；不會載入或掃描任何外掛。",
+        "trainer.choice.tag.kerosene": "受 N6 限制",
+        "trainer.choice.tag.native": "生效：Native",
+        "trainer.choice.tag.off": "N3 生效：Native",
+        "trainer.choice.note.kerosene": "此版本中 Kerosene 無法使用：尚未驗證載入器/建置相容性（受 N6 限制）。不會載入任何外掛。目前生效的修改器仍是 Native（內建）。",
+        "trainer.choice.note.native": "已選擇 Native（Darner 內建）作為首選修改器，在 N3 中保持生效。",
+        "trainer.choice.note.off": "已選擇關閉作為首選修改器。N3 中目前生效的修改器仍是 Native（內建）；後端切換受 N6 限制。",
+        "trainer.choice.note.restart": "在 N6 啟用後端切換後，變更目前生效的修改器或載入 Kerosene 需要重新啟動。",
+        "trainer.choice.conflict.f4": "F4 衝突：原生 F4 目前用於切換 FPS 列；N3 不會重新對應 F4，也不會套用 Kerosene 快速鍵。",
+        "trainer.choice.conflict.ws": "W/S 衝突：TrueKeys 使用 W/S 進行移動與車輛油門；N3 中修改器的轉向控制保持不變；輸入歸屬將在 N5/N6 中核查。",
+        "trainer.choice.conflict.hotkeys": "快速鍵衝突：F9/F10/F11 保持保留（原生 F9 切換效能疊加層；F10 開啟此選單）。",
+        "trainer.choice.conflict.truekeys": "TrueKeys 仍是主要的鍵盤/滑鼠路徑；修改器操作、控制器快速鍵與熱鍵依目前生效的修改器互斥，不會重複綁定。"
     }
 }

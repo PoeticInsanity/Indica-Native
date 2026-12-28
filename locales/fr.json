@@ -2443,6 +2443,22 @@
         "online.done.lan_found": "Found {0} on your network.",
         "online.done.scanning": "Looking for lobbies...",
         "look.text_box.pad": "D-pad: move · A: type · X: delete · Y: space · LB: caps · RB: done · B: cancel",
-        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys"
+        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys",
+        "trainer.choice.label": "Choix du formateur",
+        "trainer.choice.kerosene": "Kerosene",
+        "trainer.choice.native": "Native",
+        "trainer.choice.off": "Désactivé",
+        "trainer.choice.about": "Formateur préféré pour le futur changement de backend. Dans cette version, le choix est uniquement visuel : le formateur actif reste le formateur Native intégré existant. Kerosene est préféré pour N6 mais reste indisponible tant que la compatibilité chargeur/version n'a pas été vérifiée ; aucun plugin n'est chargé ni analysé.",
+        "trainer.choice.tag.kerosene": "Soumis à N6",
+        "trainer.choice.tag.native": "Actif : Native",
+        "trainer.choice.tag.off": "N3 actif : Native",
+        "trainer.choice.note.kerosene": "Kerosene est indisponible dans cette version : la compatibilité chargeur/version n'a pas été vérifiée (soumis à N6). Aucun plugin n'est chargé. Le formateur actif reste Native (intégré).",
+        "trainer.choice.note.native": "Native (intégré à Darner) est sélectionné comme formateur préféré et reste actif dans N3.",
+        "trainer.choice.note.off": "Désactivé est sélectionné comme formateur préféré. Le formateur actif reste Native (intégré) dans N3 ; le changement de backend est soumis à N6.",
+        "trainer.choice.note.restart": "Changer le formateur actif ou charger Kerosene nécessite un redémarrage une fois le changement de backend activé dans N6.",
+        "trainer.choice.conflict.f4": "Conflit F4 : la touche F4 native bascule actuellement la ligne FPS ; dans N3, aucune réaffectation de F4 ni aucun raccourci Kerosene n'est appliqué.",
+        "trainer.choice.conflict.ws": "Conflit W/S : TrueKeys utilise W/S pour les déplacements et l'accélérateur des véhicules ; la direction du formateur reste inchangée dans N3 ; la propriété des entrées est examinée en N5/N6.",
+        "trainer.choice.conflict.hotkeys": "Conflits de raccourcis : F9/F10/F11 restent réservés (la touche F9 native fait défiler la superposition de performances ; F10 ouvre ce menu).",
+        "trainer.choice.conflict.truekeys": "TrueKeys reste la voie principale clavier/souris ; les actions du formateur, les raccourcis de manette et les touches restent mutuellement exclusifs selon le formateur actif, sans affectation en double."
     }
 }

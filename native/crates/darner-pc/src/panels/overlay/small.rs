@@ -6,9 +6,9 @@ use super::super::page::Colour;
 use super::super::paint::Canvas;
 use super::draw::{wide, width};
 
-const WHITE: Colour = [255, 255, 255];
-const LABEL: Colour = [213, 162, 212];
-const SHOWN: Colour = [253, 116, 175];
+const WHITE: Colour = crate::panels::theme::SMALL_WHITE;
+const LABEL: Colour = crate::panels::theme::SMALL_LABEL;
+const SHOWN: Colour = crate::panels::theme::SMALL_SHOWN;
 /// It is laid out for a screen so many lines high.
 const LINES: f32 = 941.0;
 /// How large its text is there, how much larger the figures are, and the room at both ends.
@@ -191,6 +191,13 @@ mod tests {
         assert_eq!(words(Said::of(Some(16.7), None, Some(118), true)), "60 FPS FG 118 16.7 ms");
         assert_eq!(words(Said::of(Some(16.7), Some(20.0), None, false)), "60 FPS");
         assert_eq!(words(Said::of(None, None, None, true)), "- FPS");
+    }
+
+    #[test]
+    fn the_small_panel_uses_the_shared_purple_haze_tokens() {
+        assert_eq!(WHITE, crate::panels::theme::SMALL_WHITE);
+        assert_eq!(LABEL, crate::panels::theme::SMALL_LABEL);
+        assert_eq!(SHOWN, crate::panels::theme::SMALL_SHOWN);
     }
 
     #[test]

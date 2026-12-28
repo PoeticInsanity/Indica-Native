@@ -2439,6 +2439,22 @@
         "online.done.lan_found": "Found {0} on your network.",
         "online.done.scanning": "Looking for lobbies...",
         "look.text_box.pad": "D-pad: move · A: type · X: delete · Y: space · LB: caps · RB: done · B: cancel",
-        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys"
+        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys",
+        "trainer.choice.label": "Volba trenéra",
+        "trainer.choice.kerosene": "Kerosene",
+        "trainer.choice.native": "Native",
+        "trainer.choice.off": "Vypnuto",
+        "trainer.choice.about": "Preferovaný trenér pro budoucí přepínání backendu. V tomto sestavení je volba pouze v rozhraní: aktivním trenérem zůstává stávající vestavěný trenér Native. Kerosene je preferovaný pro N6, ale je nedostupný, dokud nebude ověřena kompatibilita loaderu/sestavení; žádný plugin se nenačítá ani neskenuje.",
+        "trainer.choice.tag.kerosene": "Vázáno na N6",
+        "trainer.choice.tag.native": "Aktivní: Native",
+        "trainer.choice.tag.off": "N3 aktivní: Native",
+        "trainer.choice.note.kerosene": "Kerosene je v tomto sestavení nedostupný: kompatibilita loaderu/sestavení není ověřena (vázáno na N6). Žádný plugin se nenačítá. Aktivním trenérem zůstává Native (vestavěný).",
+        "trainer.choice.note.native": "Native (vestavěný v Darneru) je zvolen jako preferovaný trenér a v N3 zůstává aktivní.",
+        "trainer.choice.note.off": "Vypnuto je zvoleno jako preferovaný trenér. Aktivním trenérem v N3 zůstává Native (vestavěný); přepínání backendu je vázáno na N6.",
+        "trainer.choice.note.restart": "Změna aktivního trenéra nebo načtení Kerosene vyžaduje restart, jakmile bude přepínání backendu v N6 zapnuto.",
+        "trainer.choice.conflict.f4": "Konflikt F4: nativní F4 nyní přepíná řádek FPS; v N3 se neprovede žádné přemapování F4 ani klávesová zkratka Kerosene.",
+        "trainer.choice.conflict.ws": "Konflikt W/S: TrueKeys používá W/S pro pohyb a plyn vozidel; řízení trenéra zůstává v N3 beze změny; vlastnictví vstupu se prověřuje v N5/N6.",
+        "trainer.choice.conflict.hotkeys": "Konflikty zkratek: F9/F10/F11 zůstávají vyhrazené (nativní F9 přepíná překryv výkonu; F10 otevírá tuto nabídku).",
+        "trainer.choice.conflict.truekeys": "TrueKeys zůstává hlavní cestou klávesnice/myši; akce trenéra, zkratky ovladače a klávesové zkratky jsou pro aktivního trenéra vzájemně výlučné, bez duplicitních vazeb."
     }
 }

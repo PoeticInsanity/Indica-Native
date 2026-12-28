@@ -2437,6 +2437,22 @@
     "online.done.lan_found": "Found {0} on your network.",
     "online.done.scanning": "Looking for lobbies...",
     "look.text_box.pad": "D-pad: move · A: type · X: delete · Y: space · LB: caps · RB: done · B: cancel",
-    "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys"
+    "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys",
+    "trainer.choice.label": "Выбор тренера",
+    "trainer.choice.kerosene": "Kerosene",
+    "trainer.choice.native": "Native",
+    "trainer.choice.off": "Выкл.",
+    "trainer.choice.about": "Предпочтительный тренер для будущего переключения бэкенда. В этой сборке выбор только интерфейсный: активным остаётся существующий встроенный тренер Native. Kerosene предпочтителен для N6, но недоступен до проверки совместимости загрузчика/сборки; плагины не загружаются и не сканируются.",
+    "trainer.choice.tag.kerosene": "До N6",
+    "trainer.choice.tag.native": "Активен: Native",
+    "trainer.choice.tag.off": "В N3 активен: Native",
+    "trainer.choice.note.kerosene": "Kerosene недоступен в этой сборке: совместимость загрузчика/сборки не проверена (ограничение N6). Плагин не загружается. Активным остаётся Native (встроенный).",
+    "trainer.choice.note.native": "Native (встроенный в Darner) выбран предпочтительным тренером и остаётся активным в N3.",
+    "trainer.choice.note.off": "Выкл. выбран предпочтительным тренером. Активным в N3 остаётся Native (встроенный); переключение бэкенда ограничено N6.",
+    "trainer.choice.note.restart": "Смена активного тренера или загрузка Kerosene требует перезапуска после включения переключения бэкенда в N6.",
+    "trainer.choice.conflict.f4": "Конфликт F4: нативная F4 сейчас переключает строку FPS; в N3 переназначение F4 и горячая клавиша Kerosene не применяются.",
+    "trainer.choice.conflict.ws": "Конфликт W/S: TrueKeys использует W/S для движения и газа транспорта; управление тренера в N3 не меняется; владение вводом проверяется в N5/N6.",
+    "trainer.choice.conflict.hotkeys": "Конфликты горячих клавиш: F9/F10/F11 остаются зарезервированными (нативная F9 переключает оверлей производительности; F10 открывает это меню).",
+    "trainer.choice.conflict.truekeys": "TrueKeys остаётся основным путём клавиатуры/мыши; действия тренера, сочетания контроллера и горячие клавиши взаимоисключающи для активного тренера, без дублирования привязок."
     }
 }

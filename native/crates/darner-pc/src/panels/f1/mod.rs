@@ -24,6 +24,7 @@ mod share;
 mod textbox;
 mod tools;
 mod trainer;
+mod trainer_choice;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

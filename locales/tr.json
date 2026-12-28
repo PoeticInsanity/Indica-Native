@@ -2440,6 +2440,22 @@
         "online.done.lan_found": "Found {0} on your network.",
         "online.done.scanning": "Looking for lobbies...",
         "look.text_box.pad": "D-pad: move · A: type · X: delete · Y: space · LB: caps · RB: done · B: cancel",
-        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys"
+        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys",
+        "trainer.choice.label": "Eğitmen seçimi",
+        "trainer.choice.kerosene": "Kerosene",
+        "trainer.choice.native": "Native",
+        "trainer.choice.off": "Kapalı",
+        "trainer.choice.about": "Gelecekteki arka uç değişimi için tercih edilen eğitmen. Bu derlemede seçim yalnızca arayüz içindir: etkin eğitmen mevcut yerleşik Native eğitmeni olarak kalır. Kerosene N6 için tercih edilir, ancak yükleyici/derleme uyumluluğu doğrulanana kadar kullanılamaz; hiçbir eklenti yüklenmez veya taranmaz.",
+        "trainer.choice.tag.kerosene": "N6 koşullu",
+        "trainer.choice.tag.native": "Etkin: Native",
+        "trainer.choice.tag.off": "N3 etkin: Native",
+        "trainer.choice.note.kerosene": "Kerosene bu derlemede kullanılamıyor: yükleyici/derleme uyumluluğu doğrulanmadı (N6 koşullu). Hiçbir eklenti yüklenmez. Etkin eğitmen Native (yerleşik) olarak kalır.",
+        "trainer.choice.note.native": "Native (Darner yerleşik) tercih edilen eğitmen olarak seçildi ve N3'te etkin kalıyor.",
+        "trainer.choice.note.off": "Kapalı tercih edilen eğitmen olarak seçildi. N3'te etkin eğitmen Native (yerleşik) olarak kalır; arka uç değişimi N6 koşulludur.",
+        "trainer.choice.note.restart": "Etkin eğitmeni değiştirmek veya Kerosene yüklemek, arka uç değişimi N6'da etkinleştirildiğinde yeniden başlatma gerektirir.",
+        "trainer.choice.conflict.f4": "F4 çakışması: yerel F4 şu anda FPS satırını değiştirir; N3'te F4 yeniden eşlenmez ve Kerosene kısayolu uygulanmaz.",
+        "trainer.choice.conflict.ws": "W/S çakışması: TrueKeys hareket ve araç gazı için W/S kullanır; eğitmen yönlendirmesi N3'te değişmez; giriş sahipliği N5/N6'da incelenir.",
+        "trainer.choice.conflict.hotkeys": "Kısayol çakışmaları: F9/F10/F11 ayrılmış kalır (yerel F9 performans katmanını değiştirir; F10 bu menüyü açar).",
+        "trainer.choice.conflict.truekeys": "TrueKeys birincil klavye/fare yolu olarak kalır; eğitmen eylemleri, denetleyici kısayolları ve tuş kısayolları etkin eğitmene göre karşılıklı dışlayıcıdır ve yinelenen atama yapılmaz."
     }
 }

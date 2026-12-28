@@ -18,6 +18,7 @@ mod overlay;
 pub(crate) use overlay::temps::for_the_log as card_in_the_log;
 mod page;
 mod paint;
+pub(crate) mod theme;
 pub(crate) mod waiting;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::*};
@@ -91,6 +92,20 @@ pub(crate) fn changed() {
     tell(Event::Changed);
 }
 
+/// The F9 performance overlay's starting size from `DARNER_PERF_OVERLAY` (or the F10 menu's startup preference).
+fn figures_from_start(value: Option<&str>) -> u8 {
+    match value.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+        "" | "0" | "off" => 0,
+        "mini" | "small" | "simple" => 1,
+        _ => 2,
+    }
+}
+
+/// F9's cycle: Off -> Small -> Medium -> Off (session-only; no persistence and no native capture).
+fn next_figures(current: u8) -> u8 {
+    (current + 1) % 3
+}
+
 /// Begins the thread that has the panels. Without it there are none, and the game runs as well.
 pub fn install() {
     let (say, heard) = channel();
@@ -98,12 +113,8 @@ pub fn install() {
         Ok(_) => _ = THREAD.set(say),
         Err(e) => tracing::warn!("panels: there are none: {e}"),
     }
-    let begins = std::env::var("DARNER_PERF_OVERLAY").unwrap_or_default();
-    let figures = match begins.trim().to_ascii_lowercase().as_str() {
-        "" | "0" | "off" => 0,
-        "mini" | "small" | "simple" => 1,
-        _ => 2,
-    };
+    let begins = std::env::var("DARNER_PERF_OVERLAY").ok();
+    let figures = figures_from_start(begins.as_deref());
     FIGURES.store(figures, Relaxed);
     if figures > 0 || rows::limits() || rows::fps_line() || notice::waits() {
         tell(Event::Changed);
@@ -155,7 +166,7 @@ pub(crate) fn page_changed() {
 }
 
 fn more_figures() {
-    FIGURES.store((FIGURES.load(Relaxed) + 1) % 3, Relaxed);
+    FIGURES.store(next_figures(FIGURES.load(Relaxed)), Relaxed);
     tell(Event::Changed);
 }
 
@@ -623,6 +634,8 @@ mod tests {
     #[test]
     fn keys_and_pads_ask_the_menu() {
         assert_eq!((wanted(&[0x70]), wanted(&[0x26, 0x0d]), wanted(b"W")), (f1::TOGGLE, f1::UP | f1::CONFIRM, 0));
+        // F1 and F10 are the same toggle; F9/F4/F11 are not menu actions (F9 cycles the overlay; F4 toggles the FPS line; no native F9 capture).
+        assert_eq!((wanted(&[0x79]), wanted(&[0x78]), wanted(&[0x73]), wanted(&[0x7a])), (f1::TOGGLE, 0, 0, 0));
         const RIGHT: isize = 1 << 24;
         assert_eq!([which(0x11, 0), which(0x11, RIGHT), which(0x12, RIGHT), which(b'Q'.into(), RIGHT)], [0xa2, 0xa3, 0xa5, b'Q']);
         // (The left and the right one have places of their own on every keyboard.)
@@ -631,6 +644,15 @@ mod tests {
         assert!([0x70, 0x79].iter().all(|&key| !message(WM_KEYDOWN, key, 0)) && !open());
         asked(Asked::Menu);
         assert!(!open());
+    }
+
+    #[test]
+    fn f9_cycles_overlay_sizes_only_and_reads_the_start_preference() {
+        // F9 Option A: Off -> Small -> Medium -> Off, session-only, in every control mode; no native F9 capture tests.
+        assert_eq!([0, 1, 2].map(next_figures), [1, 2, 0]);
+        assert_eq!([None, Some(""), Some("0"), Some("off")].map(figures_from_start), [0, 0, 0, 0]);
+        assert_eq!([Some("mini"), Some("small"), Some("simple")].map(figures_from_start), [1, 1, 1]);
+        assert_eq!([Some("1"), Some("medium"), Some("full")].map(figures_from_start), [2, 2, 2]);
     }
 
     #[test]
