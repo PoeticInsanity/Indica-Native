@@ -8,7 +8,7 @@
 //! one) and shows them as a bar.
 //!
 //! The window says what is done as well as how far: the time in the step, and a note when the count of pipelines has stood still for a minute (a large
-//! pipeline, not a hang). The lines, printed and logged, are also written to `<Darner folder>\logs\darner-preload-<time>-<pid>.log`, which a player can
+//! pipeline, not a hang). The lines, printed and logged, are also written to `<root>\logs\darner-preload-<time>-<pid>.log`, which a player can
 //! attach to a report.
 //!
 //! Drawn by hand with GDI in the colours, face and shapes of the settings menu, so it needs no manifest and no common controls. It follows Windows'

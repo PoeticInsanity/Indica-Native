@@ -1,13 +1,16 @@
-//! The play log: what a game run writes to its console window, kept in
-//! `<home>\logs\darner-play-<date>-<time>-<pid>.log` (the ten newest
-//! kept), where F1's ZIP LOGS and `darner zip-logs` find it.
+//! The play log: what a game run writes, kept only in
+//! `<root>\logs\indica-play-<date>-<time>-<pid>.log` (the newest kept),
+//! where F1's ZIP LOGS and `zip-logs` find it. No beside-exe or legacy folder
+//! fallback is used.
 //!
 //! The game runs in this process, so the process's standard output and
 //! error are pointed at a pipe, and a thread of ours copies what comes
-//! through it to the console as before and to the file, colour codes left
-//! out of the file. Our `println!` and the tracing lines both go through
-//! Rust's standard streams, which ask Windows for the handle at every
-//! write, so both reach the pipe. `DARNER_PLAY_LOG=0` turns it off.
+//! through it to an attached console when there is one and always to the
+//! file, colour codes left out of the file. With no console (normal GUI
+//! launch) file diagnostics still work; nothing allocates a console or waits
+//! on stdin. Our `println!` and tracing lines both go through Rust's standard
+//! streams, which ask Windows for the handle at every write, so both reach
+//! the pipe. `DARNER_PLAY_LOG=0` turns it off.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

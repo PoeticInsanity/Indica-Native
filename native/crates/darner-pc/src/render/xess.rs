@@ -150,7 +150,7 @@ fn folder() -> &'static Result<PathBuf, String> {
     static FOLDER: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     FOLDER.get_or_init(|| {
         let (folder, passed) = files::first(&files::places_of_intels(files::home().as_deref()))
-            .map_err(|looked| format!("Intel's {PART} and {LATENCY} are not there (`darner get-xess` fetches them); looked for in: {looked}"))?;
+            .map_err(|looked| format!("Intel's {PART} and {LATENCY} are not there (`Indica.exe get-xess` fetches them); looked for in: {looked}"))?;
         if !passed.is_empty() {
             tracing::info!("frame generation: XeSS: passed by: {passed}");
         }
@@ -158,10 +158,10 @@ fn folder() -> &'static Result<PathBuf, String> {
     })
 }
 
-/// `darner.exe`, which can fetch them: it leaves word where it is ("..|..", as for `rr/made.rs`), and else is in the folder above this program's.
+/// `Indica.exe`, which can fetch them: it leaves word where it is ("..|..", as for `rr/made.rs`), and else is in the folder above this program's.
 pub(super) fn fetcher() -> Option<PathBuf> {
     let said = std::env::var("DARNER_NATIVE_RAW_BY").ok().and_then(|by| Some(PathBuf::from(by.split('|').next()?)));
-    let above = || Some(std::env::current_exe().ok()?.parent()?.parent()?.join("darner.exe"));
+    let above = || { let dir = std::env::current_exe().ok()?.parent()?.parent()?.to_path_buf(); ["Indica.exe", "darner.exe"].into_iter().map(|n| dir.join(n)).find(|p| p.is_file()) };
     said.filter(|exe| exe.is_file()).or_else(|| above().filter(|exe| exe.is_file()))
 }
 
@@ -172,7 +172,7 @@ pub(crate) fn to_fetch() -> bool {
 
 /// Has them fetched, which takes as long as the download does. The game knows of them from its next start on.
 pub(crate) fn fetch() -> Result<(), String> {
-    fetched_by(&fetcher().ok_or("darner.exe was not found")?, "get-xess", PATIENCE)?;
+    fetched_by(&fetcher().ok_or("Indica.exe was not found")?, "get-xess", PATIENCE)?;
     files::first(&files::places_of_intels(files::home().as_deref())).map(|_| ()).map_err(|looked| format!("they are not there: {looked}"))
 }
 
@@ -192,7 +192,7 @@ pub(super) fn fetched_by(exe: &Path, what: &str, patience: std::time::Duration) 
     loop {
         match other.try_wait().map_err(|e| e.to_string())? {
             Some(ended) if ended.success() => return Ok(()),
-            Some(ended) => return Err(format!("`darner {what}` ended with {ended}")),
+            Some(ended) => return Err(format!("`Indica.exe {what}` ended with {ended}")),
             None if since.elapsed() >= patience => {
                 let _ = other.kill();
                 let _ = other.wait();

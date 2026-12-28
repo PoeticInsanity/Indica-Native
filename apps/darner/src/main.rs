@@ -172,7 +172,7 @@ enum Command {
         /// A list of created pipelines (default: those in this PC's pipelines folder).
         #[arg(long)]
         from: Vec<PathBuf>,
-        /// The title's executable (default: beside darner.exe, else in `DARNER_GAME_DIR`).
+        /// The title's executable (default: beside Indica.exe, else in `DARNER_GAME_DIR`).
         #[arg(long)]
         game: Option<PathBuf>,
         /// A ready list: say how many of its entries match, differ and are missing.
@@ -194,15 +194,15 @@ enum Command {
         exe: Option<PathBuf>,
     },
     /// Fetch NVIDIA's DLSS, DLSS frame generation and Streamline files from NVIDIA's GitHub
-    /// (about 70 MB, signatures checked) to where darner looks for them
-    /// (`<Darner folder>\nvidia-sdk`).
+    /// (about 70 MB, signatures checked) to where Indica.exe looks for them
+    /// (`<root>\downloads\nvidia-sdk`).
     GetDlss,
     /// Fetch AMD's FSR upscaling and frame generation files from AMD's GitHub (about 85 MB,
-    /// checked against the tested copies) to where darner looks for them
-    /// (`<Darner folder>\amd-fidelityfx`).
+    /// checked against the tested copies) to where Indica.exe looks for them
+    /// (`<root>\downloads\amd-fidelityfx`).
     GetFsr,
     /// Fetch Intel's XeSS frame generation files from Intel's GitHub (checked against the
-    /// tested copies) to where darner looks for them (`<Darner folder>\intel-xess`).
+    /// tested copies) to where Indica.exe looks for them (`<root>\downloads\intel-xess`).
     GetXess,
     /// Show NVIDIA shader-heap status (read-only). Writing/removing driver
     /// profiles is disabled in Indica Native N2 (no automatic driver writes).

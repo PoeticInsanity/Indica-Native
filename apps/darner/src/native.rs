@@ -1,13 +1,13 @@
 //! The game as a Windows program of its own (`native/`, from Hustler by CoinTosser, GPL-3.0-or-later): a start without arguments makes that program
 //! from the player's own copy of the game and starts it.
 //!
-//! All of it lies in the folder `native` beside `darner.exe`, and a player is given `darner.exe` alone:
+//! All of it lies in the isolated root's folder `runtime\native`, and a player is given `Indica.exe` alone:
 //!
 //! - `darner_native.dll`, `darner-native.exe` and Microsoft's `D3D12\D3D12Core.dll` are carried and written there ([`parts`]);
 //! - `render.pack` is made there once from the game's files ([`making`]);
 //! - `render.raw.pack` is made there for players who want raw reflections (`rr_raw`), beside the other, which stays as it is ([`raw`]);
 //! - `render.more.pack` is made there of programs the game asked for that its own files do not have, as mods bring them ([`more`]);
-//! - `render.pipelines`, the list of the engine's pipelines, is no part of the game's files: only the game having run says it. `darner.exe` carries one,
+//! - `render.pipelines`, the list of the engine's pipelines, is no part of the game's files: only the game having run says it. `Indica.exe` carries one,
 //!   and it is joined with what the engine created here ([`making::list`]), so a first start has everything made before play ([`prepare`]). A build
 //!   without that list does without: before play only what needs none is made, and the rest once the first session is over;
 //! - `darner.exe`, the game's program, is made by `darner-native.exe` at every start that finds another version of it;

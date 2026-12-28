@@ -1,7 +1,7 @@
 //! The pipelines made before play: the game's program once more, told to compile everything it lacks and to end (`DARNER_PC_RENDER_COMPILE`;
 //! `native/docs/PC_RENDER.md`, "Pipelines before play"). It has to be that program at that path, for Windows keeps half of the work for the path alone.
 //!
-//! How far it is stands in a page of memory it shares with the process that started it ([`Sheet`]), here with `darner native-prepare`, which prints
+//! How far it is stands in a page of memory it shares with the process that started it ([`Sheet`]), here with `Indica.exe native-prepare`, which prints
 //! it for the window. Whoever ends that, ends the compiling: what is made is kept, and the next time goes on there.
 //!
 //! N2 removes the background `native-later` process and its lock/stop files:

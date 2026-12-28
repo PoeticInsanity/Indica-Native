@@ -155,7 +155,7 @@ fn should_ask(declined: Option<&str>, picked: bool) -> bool {
 
 /// The `declined` file's text for a "no", given with DLSS or FSR `picked` or not.
 fn declined_text(command: &str, picked: bool) -> String {
-    let mut text = format!("asked once; `darner {command}` fetches them\r\n");
+    let mut text = format!("asked once; `Indica.exe {command}` fetches them\r\n");
     if picked {
         text.push_str(DECLINED_PICKED);
         text.push_str("\r\n");
@@ -178,7 +178,7 @@ enum Kind {
 }
 
 impl Kind {
-    /// The fetch's folder (the script's `-To`) under the Darner folder `home`.
+    /// The fetch's folder (the script's `-To`) under the isolated root's `downloads` folder.
     fn folder(self, home: &Path) -> PathBuf {
         match self {
             Kind::Nvidia => fetched::nvidia_home_in(home),
@@ -309,17 +309,17 @@ fn ready_text(kind: Kind, bin: &Path) -> String {
     tr_format(key, &[&bin.display()])
 }
 
-/// `darner get-dlss`.
+/// `Indica.exe get-dlss`.
 pub(crate) fn get_dlss() -> Result<()> {
     get(Kind::Nvidia)
 }
 
-/// `darner get-fsr`.
+/// `Indica.exe get-fsr`.
 pub(crate) fn get_fsr() -> Result<()> {
     get(Kind::Amd)
 }
 
-/// `darner get-xess`.
+/// `Indica.exe get-xess`.
 pub(crate) fn get_xess() -> Result<()> {
     get(Kind::Intel)
 }
@@ -528,7 +528,7 @@ mod tests {
         assert!(should_ask(None, false));
         assert!(should_ask(None, true));
         let plain = declined_text("get-dlss", false);
-        assert!(plain.contains("darner get-dlss"));
+        assert!(plain.contains("Indica.exe get-dlss"));
         assert!(!should_ask(Some(&plain), false));
         assert!(should_ask(Some(&plain), true), "DLSS picked after a no without it (#514)");
         let with_pick = declined_text("get-fsr", true);
@@ -540,10 +540,10 @@ mod tests {
 
     #[test]
     fn an_answer_starting_with_n_is_a_no_and_anything_else_a_yes() {
-        for no in ["n", "N\r\n", " no", "nein", "non", "nie", "nÃ£o"] {
+        for no in ["n", "N\r\n", " no", "nein", "non", "nie", "não"] {
             assert!(says_no(no), "{no:?}");
         }
-        for yes in ["", "\r\n", "y", "yes", "ja", "oui", "Ð´Ð°"] {
+        for yes in ["", "\r\n", "y", "yes", "ja", "oui", "да"] {
             assert!(!says_no(yes), "{yes:?}");
         }
     }
