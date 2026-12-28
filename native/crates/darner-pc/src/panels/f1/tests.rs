@@ -66,6 +66,57 @@ fn trainer_choice_is_ui_only_and_points_at_native_in_n3() {
 }
 
 #[test]
+fn trainer_choice_locales_are_valid_utf8_translations_without_ascii_substitution() {
+    const TAGS: [&str; 12] = ["cs", "de", "en", "es", "fr", "it", "pl", "pt-BR", "ru", "tr", "zh-CN", "zh-TW"];
+    const KEYS: [&str; 16] = [
+        "trainer.choice.about",
+        "trainer.choice.conflict.f4",
+        "trainer.choice.conflict.hotkeys",
+        "trainer.choice.conflict.truekeys",
+        "trainer.choice.conflict.ws",
+        "trainer.choice.kerosene",
+        "trainer.choice.label",
+        "trainer.choice.native",
+        "trainer.choice.note.kerosene",
+        "trainer.choice.note.native",
+        "trainer.choice.note.off",
+        "trainer.choice.note.restart",
+        "trainer.choice.off",
+        "trainer.choice.tag.kerosene",
+        "trainer.choice.tag.native",
+        "trainer.choice.tag.off",
+    ];
+    const PRODUCT_NAMES: [&str; 2] = ["trainer.choice.kerosene", "trainer.choice.native"];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../locales");
+    for tag in TAGS {
+        let path = root.join(format!("{tag}.json"));
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let mut found = std::collections::BTreeMap::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if !trimmed.starts_with("\"trainer.choice.") {
+                continue;
+            }
+            let (key_json, rest) = trimmed.split_once(": ").expect("trainer.choice key/value line");
+            let key = key_json.strip_prefix('"').and_then(|k| k.strip_suffix('"')).expect("quoted key");
+            assert!(KEYS.contains(&key), "{tag}: unexpected key {key}");
+            let rest = rest.strip_suffix(',').unwrap_or(rest);
+            let value = rest.strip_prefix('"').and_then(|v| v.strip_suffix('"')).expect("quoted value");
+            assert!(found.insert(key, value).is_none(), "{tag}: duplicate key {key}");
+            assert!(!value.is_empty(), "{tag}: empty value for {key}");
+            assert!(!value.contains('?') && !value.contains('\u{FFFD}'), "{tag}: corrupted substitution in {key}: {value}");
+        }
+        assert_eq!(found.len(), KEYS.len(), "{tag}: missing trainer.choice keys");
+        if tag != "en" {
+            let about = *found.get("trainer.choice.about").expect("about");
+            assert!(about.chars().any(|c| !c.is_ascii()), "{tag}: about must be a real non-English translation");
+            let non_ascii = KEYS.iter().filter(|&&key| !PRODUCT_NAMES.contains(&key) && found.get(key).is_some_and(|value| value.chars().any(|c| !c.is_ascii()))).count();
+            assert!(non_ascii >= 6, "{tag}: expected non-ASCII translated text, got {non_ascii}");
+        }
+    }
+}
+
+#[test]
 fn the_pacing_row_shows_what_the_variable_makes_the_program_do() {
     let row = &extra::STARTS[extra::start("fg_backend").unwrap()];
     let shows = |variable, kept| row.values[extra::shown_of(row, variable, kept)].0;
@@ -418,6 +469,59 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     trainer::set(&file, trainer, true);
     assert!(crate::trainer::is_on(trainer));
     trainer::set(&file, trainer, false);
+
+    // The sentinel Trainer-choice row is UI-only: three choices, preference persisted in this isolated temp
+    // menu_style.ini, labels/tags/notes rendered through the real input action path, active trainer remains
+    // Native in N3 (no plugin/loader call).
+    let probe = || look::trainer_choice_ui_probe(state().as_mut().unwrap());
+    let first = probe();
+    assert_eq!((first.values, first.value.as_str()), ((3, 0), i18n::text("trainer.choice.kerosene")));
+    assert_eq!(first.label, i18n::text("trainer.choice.label"));
+    assert_eq!(first.choices, ["trainer.choice.kerosene", "trainer.choice.native", "trainer.choice.off"].map(i18n::text).map(str::to_owned));
+    for (index, (pref, value_key, tag_key, note_key)) in [
+        ("kerosene", "trainer.choice.kerosene", "trainer.choice.tag.kerosene", "trainer.choice.note.kerosene"),
+        ("native", "trainer.choice.native", "trainer.choice.tag.native", "trainer.choice.note.native"),
+        ("off", "trainer.choice.off", "trainer.choice.tag.off", "trainer.choice.note.off"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index == 0 {
+            look::act_on(state().as_mut().unwrap(), RESET);
+        } else {
+            look::act_on(state().as_mut().unwrap(), RIGHT);
+        }
+        assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some(i18n::text(note_key)));
+        assert_eq!(menu_value(&file, "trainer_choice").as_deref(), Some(pref));
+        assert!(menus().contains(&format!("trainer_choice = {pref}")));
+        let shown = probe();
+        assert_eq!(shown.values, (3, index));
+        assert_eq!(shown.label, i18n::text("trainer.choice.label"));
+        assert_eq!(shown.value, i18n::text(value_key));
+        assert_eq!(shown.choices, ["trainer.choice.kerosene", "trainer.choice.native", "trainer.choice.off"].map(i18n::text).map(str::to_owned));
+        assert!(shown.tags.iter().any(|tag| tag.eq_ignore_ascii_case(i18n::text(tag_key))), "tag {tag_key}: {:?}", shown.tags);
+        assert!(shown.help_title.eq_ignore_ascii_case(i18n::text("trainer.choice.label")));
+        assert!(shown.help_text.starts_with(i18n::text("trainer.choice.about")), "about text was not shown: {:?}", shown.help_text);
+        assert!(shown.help_text.contains("worldsmith by worldsmithh"), "trainer credit stays below the Trainer help: {:?}", shown.help_text);
+        for key in ["trainer.choice.note.restart", "trainer.choice.conflict.f4", "trainer.choice.conflict.ws", "trainer.choice.conflict.hotkeys", "trainer.choice.conflict.truekeys"] {
+            assert!(shown.notes.iter().any(|note| note == i18n::text(key)), "missing note {key}: {:?}", shown.notes);
+        }
+        assert!(shown.notes.iter().any(|note| note == i18n::text(note_key)));
+        // Selecting any preference never changes the N3 active backend away from Native.
+        assert_eq!(trainer_choice::status(Some(pref)).active, trainer_choice::TrainerChoice::Native);
+        assert!(!trainer_choice::status(Some(pref)).kerosene_available);
+    }
+    // The input path wraps with RIGHT, steps back with LEFT and resets to the default preference with RESET.
+    look::act_on(state().as_mut().unwrap(), RIGHT);
+    assert_eq!(menu_value(&file, "trainer_choice").as_deref(), Some("kerosene"));
+    let wrapped = probe();
+    assert_eq!((wrapped.values, wrapped.value.as_str()), ((3, 0), i18n::text("trainer.choice.kerosene")));
+    look::act_on(state().as_mut().unwrap(), LEFT);
+    assert_eq!(menu_value(&file, "trainer_choice").as_deref(), Some("off"));
+    let stepped_back = probe();
+    assert_eq!((stepped_back.values, stepped_back.value.as_str()), ((3, 2), i18n::text("trainer.choice.off")));
+    look::act_on(state().as_mut().unwrap(), RESET);
+    assert_eq!(menu_value(&file, "trainer_choice").as_deref(), Some("kerosene"));
 
     assert!(!press(TOGGLE) && !menu_open() && overlay::painted((output[0], output[1])).is_none());
     // (That the menu is closed is known to the window too.)

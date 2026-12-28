@@ -4478,6 +4478,52 @@ fn text_box_view(s: &State) -> Option<dmenu::TextBox> {
 }
 
 #[cfg(test)]
+pub(super) struct TrainerChoiceProbe {
+    pub values: (usize, usize),
+    pub label: String,
+    pub value: String,
+    pub choices: Vec<String>,
+    pub tags: Vec<String>,
+    pub help_title: String,
+    pub help_text: String,
+    pub notes: Vec<String>,
+}
+
+/// Test seam: render the Trainer tab on the cards page with the sentinel row selected and return what the menu shows.
+#[cfg(test)]
+pub(super) fn trainer_choice_ui_probe(s: &mut State) -> TrainerChoiceProbe {
+    super::trainer::set_page(None);
+    let tabs = tabs(s);
+    let tab = tabs.iter().position(|page| page.name == TRAINER).expect("Trainer tab is present");
+    let list = rows(&tabs[tab]);
+    let item_index = list
+        .iter()
+        .position(|item| matches!(item, Item::Trainer(i) if super::trainer_choice::is_item(*i)))
+        .expect("Trainer choice row is present");
+    s.menu.look.tab = tab;
+    s.menu.look.row.resize(tab + 1, 0);
+    s.menu.look.row[tab] = item_index;
+    s.menu.look.bar = None;
+    s.menu.look.shortcut = None;
+    s.menu.look.search = None;
+    s.menu.look.choosing = None;
+    s.menu.look.editing = false;
+    s.menu.look.ask_reset = false;
+    s.menu.look.ask_tempt = false;
+    s.menu.look.top = None;
+    let item = list[item_index];
+    let values = values_of(s, &item).expect("Trainer choice has values");
+    let view = view(s);
+    let picked = view.picked;
+    let (label, value, choices) = match view.lines.get(picked) {
+        Some(Line::Row { label, value, values, .. }) => (label.clone(), value.clone(), values.clone()),
+        _ => panic!("Trainer choice row is the picked line"),
+    };
+    let tags = view.tags.get(picked).cloned().unwrap_or_default().into_iter().map(|(word, _)| word).collect();
+    TrainerChoiceProbe { values, label, value, choices, tags, help_title: view.help_title, help_text: view.help_text, notes: view.notes }
+}
+
+#[cfg(test)]
 mod memory_tests {
     use super::{Files, memory_full, restart_of};
 
