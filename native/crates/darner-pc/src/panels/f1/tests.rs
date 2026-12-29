@@ -648,13 +648,15 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
         };
         assert!(kept().contains(line) || (0..500).any(waited), "{}", kept());
     }
-    // Raw reflections do nothing without Ray Reconstruction, so they take it with them; off, they leave it.
+    // Raw reflections are their own opt-in: picking Raw neither turns Ray Reconstruction on nor off.
     let [rr, raw] = ["ray_reconstruction", "rr_raw"].map(|key| extra::start(key).unwrap());
     let both = || [rr, raw].map(|row| extra::current(state().as_ref().unwrap(), row));
     assert_eq!(both(), [0, 0]);
     extra::pick(state().as_mut().unwrap(), raw, 1);
+    assert_eq!(both(), [0, 1]);
+    assert!(kept().contains("rr_raw = on") && !kept().contains("ray_reconstruction = on"), "{}", kept());
+    extra::pick(state().as_mut().unwrap(), rr, 1);
     assert_eq!(both(), [1, 1]);
-    assert!(kept().contains("ray_reconstruction = on") && kept().contains("rr_raw = on"), "{}", kept());
     extra::pick(state().as_mut().unwrap(), raw, 0);
     assert_eq!(both(), [1, 0]);
     extra::pick(state().as_mut().unwrap(), rr, 0);

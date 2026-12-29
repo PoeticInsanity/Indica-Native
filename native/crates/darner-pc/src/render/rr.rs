@@ -60,7 +60,8 @@ pub(crate) fn ask(on: bool) {
     }
 }
 
-/// Raw reflections are wanted: their programs' raw forms, and the picture cleaned for the library (`light`).
+/// Raw reflections are explicitly opted in: their programs' raw forms, and the picture cleaned for the library (`light`). This is independent of
+/// Ray Reconstruction being wanted (the two choices never enable one another).
 static RAW: AtomicBool = AtomicBool::new(false);
 /// The raw forms are there ([`super::pack::Pack::with_raw`]).
 static RAW_THERE: AtomicBool = AtomicBool::new(false);
@@ -72,9 +73,15 @@ pub(crate) fn ask_raw(on: bool) {
     }
 }
 
-/// Ray Reconstruction makes the pictures and the player wants its reflections raw.
+/// An explicit Raw opt-in wants the raw forms prepared, whether or not Ray Reconstruction is separately enabled: the two choices are independent.
+/// Whether the forms are actually used is decided at draw time by [`raw_serves`], which keeps the stock path whenever Ray Reconstruction is not making
+/// the picture.
+fn raw_wanted_from(raw: bool) -> bool {
+    raw
+}
+
 fn raw_wanted() -> bool {
-    ASKED.load(Relaxed) && RAW.load(Relaxed)
+    raw_wanted_from(RAW.load(Relaxed))
 }
 
 pub(super) fn raw_is_there(there: bool) {
@@ -84,10 +91,16 @@ pub(super) fn raw_is_there(there: bool) {
     }
 }
 
-/// Whether the dispatches behind the reflections take their raw forms: the player wants them, and nothing of the engine's smooths what they make.
+/// Whether a draw takes the raw forms: Raw explicitly opted in, Ray Reconstruction active, and the engine's own reflection filters already off.
+fn raw_serves(raw: bool, rr_making: bool, unfiltered: bool) -> bool {
+    raw && rr_making && unfiltered
+}
+
+/// Whether the dispatches behind the reflections take their raw forms: the player wants them, Ray Reconstruction is making the picture, and nothing of
+/// the engine's smooths what they make. Otherwise the usual stock programs run.
 #[inline]
 pub(super) fn raw() -> bool {
-    RAW.load(Relaxed) && filters::raw()
+    raw_serves(RAW.load(Relaxed), on(), filters::raw())
 }
 
 /// What becomes of the raw reflections now, for the menu.
