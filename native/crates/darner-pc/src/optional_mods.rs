@@ -1213,6 +1213,60 @@ fn managed_loadable_pins<'a>(entry: &str, pins: &'a [PluginFilePin]) -> Vec<&'a 
         .collect()
 }
 
+fn pin_is_asi(name: &str) -> bool {
+    Path::new(package_file_name(name)).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("asi"))
+}
+
+fn pin_is_host(name: &str) -> bool {
+    let lower = package_file_name(name).to_ascii_lowercase();
+    crate::mods::ASI_HOSTS.contains(&lower.as_str())
+}
+
+/// Reject unsupported managed package load shapes before any loader call.
+/// Supported shapes are the existing ViceHook host+ASI route (verified host
+/// plus adjacent verified ASIs, with entry being the host or an adjacent ASI)
+/// and one standalone verified ASI. A host package cannot load a non-host DLL
+/// entry, a no-host package cannot chain multiple ASIs (a later failure would
+/// leave earlier modules loaded), and generic non-library entries are not a
+/// managed plugin shape. Every accepted multi-file case loads the host first
+/// and either delegates all ASIs (`LeftToHost`) or fails before loading any
+/// ASI/module; ordinary single-ASI/loader tests remain supported.
+fn validate_managed_load_shape(entry: &str, pins: &[PluginFilePin]) -> Result<(), String> {
+    let selected = managed_loadable_pins(entry, pins);
+    let hosts: Vec<&PluginFilePin> = selected.iter().copied().filter(|pin| pin_is_host(&pin.name)).collect();
+    if hosts.len() > 1 {
+        return Err("unsupported managed plugin load shape: multiple plugin hosts".to_owned());
+    }
+    if let Some(host) = hosts.first() {
+        if !(entry == host.name || pin_is_asi(entry)) {
+            return Err(
+                "unsupported managed plugin load shape: entry must be the verified ViceHook host or an adjacent verified ASI (entry/host mismatch or non-host DLL entry)"
+                    .to_owned(),
+            );
+        }
+        if let Some(other) = selected.iter().find(|pin| pin.name != host.name && !pin_is_asi(&pin.name)) {
+            return Err(format!(
+                "unsupported managed plugin load shape: verified file '{}' is not a host/ASI alongside the host",
+                sanitize_reason(&other.name)
+            ));
+        }
+        return Ok(());
+    }
+    if selected.len() != 1 {
+        return Err(
+            "unsupported managed plugin load shape: no-host multi-file chain could partially load; only the host+ASI route or one verified ASI is supported"
+                .to_owned(),
+        );
+    }
+    if pin_is_asi(entry) {
+        return Ok(());
+    }
+    if Path::new(package_file_name(entry)).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dll")) {
+        return Err("unsupported managed plugin load shape: non-host DLL entry is not supported".to_owned());
+    }
+    Err("unsupported managed plugin load shape: entry must be a verified ASI or ViceHook host".to_owned())
+}
+
 /// Testable, offline-safe installer context. A production caller must pass the
 /// real production allowlist and `DARNER_NO_MODS` state; synthetic verified
 /// entries are test seams only, exactly like [`evaluate_and_maybe_load`].
@@ -1565,9 +1619,13 @@ pub fn evaluate_and_maybe_load(
         return unavailable("allowlisted entry changed before load (pin mismatch)");
     }
     // Hand only this verified package's pinned entry, pinned host and pinned
-    // adjacent ASIs to the existing folder/host loader. Non-loadable package
-    // assets and nested data are never passed to a loader, and no unverified
-    // folder is scanned.
+    // adjacent ASIs to the existing folder/host loader. Reject unsupported
+    // shapes before any loader call so no partial multi-file load can occur;
+    // non-loadable package assets and nested data are never passed to a
+    // loader, and no unverified folder is scanned.
+    if let Err(why) = validate_managed_load_shape(&entry.entry, &entry.files) {
+        return unavailable(&why);
+    }
     let selected = managed_loadable_pins(&entry.entry, &entry.files);
     let mut load_paths = Vec::with_capacity(selected.len());
     let mut requests = BTreeMap::new();
@@ -2675,6 +2733,77 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    fn assert_managed_shape_rejected(tag: &str, files: &[(&str, &[u8])], entry: &str) {
+        let (base, roots) = temp_root(tag);
+        let m = synthetic_manifest_v2(KEROSENE_ID, files, entry);
+        write_package(&roots, &m, files);
+        let allow = vec![allowlist_for(&m)];
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut loader = RecordingLoader { calls: calls.clone(), fail: false };
+        let mut io = FsIo;
+        let out = evaluate_and_maybe_load(&roots, TrainerPreference::Kerosene, BUILD, &allow, false, &mut io, &mut loader);
+        assert!(
+            matches!(&out, GateOutcome::Unavailable { reason } if reason.contains("unsupported managed plugin load shape")),
+            "{tag}: {out:?}"
+        );
+        assert!(calls.borrow().is_empty(), "{tag}: loader was called for rejected shape: {:?}", calls.borrow());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn managed_route_rejects_unsupported_shapes_before_any_loader_call() {
+        // Non-host DLL entry alongside a host (entry/host mismatch) would sort
+        // before/after the host and could leave a DLL loaded on host failure.
+        assert_managed_shape_rejected(
+            "shape-dll-with-host",
+            &[("AHelper.dll", b"helper"), ("ViceHook.dll", b"host"), ("Kerosene.asi", b"plugin")],
+            "AHelper.dll",
+        );
+        // A non-host DLL entry without a host is not a supported managed shape.
+        assert_managed_shape_rejected("shape-single-dll", &[("helper.dll", b"helper")], "helper.dll");
+        // No-host multi-ASI chains could partially load if a later ASI fails.
+        assert_managed_shape_rejected(
+            "shape-no-host-multi-asi",
+            &[("A.asi", b"first"), ("B.asi", b"second")],
+            "A.asi",
+        );
+        // Non-library entries (legacy synthetic payloads) are not a loadable
+        // managed Kerosene/ViceHook shape.
+        assert_managed_shape_rejected("shape-bin-entry", &[("entry.bin", b"entry")], "entry.bin");
+        assert_managed_shape_rejected(
+            "shape-data-entry-with-host",
+            &[("ViceHook.dll", b"host"), ("readme.txt", b"data")],
+            "readme.txt",
+        );
+    }
+
+    #[test]
+    fn managed_route_supports_verified_asi_entry_with_host_and_multiple_asis() {
+        let (base, roots) = temp_root("managed-asi-entry");
+        let files: &[(&str, &[u8])] = &[
+            ("ViceHook.dll", b"host-bytes"),
+            ("Kerosene.asi", b"entry-plugin-bytes"),
+            ("Extra.asi", b"adjacent-plugin-bytes"),
+            ("helper.bin", b"data-not-loaded"),
+        ];
+        let m = synthetic_manifest_v2(KEROSENE_ID, files, "Kerosene.asi");
+        write_package(&roots, &m, files);
+        let allow = vec![allowlist_for(&m)];
+        assert!(validate_managed_load_shape(&m.entry, &m.files).is_ok());
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut loader = RecordingLoader { calls: calls.clone(), fail: false };
+        let mut io = FsIo;
+        let out = evaluate_and_maybe_load(&roots, TrainerPreference::Kerosene, BUILD, &allow, false, &mut io, &mut loader);
+        assert!(matches!(out, GateOutcome::Loaded { .. }), "{out:?}");
+        let dir = plugin_dir(&roots, KEROSENE_ID).unwrap();
+        assert_eq!(
+            *calls.borrow(),
+            vec![dir.join("ViceHook.dll")],
+            "host loads first/once and both verified ASIs are delegated, not loaded standalone"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn managed_route_loads_verified_host_once_and_delegates_adjacent_verified_asi() {
         let (base, roots) = temp_root("managed-host");
@@ -3357,10 +3486,9 @@ mod tests {
         let (base, roots) = temp_root("install-ok");
         let outside = base.join("outside.txt");
         fs::write(&outside, b"outside-sentinel").unwrap();
-        let pairs = synthetic_non_executable_files("v1");
-        let file_slices: Vec<(&str, &[u8])> = pairs.iter().map(|(n, b)| (*n, b.as_slice())).collect();
-        let map = owned_files(&file_slices);
-        let m1 = synthetic_manifest(KEROSENE_ID, &file_slices, "entry.bin");
+        let file_slices: &[(&str, &[u8])] = &[("plugin.asi", b"synthetic entry bytes v1"), ("helper.bin", b"synthetic helper bytes v1")];
+        let map = owned_files(file_slices);
+        let m1 = synthetic_manifest(KEROSENE_ID, file_slices, "plugin.asi");
         let entry1 = allowlist_for(&m1);
         let allow1 = vec![entry1.clone()];
         let ctx1 = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow1, no_mods: false };
@@ -3375,6 +3503,7 @@ mod tests {
         let outcome = evaluate_and_maybe_load(&roots, TrainerPreference::Kerosene, BUILD, &allow1, false, &mut io, &mut loader);
         assert!(matches!(outcome, GateOutcome::Loaded { .. }), "{outcome:?}");
         assert_eq!(calls.borrow().len(), 1, "only the synthetic recording loader was invoked");
+        assert_eq!(calls.borrow()[0], plugin_dir(&roots, KEROSENE_ID).unwrap().join("plugin.asi"));
         assert_eq!(fs::read(&outside).unwrap(), b"outside-sentinel");
 
         // Upgrade to v2 from a bounded source directory with a matching manifest.txt copy.
@@ -3901,13 +4030,13 @@ mod tests {
         let (base, roots) = temp_root("nested-hardened");
         let files: &[(&str, &[u8])] = &[
             ("ViceHook.dll", b"adapter-bytes"),
-            ("Kerosene/entry.dll", b"nested-entry-bytes"),
+            ("Kerosene/entry.asi", b"nested-entry-bytes"),
             ("Kerosene/locales/en.ini", b"locale-bytes"),
         ];
-        let m = synthetic_manifest_v2(KEROSENE_ID, files, "Kerosene/entry.dll");
+        let m = synthetic_manifest_v2(KEROSENE_ID, files, "Kerosene/entry.asi");
         write_package(&roots, &m, files);
         let allow = vec![allowlist_for(&m)];
-        let entry = plugin_dir(&roots, KEROSENE_ID).unwrap().join("Kerosene/entry.dll");
+        let entry = plugin_dir(&roots, KEROSENE_ID).unwrap().join("Kerosene/entry.asi");
         let calls = Rc::new(RefCell::new(Vec::new()));
         let probes = Rc::new(RefCell::new(None));
         let unloads = Rc::new(RefCell::new(0));
