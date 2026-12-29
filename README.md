@@ -6,7 +6,7 @@
 
 **In development · No Indica Native download available**
 
-Indica Native is an independent community project building a single-executable, Darner-based release for Grand Theft Auto VI. The project is in development: no Indica Native download, installer, or public build is available, and no stability, performance, compatibility, or release-date claims are made.
+Indica Native is an independent community project building a single-executable, Darner-based release for use with your own compatible game build and game files. The project is in development: no Indica Native download, installer, or public build is available, and no stability, performance, compatibility, or release-date claims are made.
 
 - **Project status page:** https://indica-status.pages.dev/indica-native/
 - **Indica status page and stable downloads:** https://indica-status.pages.dev/
@@ -14,9 +14,9 @@ Indica Native is an independent community project building a single-executable, 
 
 ## What is Indica Native?
 
-Indica Native is an independent, Darner-based, single-executable project for Grand Theft Auto VI. It is intended to launch directly from one executable, passing through native shader preparation and into the game without a separate desktop launcher, background app, launcher bridge, or extra Play step.
+Indica Native is an independent, Darner-based, single-executable project. It is intended to launch directly from one executable, passing through native shader preparation and into the game without a separate desktop launcher, background app, launcher bridge, or extra Play step.
 
-You need your own compatible game files. No game files are included or distributed. Indica Native is not affiliated with or endorsed by the game's publisher or developer.
+You need your own compatible game build and game files. No game files are included or distributed. Indica Native is not affiliated with or endorsed by the game's publisher or developer.
 
 ## Current progress
 
@@ -51,7 +51,7 @@ These are plans only. No dates, release promises, or delivery guarantees are mad
 - **No Indica Native download:** there is no installer, portable build, package, or public Indica Native download at this stage.
 - **Live gameplay verification pending:** offline-tested implementation is not a claim of live gameplay, GPU, installer, or update-feed validation for every configuration.
 - **Kerosene remains unavailable pending compatibility:** Kerosene is not enabled, bundled, or claimed, and no compatibility or performance result is asserted.
-- **Your own game files are required:** Indica Native does not include or supply Grand Theft Auto VI files.
+- **Your own game build and game files are required:** Indica Native does not include or supply game files.
 - **No dates promised:** planned and in-progress work may change.
 
 ## Stable Indica release
