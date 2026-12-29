@@ -4,14 +4,29 @@
 //! category subfolders (`darner` = the screenshots folder itself, `pictures`,
 //! `captures`). Arbitrary external `DARNER_SCREENSHOT_DIR` paths are never
 //! scanned; `scan_current` only maps the allowed category words and otherwise
-//! stays inside the isolated root. Nothing here writes, moves, deletes or opens
-//! a screenshot; only fixed-size PNG signature + IHDR header reads (33 bytes)
-//! are performed, never whole files. Symlinks/junctions/reparse points and
+//! stays inside the isolated root. Nothing here writes, moves, deletes or loads
+//! a whole screenshot; only fixed-size PNG signature + IHDR header reads (33
+//! bytes) are performed. Symlinks/junctions/reparse points and
 //! paths escaping the isolated root are rejected. Safe management actions
 //! (open folder / delete with confirmation) and any F10 UI are deliberately
 //! left for a later slice; future actions must resolve listed entries through
-//! [`GalleryIndex::resolve`] or [`resolve_gallery_entry`].
+//! [`GalleryIndex::resolve`].
+//!
+//! Listing is deterministic and memory-bounded, not tied to raw directory
+//! enumeration order: every allowed category folder is streamed into a global
+//! newest-first top [`MAX_GALLERY_ENTRIES`] kept in a bounded heap keyed by the
+//! final sort order (modified descending with missing timestamps last, then
+//! file name and relative id). Candidates outside the retained top set set
+//! `truncated` and their PNG headers are not read. Skipped diagnostics are
+//! likewise kept as a deterministic lexicographically smallest prefix of at
+//! most [`MAX_GALLERY_SKIPPED_ENTRIES`] items. There is no raw directory-entry
+//! enumeration cutoff: metadata inspection is linear in directory entries while
+//! memory stays bounded by those caps, and PNG headers are read only for
+//! candidates that can enter the retained top set.
 
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -21,8 +36,8 @@ use darner_core::paths::Roots;
 
 /// Maximum number of screenshot entries returned by one public scan.
 pub const MAX_GALLERY_ENTRIES: usize = 1024;
-/// Maximum directory entries inspected in one category folder (bounds listing).
-const MAX_DIRECTORY_ENTRIES: usize = 4096;
+/// Maximum skipped diagnostics retained in deterministic lexicographic order.
+pub const MAX_GALLERY_SKIPPED_ENTRIES: usize = 1024;
 /// PNG signature + IHDR chunk (length, type, 13 data bytes, CRC).
 pub const PNG_HEADER_BYTES: usize = 33;
 /// Standard 8-byte PNG signature.
@@ -59,14 +74,36 @@ impl GalleryCategory {
         }
     }
 
-    /// Maps the F10 `screenshot_folder` setting text to an isolated category;
-    /// anything unknown falls back to the default `darner` category.
+    /// Maps the F10 `screenshot_folder` setting text to an isolated category
+    /// with the same exact lowercase matching as screenshot capture: after
+    /// trimming, only `pictures` and `captures` select those categories;
+    /// anything else (including `darner`, differently-cased words or arbitrary
+    /// paths) falls back to the default `darner` category.
     pub fn from_folder_setting(text: &str) -> Self {
-        match text.trim().to_ascii_lowercase().as_str() {
+        match text.trim() {
             "pictures" => GalleryCategory::Pictures,
             "captures" => GalleryCategory::Captures,
             _ => GalleryCategory::Darner,
         }
+    }
+}
+
+/// Private scan-issued identity: prevents external literal construction and
+/// lets lookup reject any public-field mutation or injected clone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EntryIdentity {
+    id: String,
+    name: String,
+    relative_path: String,
+    category: GalleryCategory,
+}
+
+impl EntryIdentity {
+    fn matches(&self, entry: &GalleryEntry) -> bool {
+        self.id == entry.id
+            && self.name == entry.name
+            && self.relative_path == entry.relative_path
+            && self.category == entry.category
     }
 }
 
@@ -89,6 +126,9 @@ pub struct GalleryEntry {
     pub height: Option<u32>,
     pub valid: bool,
     pub reason: Option<String>,
+    /// Keeps entries scan-issued and unchanged: external code cannot construct
+    /// a literal, and mutated copies fail lookup against their origin fields.
+    _identity: EntryIdentity,
 }
 
 /// A `.png`-named item that was skipped before indexing (reparse point,
@@ -99,15 +139,17 @@ pub struct GallerySkip {
     pub reason: String,
 }
 
-/// Result of a bounded, read-only scan. `missing` is true when the scanned
-/// folder(s) did not exist; `truncated` is true when an entry/folder cap was
-/// reached.
+/// Result of a bounded, read-only scan. `missing` is true when none of the
+/// scanned folder(s) existed; `truncated` is true when the entry cap or the
+/// skipped-diagnostic cap was reached.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GalleryIndex {
     pub entries: Vec<GalleryEntry>,
     pub skipped: Vec<GallerySkip>,
     pub truncated: bool,
     pub missing: bool,
+    /// Keeps indices scan-issued: external code cannot construct a literal.
+    _sealed: (),
 }
 
 /// A validated, contained path for a listed entry (for future safe actions).
@@ -117,6 +159,8 @@ pub struct ResolvedGalleryEntry {
     pub name: String,
     pub relative_path: String,
     pub path: PathBuf,
+    /// Only [`GalleryIndex::resolve`] can issue a resolved entry.
+    _sealed: (),
 }
 
 /// PNG dimensions read from the IHDR chunk.
@@ -301,161 +345,273 @@ fn entry_relative_id(category: GalleryCategory, name: &str) -> String {
     }
 }
 
-fn sort_index(index: &mut GalleryIndex) {
-    index.entries.sort_by(|a, b| {
-        b.modified
-            .cmp(&a.modified)
-            .then_with(|| a.name.cmp(&b.name))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    index.skipped.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.reason.cmp(&b.reason)));
+fn compare_entries(a: &GalleryEntry, b: &GalleryEntry) -> Ordering {
+    compare_rank(&a.modified, &a.name, &a.id, &b.modified, &b.name, &b.id)
 }
 
-fn scan_category_limited(roots: &Roots, category: GalleryCategory, limit: usize) -> GalleryIndex {
-    let mut index = GalleryIndex { entries: Vec::new(), skipped: Vec::new(), truncated: false, missing: false };
+/// Final deterministic output order: newest modified first, missing timestamps
+/// last, then file name and stable relative id ascending.
+fn compare_rank(
+    a_modified: &Option<SystemTime>,
+    a_name: &str,
+    a_id: &str,
+    b_modified: &Option<SystemTime>,
+    b_name: &str,
+    b_id: &str,
+) -> Ordering {
+    b_modified
+        .cmp(a_modified)
+        .then_with(|| a_name.cmp(b_name))
+        .then_with(|| a_id.cmp(b_id))
+}
+
+fn compare_skips(a: &GallerySkip, b: &GallerySkip) -> Ordering {
+    a.id.cmp(&b.id).then_with(|| a.reason.cmp(&b.reason))
+}
+
+/// Heap item ordered from best (least) to worst (greatest), so the max-heap
+/// root is always the worst retained entry and can be replaced by a better one.
+#[derive(Debug)]
+struct RankedEntry(GalleryEntry);
+
+impl PartialEq for RankedEntry {
+    fn eq(&self, other: &Self) -> bool {
+        compare_entries(&self.0, &other.0) == Ordering::Equal
+    }
+}
+
+impl Eq for RankedEntry {}
+
+impl PartialOrd for RankedEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RankedEntry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        compare_entries(&self.0, &other.0)
+    }
+}
+
+/// Heap item ordered lexicographically ascending; the max-heap root is the
+/// worst retained skipped diagnostic.
+#[derive(Debug)]
+struct RankedSkip(GallerySkip);
+
+impl PartialEq for RankedSkip {
+    fn eq(&self, other: &Self) -> bool {
+        compare_skips(&self.0, &other.0) == Ordering::Equal
+    }
+}
+
+impl Eq for RankedSkip {}
+
+impl PartialOrd for RankedSkip {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RankedSkip {
+    fn cmp(&self, other: &Self) -> Ordering {
+        compare_skips(&self.0, &other.0)
+    }
+}
+
+struct IndexCollector {
+    entries: BinaryHeap<RankedEntry>,
+    skipped: BinaryHeap<RankedSkip>,
+    entry_limit: usize,
+    truncated: bool,
+}
+
+impl IndexCollector {
+    fn new(entry_limit: usize) -> Self {
+        Self { entries: BinaryHeap::new(), skipped: BinaryHeap::new(), entry_limit, truncated: false }
+    }
+
+    fn would_retain_entry(&self, modified: &Option<SystemTime>, name: &str, id: &str) -> bool {
+        if self.entry_limit == 0 {
+            return false;
+        }
+        if self.entries.len() < self.entry_limit {
+            return true;
+        }
+        let Some(worst) = self.entries.peek() else {
+            return true;
+        };
+        compare_rank(modified, name, id, &worst.0.modified, &worst.0.name, &worst.0.id) == Ordering::Less
+    }
+
+    fn offer_entry(&mut self, entry: GalleryEntry) {
+        if self.entry_limit == 0 {
+            self.truncated = true;
+            return;
+        }
+        if self.entries.len() < self.entry_limit {
+            self.entries.push(RankedEntry(entry));
+            return;
+        }
+        // The heap root is the worst retained entry (last in newest-first order).
+        if compare_entries(&entry, &self.entries.peek().expect("full heap has a root").0) == Ordering::Less {
+            self.entries.pop();
+            self.entries.push(RankedEntry(entry));
+        }
+        self.truncated = true;
+    }
+
+    fn offer_skip(&mut self, skip: GallerySkip) {
+        if self.skipped.len() < MAX_GALLERY_SKIPPED_ENTRIES {
+            self.skipped.push(RankedSkip(skip));
+            return;
+        }
+        if compare_skips(&skip, &self.skipped.peek().expect("full skip heap has a root").0) == Ordering::Less {
+            self.skipped.pop();
+            self.skipped.push(RankedSkip(skip));
+        }
+        self.truncated = true;
+    }
+}
+
+fn inspect_gallery_entry(
+    roots: &Roots,
+    category: GalleryCategory,
+    dir: &Path,
+    collector: &mut IndexCollector,
+    raw_name: OsString,
+) {
+    let Some(name) = raw_name.to_str() else {
+        let lossy = raw_name.to_string_lossy();
+        if is_png_name(&lossy) {
+            collector.offer_skip(GallerySkip {
+                id: entry_relative_id(category, &lossy),
+                reason: "non-UTF-8 filename".to_owned(),
+            });
+        }
+        return;
+    };
+    if !is_png_name(name) {
+        return;
+    }
+    let id = entry_relative_id(category, name);
+    if !safe_component(name) {
+        collector.offer_skip(GallerySkip { id, reason: "unsafe filename".to_owned() });
+        return;
+    }
+    let path = dir.join(name);
+    if path.parent() != Some(dir) || !path.starts_with(roots.screenshots_dir()) {
+        collector.offer_skip(GallerySkip { id, reason: "path escapes isolated screenshots folder".to_owned() });
+        return;
+    }
+    if let Err(why) = verify_contained(roots, &path) {
+        collector.offer_skip(GallerySkip { id, reason: why });
+        return;
+    }
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(_) => {
+            collector.offer_skip(GallerySkip { id, reason: "file could not be inspected".to_owned() });
+            return;
+        }
+    };
+    if metadata_is_reparse(&meta) {
+        collector.offer_skip(GallerySkip { id, reason: "reparse point (symlink/junction) is not indexed".to_owned() });
+        return;
+    }
+    if !meta.is_file() {
+        collector.offer_skip(GallerySkip { id, reason: "not a regular file".to_owned() });
+        return;
+    }
+    let bytes = meta.len();
+    let modified = meta.modified().ok();
+    if !collector.would_retain_entry(&modified, name, &id) {
+        // Outside the global newest-first top set (or limit is zero): no header read.
+        collector.truncated = true;
+        return;
+    }
+    let (width, height, valid, reason) = match read_png_header(&path) {
+        Ok(dims) => (Some(dims.width), Some(dims.height), true, None),
+        Err(why) => (None, None, false, Some(why)),
+    };
+    let name = name.to_owned();
+    let relative_path = id.clone();
+    let identity = EntryIdentity { id: id.clone(), name: name.clone(), relative_path: relative_path.clone(), category };
+    collector.offer_entry(GalleryEntry {
+        id,
+        name,
+        relative_path,
+        category,
+        bytes,
+        modified,
+        width,
+        height,
+        valid,
+        reason,
+        _identity: identity,
+    });
+}
+
+/// Streams one allowed category folder into the shared collector. Returns
+/// `false` only when the category folder is missing; any other state counts
+/// as present (and rejected/non-directory folders are reported in `skipped`).
+fn scan_category_into(roots: &Roots, category: GalleryCategory, collector: &mut IndexCollector) -> bool {
     let dir = category_dir(roots, category);
     if let Err(why) = verify_contained(roots, &dir) {
-        index.skipped.push(GallerySkip { id: category.as_str().to_owned(), reason: why });
-        return index;
+        collector.offer_skip(GallerySkip { id: category.as_str().to_owned(), reason: why });
+        return true;
     }
     match std::fs::symlink_metadata(&dir) {
         Ok(meta) => {
             if metadata_is_reparse(&meta) {
-                index.skipped.push(GallerySkip { id: category.as_str().to_owned(), reason: "category folder is a reparse point".to_owned() });
-                return index;
+                collector.offer_skip(GallerySkip { id: category.as_str().to_owned(), reason: "category folder is a reparse point".to_owned() });
+                return true;
             }
             if !meta.is_dir() {
-                index.skipped.push(GallerySkip { id: category.as_str().to_owned(), reason: "category path is not a directory".to_owned() });
-                return index;
+                collector.offer_skip(GallerySkip { id: category.as_str().to_owned(), reason: "category path is not a directory".to_owned() });
+                return true;
             }
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            index.missing = true;
-            return index;
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
         Err(_) => {
-            index.skipped.push(GallerySkip { id: category.as_str().to_owned(), reason: "category folder could not be read".to_owned() });
-            return index;
+            collector.offer_skip(GallerySkip { id: category.as_str().to_owned(), reason: "category folder could not be read".to_owned() });
+            return true;
         }
     }
     let read = match std::fs::read_dir(&dir) {
         Ok(read) => read,
         Err(_) => {
-            index.skipped.push(GallerySkip { id: category.as_str().to_owned(), reason: "category folder could not be listed".to_owned() });
-            return index;
+            collector.offer_skip(GallerySkip { id: category.as_str().to_owned(), reason: "category folder could not be listed".to_owned() });
+            return true;
         }
     };
-    let mut raw: Vec<std::fs::DirEntry> = Vec::new();
+    // Stream in native enumeration order without an order-dependent cutoff.
+    // The bounded global top-K heap makes retention independent of that order.
     for item in read {
-        if raw.len() >= MAX_DIRECTORY_ENTRIES {
-            index.truncated = true;
-            break;
-        }
         match item {
-            Ok(entry) => raw.push(entry),
-            Err(_) => index.skipped.push(GallerySkip { id: category.as_str().to_owned(), reason: "directory entry could not be read".to_owned() }),
+            Ok(entry) => inspect_gallery_entry(roots, category, &dir, collector, entry.file_name()),
+            Err(_) => collector.offer_skip(GallerySkip { id: category.as_str().to_owned(), reason: "directory entry could not be read".to_owned() }),
         }
     }
-    // Deterministic order before applying the entry cap (bounded by MAX_DIRECTORY_ENTRIES).
-    raw.sort_by_key(|entry| entry.file_name());
-    for dir_entry in raw {
-        let raw_name = dir_entry.file_name();
-        let Some(name) = raw_name.to_str() else {
-            let lossy = raw_name.to_string_lossy();
-            if is_png_name(&lossy) {
-                index.skipped.push(GallerySkip {
-                    id: entry_relative_id(category, &lossy),
-                    reason: "non-UTF-8 filename".to_owned(),
-                });
-            }
-            continue;
-        };
-        if !is_png_name(name) {
-            continue;
-        }
-        if index.entries.len() >= limit {
-            index.truncated = true;
-            break;
-        }
-        let id = entry_relative_id(category, name);
-        if !safe_component(name) {
-            index.skipped.push(GallerySkip { id, reason: "unsafe filename".to_owned() });
-            continue;
-        }
-        let path = dir.join(name);
-        if path.parent() != Some(dir.as_path()) || !path.starts_with(roots.screenshots_dir()) {
-            index.skipped.push(GallerySkip { id, reason: "path escapes isolated screenshots folder".to_owned() });
-            continue;
-        }
-        if let Err(why) = verify_contained(roots, &path) {
-            index.skipped.push(GallerySkip { id, reason: why });
-            continue;
-        }
-        let meta = match std::fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(_) => {
-                index.skipped.push(GallerySkip { id, reason: "file could not be inspected".to_owned() });
-                continue;
-            }
-        };
-        if metadata_is_reparse(&meta) {
-            index.skipped.push(GallerySkip { id, reason: "reparse point (symlink/junction) is not indexed".to_owned() });
-            continue;
-        }
-        if !meta.is_file() {
-            index.skipped.push(GallerySkip { id, reason: "not a regular file".to_owned() });
-            continue;
-        }
-        let bytes = meta.len();
-        let modified = meta.modified().ok();
-        let (width, height, valid, reason) = match read_png_header(&path) {
-            Ok(dims) => (Some(dims.width), Some(dims.height), true, None),
-            Err(why) => (None, None, false, Some(why)),
-        };
-        index.entries.push(GalleryEntry {
-            id: id.clone(),
-            name: name.to_owned(),
-            relative_path: id,
-            category,
-            bytes,
-            modified,
-            width,
-            height,
-            valid,
-            reason,
-        });
-    }
-    sort_index(&mut index);
-    index
+    true
 }
 
 fn scan_categories_limited(roots: &Roots, categories: &[GalleryCategory], limit: usize) -> GalleryIndex {
-    let mut out = GalleryIndex { entries: Vec::new(), skipped: Vec::new(), truncated: false, missing: false };
+    let mut collector = IndexCollector::new(limit);
     let mut any_exists = false;
-    let mut remaining = limit;
     for &category in categories {
-        if remaining == 0 && !out.entries.is_empty() {
-            // A further category could only add entries beyond the cap; mark truncated.
-            let probe = category_dir(roots, category);
-            if std::fs::symlink_metadata(&probe).is_ok() {
-                out.truncated = true;
-            }
-            break;
-        }
-        let part = scan_category_limited(roots, category, remaining);
-        if !part.missing {
+        if scan_category_into(roots, category, &mut collector) {
             any_exists = true;
         }
-        out.entries.extend(part.entries);
-        out.skipped.extend(part.skipped);
-        if part.truncated {
-            out.truncated = true;
-        }
-        remaining = limit.saturating_sub(out.entries.len());
     }
-    out.missing = !any_exists;
-    sort_index(&mut out);
-    out
+    let entries_heap = collector.entries;
+    let skipped_heap = collector.skipped;
+    let truncated = collector.truncated;
+    let mut entries: Vec<GalleryEntry> = entries_heap.into_vec().into_iter().map(|ranked| ranked.0).collect();
+    entries.sort_by(compare_entries);
+    let mut skipped: Vec<GallerySkip> = skipped_heap.into_vec().into_iter().map(|ranked| ranked.0).collect();
+    skipped.sort_by(compare_skips);
+    GalleryIndex { entries, skipped, truncated, missing: !any_exists, _sealed: () }
 }
 
 /// Deterministic read-only scan of all allowed isolated screenshot categories
@@ -471,19 +627,22 @@ pub fn scan_category(roots: &Roots, category: GalleryCategory) -> GalleryIndex {
     scan_categories_limited(roots, &[category], MAX_GALLERY_ENTRIES)
 }
 
-/// Maps the capture folder setting/environment to an isolated category. Only
-/// the words `darner`, `pictures` and `captures` are recognized; any other
-/// `DARNER_SCREENSHOT_DIR` value (such as an arbitrary external/personal
-/// folder) is ignored here and falls back to the folder setting category, so
-/// the gallery never scans outside `Roots::screenshots_dir()`.
+/// Maps the capture folder setting/environment to an isolated category with
+/// the same trimmed, exact lowercase matching as screenshot capture. Only the
+/// exact lowercase words `darner`, `pictures` and `captures` are recognized;
+/// any other non-empty `DARNER_SCREENSHOT_DIR` value (such as an external or
+/// personal folder, or a differently-cased word) is ignored and maps to the
+/// default `darner` category, never outside `Roots::screenshots_dir()`. An
+/// absent or blank env value falls back to the `screenshot_folder` setting
+/// mapped with the same exact matching.
 pub fn current_category(folder_setting: &str, env_dir: Option<&str>) -> GalleryCategory {
     if let Some(env) = env_dir.map(str::trim).filter(|text| !text.is_empty()) {
-        match env.to_ascii_lowercase().as_str() {
-            "darner" => return GalleryCategory::Darner,
-            "pictures" => return GalleryCategory::Pictures,
-            "captures" => return GalleryCategory::Captures,
-            _ => {}
-        }
+        return match env {
+            "pictures" => GalleryCategory::Pictures,
+            "captures" => GalleryCategory::Captures,
+            "darner" => GalleryCategory::Darner,
+            _ => GalleryCategory::Darner,
+        };
     }
     GalleryCategory::from_folder_setting(folder_setting)
 }
@@ -544,9 +703,14 @@ impl GalleryIndex {
     }
 }
 
-/// Re-validates a listed entry's relative path/name/category and returns its
-/// contained path after fresh existence, regular-file and reparse checks.
-pub fn resolve_gallery_entry(roots: &Roots, entry: &GalleryEntry) -> Result<ResolvedGalleryEntry, String> {
+/// Private helper: re-validates a listed entry's relative path/name/category
+/// and returns its contained path after fresh existence, regular-file and
+/// reparse checks. Not public so arbitrary constructed entries cannot be
+/// resolved; callers go through [`GalleryIndex::resolve`].
+fn resolve_gallery_entry(roots: &Roots, entry: &GalleryEntry) -> Result<ResolvedGalleryEntry, String> {
+    if !entry._identity.matches(entry) {
+        return Err("gallery entry was not issued unchanged by a scan".to_owned());
+    }
     if entry.id != entry.relative_path || !valid_query_shape(&entry.relative_path).is_ok() {
         return Err("unsafe listed gallery entry path".to_owned());
     }
@@ -575,6 +739,7 @@ pub fn resolve_gallery_entry(roots: &Roots, entry: &GalleryEntry) -> Result<Reso
         name: entry.name.clone(),
         relative_path: entry.relative_path.clone(),
         path,
+        _sealed: (),
     })
 }
 
@@ -753,20 +918,35 @@ mod tests {
         let pictures = scan_category(&roots, GalleryCategory::Pictures);
         assert_eq!(pictures.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["pictures/pic.png"]);
         assert_eq!((pictures.entries[0].width, pictures.entries[0].height), (Some(200), Some(200)));
-        // Category selection follows setting and category-only env words; exotic env paths are ignored.
+        // Category matching uses exact trimmed lowercase words like screenshot
+        // capture; arbitrary other env values (including external paths) map to
+        // the default darner category and are never scanned.
+        assert_eq!(GalleryCategory::from_folder_setting("darner"), GalleryCategory::Darner);
+        assert_eq!(GalleryCategory::from_folder_setting(" pictures "), GalleryCategory::Pictures);
+        assert_eq!(GalleryCategory::from_folder_setting("captures"), GalleryCategory::Captures);
+        assert_eq!(GalleryCategory::from_folder_setting("Pictures"), GalleryCategory::Darner);
+        assert_eq!(GalleryCategory::from_folder_setting("CAPTURES"), GalleryCategory::Darner);
+        assert_eq!(GalleryCategory::from_folder_setting(r"D:\Pictures"), GalleryCategory::Darner);
         assert_eq!(current_category("darner", None), GalleryCategory::Darner);
         assert_eq!(current_category("pictures", None), GalleryCategory::Pictures);
         assert_eq!(current_category("captures", None), GalleryCategory::Captures);
+        assert_eq!(current_category("Pictures", None), GalleryCategory::Darner);
         assert_eq!(current_category("pictures", Some("captures")), GalleryCategory::Captures);
-        assert_eq!(current_category("pictures", Some(r"D:\Personal\Shots")), GalleryCategory::Pictures);
+        assert_eq!(current_category("pictures", Some(" captures ")), GalleryCategory::Captures);
+        assert_eq!(current_category("captures", Some("darner")), GalleryCategory::Darner);
+        assert_eq!(current_category("captures", Some("Pictures")), GalleryCategory::Darner);
+        assert_eq!(current_category("captures", Some("CAPTURES")), GalleryCategory::Darner);
+        assert_eq!(current_category("pictures", Some(r"D:\Personal\Shots")), GalleryCategory::Darner);
         assert_eq!(current_category("captures", Some("  ")), GalleryCategory::Captures);
         let current = scan_current_with(&roots, "pictures", None);
         assert_eq!(current.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["pictures/pic.png"]);
         let external = base.join("personal");
         write_png(&external.join("outside.png"), 500, 500, Some(50));
         let ignored_external = scan_current_with(&roots, "captures", external.to_str());
-        assert_eq!(ignored_external.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["captures/cap.png"]);
+        assert_eq!(ignored_external.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["root.png"]);
         assert!(!ignored_external.entries.iter().any(|e| e.name == "outside.png"));
+        let ignored_case = scan_current_with(&roots, "pictures", Some("Pictures"));
+        assert_eq!(ignored_case.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["root.png"]);
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -790,6 +970,159 @@ mod tests {
         // Exactly at the limit is not truncated.
         let exact = scan_categories_limited(&roots, &[GalleryCategory::Darner], 5);
         assert!(!exact.truncated && exact.entries.len() == 5);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn global_top_cap_keeps_newest_across_categories_deterministically() {
+        let (base, roots) = temp_root("global-cap");
+        let shots = screenshots(&roots);
+        write_png(&shots.join("darner-old.png"), 100, 100, Some(100));
+        write_png(&shots.join("darner-mid.png"), 101, 101, Some(200));
+        write_png(&shots.join("captures").join("cap.png"), 200, 200, Some(300));
+        write_png(&shots.join("pictures").join("pic.png"), 300, 300, Some(400));
+        // Global ordering across all categories.
+        let all = scan(&roots);
+        assert!(!all.missing && !all.truncated);
+        assert_eq!(
+            all.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["pictures/pic.png", "captures/cap.png", "darner-mid.png", "darner-old.png"]
+        );
+        // Newer files in later categories are retained over older files in the
+        // first category (no category-priority truncation).
+        let top2 = scan_categories_limited(&roots, &GalleryCategory::ALL, 2);
+        assert!(top2.truncated);
+        assert_eq!(
+            top2.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["pictures/pic.png", "captures/cap.png"]
+        );
+        assert_eq!(top2, scan_categories_limited(&roots, &GalleryCategory::ALL, 2));
+        // Exactly at the global limit is not truncated.
+        let exact = scan_categories_limited(&roots, &GalleryCategory::ALL, 4);
+        assert!(!exact.truncated);
+        assert_eq!(exact.entries, all.entries);
+        // Tie-break across categories: same modified time, then name, then id.
+        write_png(&shots.join("same.png"), 10, 10, Some(500));
+        write_png(&shots.join("pictures").join("same.png"), 11, 11, Some(500));
+        write_png(&shots.join("captures").join("aaa.png"), 12, 12, Some(500));
+        let tied = scan(&roots);
+        assert_eq!(
+            tied.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            [
+                "captures/aaa.png",
+                "pictures/same.png",
+                "same.png",
+                "pictures/pic.png",
+                "captures/cap.png",
+                "darner-mid.png",
+                "darner-old.png",
+            ]
+        );
+        assert_eq!(tied, scan(&roots));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn top_cap_is_deterministic_across_more_than_4096_directory_entries() {
+        let (base, roots) = temp_root("over-4096");
+        let shots = screenshots(&roots);
+        fs::create_dir_all(&shots).unwrap();
+        let header = png_header(32, 32);
+        let old_count = 4096usize;
+        let new_count = 8usize;
+        let write_with_mtime = |name: String, secs: u64| {
+            let path = shots.join(name);
+            fs::write(&path, &header).unwrap();
+            let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(secs))).unwrap();
+        };
+        for i in 0..old_count {
+            write_with_mtime(format!("old-{i:04}.png"), 1_000);
+        }
+        // Newer names that sort after the old batch: a raw read_dir order cap
+        // would drop them, the global top-K keeps them deterministically.
+        for i in 0..new_count {
+            write_with_mtime(format!("zz-new-{i}.png"), 2_000);
+        }
+        let index = scan_category(&roots, GalleryCategory::Darner);
+        assert!(index.truncated && !index.missing);
+        assert_eq!(index.entries.len(), MAX_GALLERY_ENTRIES);
+        for (i, entry) in index.entries[..new_count].iter().enumerate() {
+            assert_eq!(entry.name, format!("zz-new-{i}.png"));
+            assert!(entry.valid && entry.width == Some(32) && entry.height == Some(32));
+        }
+        assert_eq!(index.entries[new_count].id, "old-0000.png");
+        assert_eq!(
+            index.entries.last().unwrap().id,
+            format!("old-{:04}.png", MAX_GALLERY_ENTRIES - new_count - 1)
+        );
+        assert_eq!(index, scan_category(&roots, GalleryCategory::Darner));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn public_resolve_is_listed_only_and_refuses_unlisted_or_constructed_entries() {
+        let (base, roots) = temp_root("listed-only");
+        let shots = screenshots(&roots);
+        write_png(&shots.join("listed.png"), 64, 64, Some(10));
+        let index = scan_category(&roots, GalleryCategory::Darner);
+        assert_eq!(index.entries.len(), 1);
+        // Files that exist in the isolated folder after the scan are not listed.
+        write_png(&shots.join("unlisted.png"), 64, 64, Some(20));
+        write_png(&shots.join("pictures").join("unlisted-pic.png"), 64, 64, Some(30));
+        assert!(index.resolve(&roots, "unlisted.png").unwrap_err().contains("not in the index"));
+        assert!(index.resolve(&roots, "pictures/unlisted-pic.png").unwrap_err().contains("not in the index"));
+        // A constructed entry for an existing but unlisted file is not part of the
+        // scanned index and cannot be resolved through the public string lookup.
+        let constructed = GalleryEntry {
+            id: "unlisted.png".into(),
+            name: "unlisted.png".into(),
+            relative_path: "unlisted.png".into(),
+            category: GalleryCategory::Darner,
+            bytes: PNG_HEADER_BYTES as u64,
+            modified: Some(UNIX_EPOCH + Duration::from_secs(20)),
+            width: Some(64),
+            height: Some(64),
+            valid: true,
+            reason: None,
+            _identity: EntryIdentity {
+                id: "unlisted.png".into(),
+                name: "unlisted.png".into(),
+                relative_path: "unlisted.png".into(),
+                category: GalleryCategory::Darner,
+            },
+        };
+        assert!(!index.entries.contains(&constructed));
+        assert!(index.resolve(&roots, &constructed.id).unwrap_err().contains("not in the index"));
+        assert!(index.resolve(&roots, &constructed.name).unwrap_err().contains("not in the index"));
+        // Even a mutated clone injected into the public entries vector is rejected
+        // because its scan-issued identity no longer matches its public fields.
+        let mut tampered = index.clone();
+        let mut forged = index.entries[0].clone();
+        forged.id = "unlisted.png".into();
+        forged.name = "unlisted.png".into();
+        forged.relative_path = "unlisted.png".into();
+        tampered.entries.push(forged);
+        assert!(tampered.resolve(&roots, "unlisted.png").unwrap_err().contains("not issued unchanged"));
+        // Fresh rescans list the files, and only then does lookup succeed.
+        let rescanned = scan(&roots);
+        assert!(rescanned.resolve(&roots, "unlisted.png").is_ok());
+        assert!(rescanned.resolve(&roots, "pictures/unlisted-pic.png").is_ok());
+        // A missing category index never falls back to filesystem names.
+        let missing = scan_category(&roots, GalleryCategory::Captures);
+        assert!(missing.missing && missing.entries.is_empty());
+        assert!(missing.resolve(&roots, "unlisted.png").unwrap_err().contains("not in the index"));
+        // Traversal/escape via the public API still refuses.
+        for bad in [
+            "../unlisted.png",
+            "pictures/../unlisted.png",
+            "/unlisted.png",
+            r"C:\unlisted.png",
+            r"\\server\share\unlisted.png",
+            "pictures/CON.png",
+        ] {
+            assert!(rescanned.resolve(&roots, bad).is_err(), "accepted unsafe lookup {bad:?}");
+        }
         let _ = fs::remove_dir_all(&base);
     }
 
