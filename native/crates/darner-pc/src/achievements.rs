@@ -1,11 +1,12 @@
 //! The game's achievements, kept on this PC.
 //!
 //! The engine counts how far each of them is and keeps that in a table; what it then sends to the console's online library arrives nowhere here. The
-//! one function that puts a new count into the table is looked at on its way in: the achievement's number and its percent. They are kept in the file
-//! Darner keeps them in, line by line the same, so a player has one list whichever of the two they play with.
+//! one function that puts a new count into the table is looked at on its way in: the achievement's number and its percent. They are kept per
+//! active player profile in the file Darner keeps them in, line by line the same, so a player has one list whichever of the two they play with.
+//! A quiet initial sync absorbs an existing save's first reports without notices or invented unlock dates; an unlock with no observed date
+//! stays dated unknown (`100 0`), and a distinct completion trophy is derived from all 54 base achievements without being stored as a 55th.
 //!
 //! `DARNER_ACHIEVEMENTS=0`: none of this. (List, file and rules from Darner, `darner-hle` `achievements.rs`, GPL-3.0-or-later.)
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -15,12 +16,16 @@ use darner_loader::callhook::{Regs, hook_entry};
 
 use crate::panels;
 
+pub(crate) mod completion;
 pub(crate) mod page;
 pub(crate) mod pause;
 mod pictures;
+mod progress;
 /// (The classic version's own file: one place for the numbers.)
 #[path = "../../../../crates/darner-hle/src/achievements/rarity.rs"]
 mod rarity;
+
+pub(crate) use progress::{Applied, Entry, Progress, Store, Sync};
 
 /// `(which, its place in the table, flags)`: the place holds the achievement's number and its percent. Eight registers are saved first.
 const COUNTED: usize = 0x220_C530;
@@ -52,82 +57,67 @@ const TEXTS: [(&str, &str); 12] = [
     ("zh-TW", include_str!("../../../../locales/zh-TW.json")),
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Entry {
-    percent: u8,
-    /// When it was got (seconds since 1970); nought: not yet.
-    got: u64,
+/// Where one profile's progress lives: `<profile folder>\Achievements\progress.txt`. The
+/// active profile folder is `<game data>\<title id>` for the first profile and
+/// `<game data>\<title id>\profiles\<id>` for the others. A legacy root-level
+/// `<root>\data\Achievements\progress.txt` (written before per-profile storage) is read and
+/// merged into the first profile's store, never overwritten or removed.
+fn profile_paths(data_folder: &Path, legacy_data_dir: &Path, profile: Option<&crate::player::profiles::Profile>) -> Option<(PathBuf, Option<PathBuf>)> {
+    use crate::player::profiles;
+    let folder = match profile {
+        None => data_folder.to_path_buf(),
+        Some(profile) if profile.id == profiles::MAIN => profiles::folder(data_folder, &profile.id),
+        Some(profile) if profiles::valid_id(&profile.id) || profile.id == profiles::BENCHMARK => profiles::folder(data_folder, &profile.id),
+        Some(_) => return None,
+    };
+    let primary = folder.join("Achievements").join("progress.txt");
+    let legacy = profile
+        .is_none_or(|profile| profile.id == profiles::MAIN)
+        .then(|| legacy_data_dir.join("Achievements").join("progress.txt"))
+        .filter(|legacy| *legacy != primary);
+    Some((primary, legacy))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Progress([Entry; WORTH.len()]);
-
-impl Default for Progress {
-    fn default() -> Self {
-        Progress([Entry::default(); WORTH.len()])
-    }
+/// The active profile's progress path and (for the first profile) the legacy path to merge.
+fn paths() -> Option<(PathBuf, Option<PathBuf>)> {
+    let roots = darner_core::paths::Roots::resolve().ok()?;
+    let data = crate::player::profiles::data_folder().unwrap_or_else(|| roots.data_dir());
+    profile_paths(&data, &roots.data_dir(), crate::player::profiles::active().as_ref())
 }
 
-impl Progress {
-    /// The game says that `number` is at `percent`. Whether it is got by that. (It never goes back.)
-    fn apply(&mut self, number: u32, percent: u32, now: u64) -> bool {
-        let Some(entry) = (number as usize).checked_sub(1).and_then(|i| self.0.get_mut(i)).filter(|_| percent <= 100) else { return false };
-        entry.percent = entry.percent.max(percent as u8);
-        let first = percent == 100 && entry.got == 0;
-        if first {
-            entry.got = now.max(1);
-        }
-        first
-    }
-
-    fn text(&self) -> String {
-        let mut text = String::from("# id percent unlocked_unix\n");
-        for (i, e) in self.0.iter().enumerate().filter(|(_, e)| **e != Entry::default()) {
-            let _ = writeln!(text, "{} {} {}", i + 1, e.percent, e.got);
-        }
-        text
-    }
-
-    /// (What is no such line is passed over; of two for the same one the better of each counts.)
-    fn of(text: &str) -> Progress {
-        let mut all = Progress::default();
-        for line in text.lines() {
-            let numbers: Option<Vec<u64>> = line.split_ascii_whitespace().map(|n| n.parse().ok()).collect();
-            let Some([number, percent, got]) = numbers.as_deref() else { continue };
-            let Some(e) = usize::try_from(*number).ok().and_then(|n| all.0.get_mut(n.checked_sub(1)?)) else { continue };
-            e.percent = e.percent.max((*percent).min(100) as u8);
-            e.got = if e.got == 0 || *got == 0 { e.got.max(*got) } else { e.got.min(*got) };
-        }
-        all
-    }
-
-    /// (A file that cannot be read is not one without lines: it would be written over.)
-    fn read(file: &Path) -> std::io::Result<Progress> {
-        match std::fs::read_to_string(file) {
-            Ok(text) => Ok(Progress::of(&text)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Progress::default()),
-            Err(e) => Err(e),
+/// Reads the active profile's store, merging the first profile's legacy root-level file when
+/// present. Writes the merged result once when it changed; a read error on the primary file
+/// is returned (and the caller keeps achievements off instead of overwriting it).
+fn load_store(primary: &Path, legacy: Option<&Path>) -> std::io::Result<Store> {
+    let primary_exists = std::fs::symlink_metadata(primary).is_ok();
+    let mut store = if primary_exists { Store::read(primary)? } else { Store::default() };
+    if let Some(legacy_path) = legacy
+        && std::fs::symlink_metadata(legacy_path).is_ok()
+    {
+        match Store::read(legacy_path) {
+            Ok(legacy_store) => {
+                let before = store.clone();
+                store.merge(&legacy_store);
+                if store != before {
+                    store.write(primary)?;
+                    tracing::info!("achievements: merged legacy progress {} into {}", legacy_path.display(), primary.display());
+                }
+            }
+            Err(e) if !primary_exists => return Err(e),
+            Err(e) => tracing::warn!("achievements: legacy progress {} not read: {e}", legacy_path.display()),
         }
     }
-
-    fn write(&self, file: &Path) -> std::io::Result<()> {
-        if let Some(folder) = file.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        let new = file.with_extension("tmp");
-        std::fs::write(&new, self.text())?;
-        std::fs::rename(&new, file)
-    }
+    Ok(store)
 }
 
-/// Under the isolated root: `<root>\data\Achievements\progress.txt`.
-fn file_in(roots: &darner_core::paths::Roots) -> PathBuf {
-    roots.data_dir().join("Achievements").join("progress.txt")
+/// The shared artwork folder under the isolated root (`<root>\data\Achievements`): local
+/// icons and background are read from here, independent of the active profile.
+fn art_dir_in(roots: &darner_core::paths::Roots) -> PathBuf {
+    roots.data_dir().join("Achievements")
 }
 
-/// Where Indica Native keeps them.
-fn file() -> Option<PathBuf> {
-    darner_core::paths::Roots::resolve().ok().map(|roots| file_in(&roots))
+fn art_dir() -> Option<PathBuf> {
+    darner_core::paths::Roots::resolve().ok().map(|roots| art_dir_in(&roots))
 }
 
 /// The value of `key` in one of the files of texts, which have one text a line.
@@ -174,6 +164,12 @@ fn text(key: &str) -> String {
     text_in(texts(), key).or_else(|| text_in(TEXTS[0].1, key)).unwrap_or_else(|| key.to_owned())
 }
 
+/// The achievements page's trophy glyph (white straight-alpha BGRA 64 x 64), reused from the
+/// pause menu's trophy picture (no new artwork).
+pub(crate) fn trophy_icon(filled: bool) -> &'static [u8] {
+    pause::page_trophy(filled)
+}
+
 /// Says on the picture how hard keys press the triggers when one of the player's keys has changed that.
 pub(crate) fn tell_of_steps() {
     use darner_input::strength;
@@ -191,7 +187,7 @@ pub(crate) struct Shown {
 }
 
 static ON: OnceLock<Sender<(u32, u32)>> = OnceLock::new();
-static NOW: Mutex<Option<Progress>> = Mutex::new(None);
+static NOW: Mutex<Option<Store>> = Mutex::new(None);
 
 /// Whether they are kept in this run.
 fn kept() -> bool {
@@ -199,25 +195,26 @@ fn kept() -> bool {
 }
 
 fn progress() -> Progress {
-    NOW.lock().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or_default()
+    NOW.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|store| store.progress.clone()).unwrap_or_default()
 }
 
 /// All of them as they are; none if they are not kept.
 pub(crate) fn shown() -> Vec<Shown> {
     let now = NOW.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(progress) = &*now else { return Vec::new() };
+    let Some(store) = &*now else { return Vec::new() };
     let of = |(i, e): (usize, &Entry)| {
         let about = text(&format!("achievements.{:02}.desc", i + 1));
         Shown {
             name: text(&format!("achievements.{:02}.name", i + 1)),
             about: if SECRET.contains(&(i + 1)) { text("achievements.secret").replace("{0}", &about) } else { about },
-            state: match e {
-                Entry { got: 1.., .. } => format!("{}, {} G", text("achievements.hub.unlocked_one"), WORTH[i]),
-                Entry { percent, .. } => format!("{percent} %, {} G", WORTH[i]),
+            state: if e.unlocked() {
+                format!("{}, {} G", text("achievements.hub.unlocked_one"), WORTH[i])
+            } else {
+                format!("{} %, {} G", e.percent, WORTH[i])
             },
         }
     };
-    progress.0.iter().enumerate().map(of).collect()
+    store.progress.0.iter().enumerate().map(of).collect()
 }
 
 /// # Safety
@@ -234,27 +231,54 @@ unsafe extern "C" fn counted(regs: *mut Regs) {
     }
 }
 
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Applies one report to `store`; writes only when something actually changed (so repeated or
+/// lower reports neither duplicate lines nor touch the file), then logs any write failure.
+fn record_with(
+    store: &mut Store,
+    file: &Path,
+    number: u32,
+    percent: u32,
+    now: u64,
+    write: impl FnOnce(&Path, &Store) -> std::io::Result<()>,
+) -> Applied {
+    let applied = store.apply(number, percent, now);
+    if applied.changed {
+        if let Err(e) = write(file, store) {
+            tracing::warn!("achievements: not kept in {}: {e}", file.display());
+        }
+        tracing::info!("achievements: {number} is at {percent} %");
+    }
+    applied
+}
+
+/// The game said something of one of them, with an explicit clock (tests use synthetic time).
+fn heard_at(file: &Path, number: u32, percent: u32, seconds: u64) -> Applied {
+    let mut now = NOW.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(store) = &mut *now else { return Applied::default() };
+    let applied = record_with(store, file, number, percent, seconds, |path, state| state.write(path));
+    drop(now);
+    if applied.changed {
+        panels::page_changed();
+        // Only a fresh unlock with an observed date shows the notice; quiet-window reports
+        // and unknown-date entries stay silent.
+        if applied.dated
+            && let Some(worth) = (number as usize).checked_sub(1).and_then(|i| WORTH.get(i))
+        {
+            let name = text(&format!("achievements.{number:02}.name"));
+            let line = text("achievements.unlocked.line").replace("{0}", &name).replace("{1}", &worth.to_string());
+            panels::achievement_unlocked(text("achievements.unlocked"), line);
+        }
+    }
+    applied
+}
+
 /// The game said something of one of them.
 fn heard(file: &Path, number: u32, percent: u32) {
-    let mut now = NOW.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(progress) = &mut *now else { return };
-    let before = progress.clone();
-    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let got = progress.apply(number, percent, seconds);
-    if *progress == before {
-        return;
-    }
-    tracing::info!("achievements: {number} is at {percent} %");
-    if let Err(e) = progress.write(file) {
-        tracing::warn!("achievements: not kept in {}: {e}", file.display());
-    }
-    drop(now);
-    panels::page_changed();
-    if got {
-        let name = text(&format!("achievements.{number:02}.name"));
-        let line = text("achievements.unlocked.line").replace("{0}", &name).replace("{1}", &WORTH[number as usize - 1].to_string());
-        panels::achievement_unlocked(text("achievements.unlocked"), line);
-    }
+    let _ = heard_at(file, number, percent, unix_now());
 }
 
 /// Begins to listen. Without it the game runs as well.
@@ -266,8 +290,8 @@ pub(crate) unsafe fn install(base: usize) {
         return tracing::info!("achievements: none are kept (DARNER_ACHIEVEMENTS)");
     }
     let begin = || -> Result<PathBuf, String> {
-        let file = file().ok_or("there is no folder for them")?;
-        let progress = Progress::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let (file, legacy) = paths().ok_or("there is no folder for them")?;
+        let store = load_store(&file, legacy.as_deref()).map_err(|e| format!("{}: {e}", file.display()))?;
         let (say, says) = channel();
         let its = file.clone();
         let listen = move || says.iter().for_each(|(number, percent)| heard(&its, number, percent));
@@ -275,7 +299,7 @@ pub(crate) unsafe fn install(base: usize) {
         // SAFETY: by contract; the bytes are compared, and are whole instructions that name no place.
         unsafe { hook_entry(base + COUNTED, &ENTRY, counted) }.map_err(|e| e.to_string())?;
         let _ = ON.set(say);
-        *NOW.lock().unwrap_or_else(PoisonError::into_inner) = Some(progress);
+        *NOW.lock().unwrap_or_else(PoisonError::into_inner) = Some(store);
         Ok(file)
     };
     match begin() {
@@ -288,42 +312,233 @@ pub(crate) unsafe fn install(base: usize) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_file_is_under_the_isolated_root_data_folder() {
-        let base = std::env::temp_dir().join(format!("hustler-achievements-root-{}", std::process::id()));
+    fn profile(id: &str, name: &str) -> crate::player::profiles::Profile {
+        crate::player::profiles::Profile { id: id.to_owned(), colour: 0, name: name.to_owned() }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("indica-achievements-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn the_file_is_under_the_isolated_root_and_follows_the_active_profile() {
+        let base = scratch("path");
         let roots = darner_core::paths::Roots::at(&base).unwrap();
-        assert_eq!(file_in(&roots), base.join("data").join("Achievements").join("progress.txt"));
+        let main = profile("main", "Player 1");
+        let second = profile("p2", "Player 2");
+        let invalid = profile("../escape", "Bad");
+        let shared = base.join("data");
+        let data = shared.join("7952987A");
+        let legacy = shared.join("Achievements").join("progress.txt");
+        assert_eq!(profile_paths(&shared, &shared, None), Some((legacy.clone(), None)));
+        assert_eq!(
+            profile_paths(&data, &shared, Some(&main)),
+            Some((data.join("Achievements").join("progress.txt"), Some(legacy.clone())))
+        );
+        assert_eq!(
+            profile_paths(&data, &shared, Some(&second)),
+            Some((data.join("profiles").join("p2").join("Achievements").join("progress.txt"), None))
+        );
+        assert_eq!(profile_paths(&data, &shared, Some(&invalid)), None, "invalid profile ids never choose a path");
+        assert_eq!(art_dir_in(&roots), legacy.parent().unwrap());
         let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn the_file_is_darners() {
+    fn legacy_progress_is_merged_into_the_first_profile_without_duplicate_writes() {
+        let base = scratch("legacy");
+        let data = base.join("data").join("7952987A");
+        let legacy = base.join("data").join("Achievements").join("progress.txt");
+        let primary = data.join("Achievements").join("progress.txt");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, "# id percent unlocked_unix\n1 100 500\n2 40 0\n3 100 0\n").unwrap();
+        let legacy_before = std::fs::read(&legacy).unwrap();
+        // First load merges the legacy file into the first profile's store; legacy file is untouched.
+        let first = load_store(&primary, Some(&legacy)).unwrap();
+        assert_eq!(first.progress.0[0], Entry { percent: 100, got: 500 });
+        assert_eq!(first.progress.0[1], Entry { percent: 40, got: 0 });
+        assert_eq!(first.progress.0[2], Entry { percent: 100, got: 0 });
+        assert_eq!(std::fs::read(&legacy).unwrap(), legacy_before);
+        let primary_bytes = std::fs::read(&primary).unwrap();
+        // Reloading with unchanged legacy progress does not rewrite the primary file.
+        let second = load_store(&primary, Some(&legacy)).unwrap();
+        assert_eq!(second, first);
+        assert_eq!(std::fs::read(&primary).unwrap(), primary_bytes);
+        // Existing primary progress wins over lower legacy values; a known date upgrades an unknown one.
+        let primary_store = Store {
+            progress: Progress::of("1 100 400\n2 100 0\n4 70 0\n"),
+            sync: Sync { quiet_started: 1_000, seeded: true },
+        };
+        primary_store.write(&primary).unwrap();
+        let merged = load_store(&primary, Some(&legacy)).unwrap();
+        assert_eq!(merged.progress.0[0], Entry { percent: 100, got: 400 }, "earliest known date wins");
+        assert_eq!(merged.progress.0[1], Entry { percent: 100, got: 0 }, "40 does not lower 100; unknown date stays unknown");
+        assert_eq!(merged.progress.0[2], Entry { percent: 100, got: 0 }, "legacy unknown date carried");
+        assert_eq!(merged.progress.0[3], Entry { percent: 70, got: 0 }, "primary-only progress kept");
+        assert!(merged.sync.seeded && merged.sync.quiet_started == 1_000);
+        // A directory in place of the primary file is a read error (never written over).
+        let bad = base.join("bad-primary");
+        std::fs::create_dir_all(&bad).unwrap();
+        assert!(load_store(&bad, None).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_file_is_darners_and_dates_are_honest() {
         let old = "# id percent unlocked_unix\n1 100 123\n34 74 0\n";
-        let mut p = Progress::of(old);
+        let p = Progress::of(old);
         assert_eq!(p.text(), old);
-        assert!(!p.apply(34, 20, 55) && p.0[33].percent == 74, "it never goes back");
-        assert!(p.apply(34, 100, 456) && !p.apply(34, 100, 500), "got once");
-        assert_eq!(Progress::of(&p.text()), p);
-        assert_eq!(p.0[33], Entry { percent: 100, got: 456 });
-        // What is no such line, or of none there is.
-        assert!(![0, 55, u32::MAX].iter().any(|&n| p.apply(n, 100, 1)) && !p.apply(2, 101, 1));
-        assert_eq!(Progress::of("x\n0 100 5\n55 100 5\n2 100\n3 50 0 9\n"), Progress::default());
-        assert_eq!(Progress::of("5 40 0\n5 100 900\n5 90 300\n").0[4], Entry { percent: 100, got: 300 });
+        assert_eq!(p.unlocked_count(), 1);
+        // 100 with no observed date is unlocked, with an unknown date; it never becomes a known date.
+        let unknown = Progress::of("# id percent unlocked_unix\n7 100 0\n");
+        assert_eq!(unknown.0[6], Entry { percent: 100, got: 0 });
+        assert!(unknown.0[6].unlocked() && unknown.0[6].date().is_none());
+        // Malformed lines and dates on incomplete entries are ignored; duplicates keep the best.
+        assert_eq!(Progress::of("x\n0 100 5\n55 100 5\n2 100\n3 50 0 9\n4 101 0\n5 50 999\n"), Progress::of("5 50 0\n"));
+        assert_eq!(Progress::of("5 40 0\n5 100 900\n5 90 300\n").0[4], Entry { percent: 100, got: 900 });
+        assert_eq!(Progress::of("5 100 0\n5 100 900\n").0[4], Entry { percent: 100, got: 900 });
+        assert_eq!(Progress::of("5 100 900\n5 100 0\n").0[4], Entry { percent: 100, got: 900 });
+        assert_eq!(Progress::of("5 100 900\n5 100 300\n").0[4], Entry { percent: 100, got: 300 });
+        // Progress never goes down; equal/lower and invalid reports change nothing.
+        let mut store = Store::default();
+        assert_eq!(store.apply(34, 74, 10), Applied { changed: true, unlocked: false, dated: false });
+        assert!(!store.apply(34, 74, 10).changed);
+        assert!(!store.apply(34, 20, 55).changed && store.progress.0[33].percent == 74, "it never goes back");
+        assert!(![0, 55, u32::MAX].iter().any(|&n| store.apply(n, 100, 1).changed) && !store.apply(2, 101, 1).changed);
+    }
+
+    #[test]
+    fn quiet_initial_sync_stores_progress_silently_then_dates_fresh_unlocks() {
+        let mut store = Store::default();
+        // First accepted report starts the 60 s quiet window and is itself quiet.
+        let first = store.apply(7, 30, 1_000);
+        assert_eq!(first, Applied { changed: true, unlocked: false, dated: false });
+        assert_eq!(store.sync, Sync { quiet_started: 1_000, seeded: false });
+        // A 100% report during the window is stored unlocked with an unknown date and no notice.
+        let quiet_unlock = store.apply(7, 100, 1_030);
+        assert_eq!(quiet_unlock, Applied { changed: true, unlocked: true, dated: false });
+        assert_eq!(store.progress.0[6], Entry { percent: 100, got: 0 });
+        // A second 100 (same or after the window) never backfills or duplicates.
+        let before = store.clone();
+        assert!(!store.apply(7, 100, 2_000).changed && store == before);
+        // Another progress report at 1_059 s is still quiet.
+        let still_quiet = store.apply(8, 10, 1_059);
+        assert_eq!(still_quiet, Applied { changed: true, unlocked: false, dated: false });
+        // The first accepted report at or after 60 s ends the quiet window; a fresh 100 gets its date/notice.
+        let fresh = store.apply(9, 100, 1_060);
+        assert_eq!(fresh, Applied { changed: true, unlocked: true, dated: true });
+        assert_eq!(store.progress.0[8], Entry { percent: 100, got: 1_060 });
+        assert!(store.sync.seeded);
+        // After seeding, every fresh 100 is dated immediately (including after a reload).
+        let encoded = store.text();
+        let mut reloaded = Store::of(&encoded);
+        assert_eq!(reloaded, store);
+        let after = reloaded.apply(10, 100, 2_000);
+        assert_eq!(after, Applied { changed: true, unlocked: true, dated: true });
+        assert_eq!(reloaded.progress.0[9], Entry { percent: 100, got: 2_000 });
+        // Legacy progress without sync metadata parses with no quiet window yet; its dates stay intact.
+        let legacy = Store::of("# id percent unlocked_unix\n1 100 123\n");
+        assert!(legacy.progress.0[0].unlocked() && legacy.progress.0[0].date() == Some(123));
+        assert_eq!(legacy.sync, Sync::default());
+        assert_eq!(legacy.text(), "# id percent unlocked_unix\n1 100 123\n");
+        // An unlock report below 100 during the quiet window cannot create a date.
+        let mut partial = Store::default();
+        partial.apply(2, 50, 100);
+        assert_eq!(partial.progress.0[1], Entry { percent: 50, got: 0 });
+    }
+
+    #[test]
+    fn quiet_metadata_round_trips_and_bad_metadata_is_ignored() {
+        let store = Store {
+            progress: Progress::of("1 100 0\n2 40 0\n"),
+            sync: Sync { quiet_started: 1_700_000_000, seeded: false },
+        };
+        let text = store.text();
+        assert_eq!(text, "# id percent unlocked_unix\n# sync 1700000000 0\n1 100 0\n2 40 0\n");
+        assert_eq!(Store::of(&text), store);
+        let seeded = Store { sync: Sync { quiet_started: 1_700_000_000, seeded: true }, ..store.clone() };
+        assert_eq!(seeded.text(), "# id percent unlocked_unix\n# sync 1700000000 1\n1 100 0\n2 40 0\n");
+        assert_eq!(Store::of(&seeded.text()), seeded);
+        assert_eq!(Store::of("# sync nope 1\n1 20 0\n").sync, Sync::default());
+        assert_eq!(Store::of("# sync 50 2\n1 20 0\n").sync, Sync::default());
+        assert_eq!(Store::of("# sync 50\n1 20 0\n").sync, Sync::default());
+    }
+
+    #[test]
+    fn no_duplicate_writes_when_a_report_changes_nothing() {
+        let folder = scratch("dup");
+        let file = folder.join("Achievements").join("progress.txt");
+        let mut store = Store::default();
+        let writes = std::cell::Cell::new(0usize);
+        let mut record = |number: u32, percent: u32, now: u64| {
+            let file = &file;
+            record_with(&mut store, file, number, percent, now, |_, state| {
+                writes.set(writes.get() + 1);
+                state.write(file)
+            })
+        };
+        assert_eq!(record(1, 50, 1_000), Applied { changed: true, unlocked: false, dated: false });
+        assert_eq!(writes.get(), 1);
+        assert_eq!(record(1, 50, 1_001), Applied::default(), "equal report ignored");
+        assert_eq!(record(1, 40, 1_002), Applied::default(), "lower report ignored");
+        assert_eq!(record(0, 100, 1_003), Applied::default(), "unknown id ignored");
+        assert_eq!(writes.get(), 1, "unchanged reports never rewrite the file");
+        assert_eq!(store.apply(1, 100, 1_060), Applied { changed: true, unlocked: true, dated: true });
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn completion_trophy_is_derived_from_all_54_with_honest_dates() {
+        let partial = Progress::default();
+        let c = completion::derive(&partial);
+        assert_eq!((c.id, c.unlocked, c.completed, c.total, c.date), (completion::COMPLETION_ID, false, 0, 54, None));
+        let mut p = Progress::default();
+        for id in 1..=53 {
+            p.0[id - 1] = Entry { percent: 100, got: 1_000 + id as u64 };
+        }
+        assert!(!completion::derive(&p).unlocked && completion::derive(&p).completed == 53);
+        p.0[53] = Entry { percent: 100, got: 2_000 };
+        let known = completion::derive(&p);
+        assert_eq!((known.unlocked, known.completed, known.total, known.date), (true, 54, 54, Some(2_000)));
+        // Any base unlock with an unknown date makes the completion date unknown (never invented).
+        p.0[10] = Entry { percent: 100, got: 0 };
+        let unknown = completion::derive(&p);
+        assert_eq!((unknown.unlocked, unknown.completed, unknown.date), (true, 54, None));
+        // A locked entry with a corrupt-looking date is not unlocked and not counted.
+        p.0[3] = Entry { percent: 40, got: 0 };
+        assert!(!completion::derive(&p).unlocked && completion::derive(&p).completed == 53);
+        assert_ne!(completion::COMPLETION_ID, 54);
     }
 
     #[test]
     fn it_is_written_and_read_again() {
-        let folder = std::env::temp_dir().join(format!("hustler-achievements-{}", std::process::id()));
+        let folder = scratch("write");
         let file = folder.join("Achievements").join("progress.txt");
-        assert_eq!(Progress::read(&file).unwrap(), Progress::default());
-        let mut p = Progress::default();
-        p.apply(7, 30, 1);
-        p.write(&file).unwrap();
-        p.apply(7, 100, 9);
-        p.write(&file).unwrap();
-        assert_eq!(Progress::read(&file).unwrap(), p);
-        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(Store::read(&file).unwrap(), Store::default());
+        let mut store = Store::default();
+        store.apply(7, 30, 1_000);
+        store.write(&file).unwrap();
+        assert_eq!(Store::read(&file).unwrap(), store);
+        store.apply(7, 100, 1_060);
+        store.write(&file).unwrap();
+        assert_eq!(Store::read(&file).unwrap(), store);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("# sync 1000 1\n"), "{text}");
+        assert!(text.contains("7 100 1060\n"), "{text}");
+        // No temporary file is left behind.
+        let leftovers: Vec<_> = std::fs::read_dir(file.parent().unwrap()).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        // A write that cannot replace the target cleans up its temporary file and leaves the target alone.
+        let impossible = folder.join("target-is-a-directory");
+        std::fs::create_dir_all(&impossible).unwrap();
+        assert!(store.write(&impossible).is_err());
+        let leftovers: Vec<_> = std::fs::read_dir(&folder).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        assert!(impossible.is_dir());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
@@ -333,12 +548,29 @@ mod tests {
             for key in (1..=WORTH.len()).flat_map(|n| [format!("achievements.{n:02}.name"), format!("achievements.{n:02}.desc")]) {
                 assert!(text_in(all, &key).is_some_and(|t| !t.is_empty()), "{tag}: {key}");
             }
-            for key in ["achievements.unlocked", "achievements.unlocked.line", "achievements.title", "achievements.hub.unlocked_one", "achievements.secret"] {
-                assert!(text_in(all, key).is_some(), "{tag}: {key}");
+            for key in [
+                "achievements.unlocked",
+                "achievements.unlocked.line",
+                "achievements.title",
+                "achievements.hub.unlocked_one",
+                "achievements.hub.locked_one",
+                "achievements.secret",
+                "achievements.date_unknown",
+                "achievements.hub.trophy",
+                "achievements.hub.trophy_name",
+                "achievements.hub.trophy_desc",
+                "achievements.hub.trophy_progress",
+            ] {
+                assert!(text_in(all, key).is_some_and(|t| !t.is_empty()), "{tag}: {key}");
             }
             for key in ["rare", "share", "sort", "rarest", "common"] {
                 assert!(text_in(all, &format!("achievements.hub.{key}")).is_some(), "{tag}: {key}");
             }
+            let progress = text_in(all, "achievements.hub.trophy_progress").unwrap();
+            assert!(progress.contains("{0}") && progress.contains("{1}"), "{tag}: trophy progress placeholders: {progress}");
+            assert!(!progress.contains('?') && !progress.contains('\u{FFFD}'), "{tag}: trophy progress corrupted: {progress}");
+            let unknown = text_in(all, "achievements.date_unknown").unwrap();
+            assert!(!unknown.contains('?') && !unknown.contains('\u{FFFD}'), "{tag}: unknown date corrupted: {unknown}");
         }
         assert!(language("pt-BR") == TEXTS[7].1 && language("xx") == TEXTS[0].1);
         // Every language F1 offers has its texts here, too.
@@ -389,8 +621,8 @@ mod tests {
         std::fs::write(path, file).unwrap();
     }
 
-    /// Isolated CPU-only preview of the CURRENT unmodified Alpha 2 unlock toast path:
-    /// synthetic first unlock (achievement 1 -> 100%) through heard(), real localized English label,
+    /// Isolated CPU-only preview of the CURRENT unmodified unlock toast path:
+    /// synthetic first unlock (achievement 1 -> 100%) through heard_at(), real localized English label,
     /// current shared notice/page defaults. Writes a 2560x1440 full-frame PNG over synthetic grey.
     #[test]
     fn preview_current_unlock_toast() {
@@ -407,8 +639,12 @@ mod tests {
         let meta_name = std::env::var("TOAST_PREVIEW_META").unwrap_or_else(|_| "toast-current-metadata.json".into());
         let progress = std::env::temp_dir().join(format!("indica-toast-preview-{}-progress.txt", std::process::id()));
         let _ = std::fs::remove_file(&progress);
-        *NOW.lock().unwrap_or_else(PoisonError::into_inner) = Some(Progress::default());
-        heard(&progress, number, 100);
+        // Seeded state: this fixture is an unlock already past the quiet initial sync, so it paints a notice.
+        *NOW.lock().unwrap_or_else(PoisonError::into_inner) = Some(Store {
+            progress: Progress::default(),
+            sync: Sync { quiet_started: 0, seeded: true },
+        });
+        assert!(heard_at(&progress, number, 100, 1_800_000_000).dated);
         let pane = crate::panels::preview_current_notice(picture).expect("current unlock toast paints");
         assert!(pane.at[0] + pane.size[0] <= picture[0] && pane.at[1] + pane.size[1] <= picture[1], "toast fits picture");
         let head = text("achievements.unlocked");
@@ -431,7 +667,7 @@ mod tests {
             }
         }
         write_png(&out.join(&png_name), w, h, &rows);
-        let meta = format!("{{\n  \"fixture\": \"isolated CPU fixture: synthetic first unlock through achievements::heard -> panels::achievement_unlocked -> notice/page/paint\",\n  \"picture\": [{}, {}],\n  \"pane_at\": [{}, {}],\n  \"pane_size\": [{}, {}],\n  \"head\": \"{}\",\n  \"line\": \"{}\",\n  \"synthetic_unlock\": \"achievement {} -> 100% via achievements::heard\",\n  \"language\": \"{}\",\n  \"background\": \"synthetic neutral grey 96,96,96\",\n  \"png\": \"{}\"\n}}\n", w, h, pane.at[0], pane.at[1], pane.size[0], pane.size[1], head, line, number, lang, png_name);
+        let meta = format!("{{\n  \"fixture\": \"isolated CPU fixture: synthetic first unlock through achievements::heard_at -> panels::achievement_unlocked -> notice/page/paint\",\n  \"picture\": [{}, {}],\n  \"pane_at\": [{}, {}],\n  \"pane_size\": [{}, {}],\n  \"head\": \"{}\",\n  \"line\": \"{}\",\n  \"synthetic_unlock\": \"achievement {} -> 100% via achievements::heard_at\",\n  \"language\": \"{}\",\n  \"background\": \"synthetic neutral grey 96,96,96\",\n  \"png\": \"{}\"\n}}\n", w, h, pane.at[0], pane.at[1], pane.size[0], pane.size[1], head, line, number, lang, png_name);
         std::fs::write(out.join(&meta_name), meta).unwrap();
         assert!(progress.is_file(), "synthetic progress write occurred");
         let _ = std::fs::remove_file(&progress);

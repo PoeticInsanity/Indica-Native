@@ -283,6 +283,16 @@ fn pixels(alpha: &[u8]) -> Option<&'static Pixels> {
     (i == 4096).then(|| &*Box::leak(px))
 }
 
+/// The page's trophy picture: 64 x 64 straight-alpha BGRA, white. `filled` uses the selected
+/// (filled) variant, else the outline. Cached so repeated paints allocate nothing.
+pub(super) fn page_icon(filled: bool) -> &'static [u8] {
+    static NORMAL: OnceLock<&'static Pixels> = OnceLock::new();
+    static FOCUS: OnceLock<&'static Pixels> = OnceLock::new();
+    let cell = if filled { &FOCUS } else { &NORMAL };
+    let px: &'static Pixels = *cell.get_or_init(|| pixels(if filled { FOCUS_ALPHA } else { NORMAL_ALPHA }).expect("trophy pixels"));
+    &px.0[..]
+}
+
 /// The engine's records of views, 32 bytes each, as the renderer writes them (`render::records`).
 fn view_ok(view_base: usize, p: usize) -> bool {
     view_base >= 0x10000 && p >= view_base && (p - view_base) % 32 == 0 && word(p, 0) == Some(crate::render::records::TAG)
