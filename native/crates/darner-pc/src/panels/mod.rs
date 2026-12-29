@@ -223,17 +223,11 @@ pub(crate) fn over(size: [u32; 2]) -> Vec<Arc<Pane>> {
 }
 
 /// The menu reads what the player chose in it. (`settings`: the file they are in, which has been read.)
-/// This startup boundary also resolves the persisted trainer preference through
-/// the fail-closed production gate and applies the active trainer.
+/// Startup's selective approved-mod route already applied the persisted trainer
+/// choice before input detection; panels only load menu preferences/display
+/// state and never invoke the gate/recovery/loader a second time.
 pub fn load(settings: std::path::PathBuf) {
-    crate::optional_mods::load_menu_preferences(&settings);
-    match crate::optional_mods::roots_from_settings(&settings) {
-        Some(roots) => {
-            let preference = crate::optional_mods::trainer_preference_from_settings_file(&settings);
-            let _ = crate::optional_mods::apply_production_preference(&roots, preference);
-        }
-        None => tracing::warn!("optional mods: settings path is outside an isolated root; keeping fail-closed Native trainer"),
-    }
+    crate::optional_mods::apply_panel_preferences(&settings);
     f1::load(settings);
 }
 

@@ -12,7 +12,7 @@ Started as Native (the default), the keyboard and mouse are played with **TrueKe
 
 **F1 → Controls → Keyboard and mouse controls** set to **Darner** brings back Darner's own controls with the key bindings page, from the next start. What follows is about those, and about Classic.
 
-**A mod that brings its own keyboard and mouse** (in the `mods` folder) has them instead: once it has taken the game's camera and input, TrueKeys and Darner's own controls stay off, and the button pictures are the mod's. Nothing has to be set for it. Controllers go through the mod too, and Frame Warp has no camera to turn. Keys the mod has for its own menu may be Darner's as well (F2 opens Darner's limits): change one of the two. The log says `a mod brings its own keyboard and mouse`. Mods that only read the controller, for a menu of theirs, get the pad and the keyboard from Darner's stand-in for the console's controller library.
+**A mod that brings its own keyboard and mouse** (an approved optional mod loaded at startup) has them instead: once it has taken the game's camera and input, TrueKeys and Darner's own controls stay off, and the button pictures are the mod's. Nothing has to be set for it. Controllers go through the mod too, and Frame Warp has no camera to turn. Keys the mod has for its own menu may be Darner's as well (F2 opens Darner's limits): change one of the two. The log says `a mod brings its own keyboard and mouse`. Mods that only read the controller, for a menu of theirs, get the pad and the keyboard from Darner's stand-in for the console's controller library.
 
 ### Capturing & Releasing the Mouse
 - In `auto`, an active physical controller takes priority. Keyboard/mouse mapping returns after the last active pad has been idle for 300 ms, or immediately when it disconnects. `mnk` keeps the configured bindings available regardless of past controller input.
@@ -250,19 +250,13 @@ $env:SDL_GAMECONTROLLERCONFIG = "0500b7e67e0500000920000000006803,Nintendo Switc
 
 ---
 
-## 4. Native `mods\` Loader & Trainers
+## 4. Native Approved-Mod Route & Trainers
 
-In Native mode, `Darner\darner.exe` is the launcher. It starts a separate game process, `Darner\native\darner.exe`. The game loads ordinary `.dll` and `.asi` plugins from the mods folders at startup. They need no proxy DLL.
+In Native mode, `Darner\darner.exe` is the launcher. It starts a separate game process, `Darner\native\darner.exe`. At startup, before the game's input ownership detection, a selective approved-mod route can load only an explicitly opted-in, allowlist-verified optional package from the isolated root's `mods\optional\<plugin>` store (manifest and file pins are verified first). Production Kerosene remains unverified/unavailable, so no plugin is read or loaded by default.
 
-1. Create a **`mods`** folder inside your `Darner\` folder (`Darner\mods\`).
-2. Drop your trainer `.dll` or `.asi` (e.g., `trainer.dll`) into `Darner\mods\`.
-   - **ViceHook plugins:** a mods folder with `ViceHook.dll` in it is a ViceHook plugin folder. ViceHook loads **every** `.asi` beside it itself (its plugins), from a copy in `%TEMP%` so that Insert can reload them. ViceHook hooks `GetModuleFileName` so that each copy still reports its path in the mods folder, and a plugin finds the files beside its `.asi` there. If that hook cannot be enabled, ViceHook loads the plugins in place instead. So once ViceHook has loaded, darner leaves those `.asi` files to it instead of loading them a second time. If `ViceHook.dll` fails to load, darner loads them itself, as without ViceHook. To have a standalone `.asi` trainer loaded by darner alone, put it in another mods folder, such as `%LOCALAPPDATA%\darner\mods`.
-3. **Z-ROX Controller Hold (`DARNER_TRAINER=1`):** When `DARNER_TRAINER=1` is set, `darner.exe` maps the shared Z-ROX memory page (`0x5A52_4F58_0000`) so navigating the Z-ROX menu on a gamepad pauses D-Pad / A / B / LB / RB inputs in-game automatically.
-4. Set `$env:DARNER_NO_MODS = '1'` to skip the mods folders.
-
-**Proxy DLLs** depend on which process loads them. `winmm.dll` and `xinput1_4.dll` beside the launcher are loaded into the game by their full path, before the mods and also with `DARNER_NO_MODS=1`; one beside the game (in `native\`) takes their place.
-
-`dxgi.dll` (ReShade) and `version.dll` are not loaded from beside the launcher: their place is the folder `native\`, beside the game. At startup the log names those that lie beside the launcher only. That a file is in `native\` does not prove that it loaded or that it works with the game.
+- **ViceHook host:** a verified package's `ViceHook.dll` is loaded once; its verified adjacent `.asi` files are left to ViceHook to load instead of being loaded a second time. If `ViceHook.dll` fails to load, the managed route fails closed and does not load those `.asi` files standalone.
+- **Legacy folders and proxies:** automatic scanning of legacy `mods` folders, proxy DLLs (`winmm.dll`, `xinput1_4.dll`) and `DARNER_HOST_NAME` rewriting are not active in this route.
+- **Opt-out:** `$env:DARNER_NO_MODS = '1'` (or `true`, `on`, `yes`) is an absolute opt-out checked before any optional-store, manifest or plugin read/load. Off, Native, unavailable Kerosene and opted-out runs perform no plugin reads or loads. Darner's separate MFG Unlocker path is unchanged.
 
 ---
 
@@ -381,7 +375,7 @@ Darner reads controllers one of two ways, and `play.log` says which (`host pads:
 | **F1** or **F10** | Opens and closes the F1 menu (it releases the mouse while open). On a pad: Create / View + Options / Menu, or Create / View + LB + RB (section 2). |
 | **F2** | Shows or hides the box that says what limits the frame rate (F1 > Display and info > What limits FPS). |
 | **F3** | Shows or hides the stats panel (F1 > Stats panel). |
-| **F4** | Shows or hides the FPS line at the top (FPS and, with frame generation, FG), until the next start; F1 > Display and info > FPS at the top sets whether it shows at start. |
+| **F4** | Reserved for Kerosene when an active verified Kerosene trainer is configured with F4 (default; a preserved custom menu key is used instead). It does nothing in every other case — there is no native FPS-line toggle or fallback. Alt+F4 stays a Windows system chord. |
 | **F5** | With mouse and keyboard: keys act as on foot at the wheel, until pressed again (section 1). |
 | **F6** | With mouse and keyboard: captures or releases the mouse. |
 | **F7** | First / third person (also Create + touchpad click). F1 > Controls > `F7 changes the view` Off leaves the key alone. Game build b99f876b only. |

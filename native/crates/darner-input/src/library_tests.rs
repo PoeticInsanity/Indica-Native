@@ -312,6 +312,54 @@ fn only_who_has_both_places_brings_controls() {
     assert_eq!([[false; 2], [true, false], [false, true], [true; 2]].map(&mut found), [false, false, false, true]);
 }
 
+/// A verified mod loaded at the selective startup slot is in place before
+/// `mods_are_in`/input init. If it takes both control sites, the existing
+/// detection turns built-in TrueKeys/Darner controls off with no second stack.
+#[test]
+fn a_mod_seen_before_input_init_disables_builtin_truekeys_and_mnk_controls() {
+    if crate::alone(
+        concat!(module_path!(), "::a_mod_seen_before_input_init_disables_builtin_truekeys_and_mnk_controls"),
+        &[("DARNER_PC_CONTROLS", &"truekeys"), ("DARNER_MNK", &"1"), ("DARNER_NO_PADS", &"0")],
+    ) {
+        let (camera, update) = (crate::mouselook::camera(), crate::native_actions::update());
+        let size = camera.0.max(update.0) + camera.1.len().max(update.1.len()) + 64;
+        let mut program = vec![0_u8; size];
+        for (place, entry) in [camera, update] {
+            program[place..place + entry.len()].copy_from_slice(entry);
+        }
+        // Simulate the loaded mod's patches to both control sites before the
+        // existing detection runs.
+        program[camera.0] = 0xE9;
+        program[update.0] = 0xE9;
+        // SAFETY: memory with those places in it; no game code runs.
+        unsafe { crate::mods_are_in(program.as_ptr() as usize) };
+        assert!(controls_are_a_mods());
+        assert!(!crate::truekeys::on(), "detected mod replacement must keep built-in TrueKeys off");
+        assert!(!crate::truekeys::takes_pads());
+        assert!(!crate::mnk::enabled(), "detected mod replacement must keep Darner mnk off");
+    }
+}
+
+#[test]
+fn unchanged_control_sites_keep_builtin_truekeys_as_single_owner() {
+    if crate::alone(
+        concat!(module_path!(), "::unchanged_control_sites_keep_builtin_truekeys_as_single_owner"),
+        &[("DARNER_PC_CONTROLS", &"truekeys"), ("DARNER_MNK", &"1"), ("DARNER_NO_PADS", &"0")],
+    ) {
+        let (camera, update) = (crate::mouselook::camera(), crate::native_actions::update());
+        let size = camera.0.max(update.0) + camera.1.len().max(update.1.len()) + 64;
+        let mut program = vec![0_u8; size];
+        for (place, entry) in [camera, update] {
+            program[place..place + entry.len()].copy_from_slice(entry);
+        }
+        // SAFETY: memory with those places in it; no game code runs.
+        unsafe { crate::mods_are_in(program.as_ptr() as usize) };
+        assert!(!controls_are_a_mods());
+        assert!(crate::truekeys::on(), "unchanged control sites keep built-in TrueKeys active");
+        assert!(!crate::mnk::enabled(), "built-in TrueKeys remains the single keyboard/mouse owner when enabled");
+    }
+}
+
 /// (After tikD1337's pull request 1239.)
 #[test]
 fn controls_of_somebody_else_win_over_all_of_ours() {

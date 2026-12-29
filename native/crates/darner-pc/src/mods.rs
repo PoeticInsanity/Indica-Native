@@ -1,17 +1,15 @@
-//! Native mods: every `.dll` and `.asi` in Darner's `mods` folders
-//! ([`dirs_of`]: those a start without this program reads, and `mods` beside
-//! this program) is loaded before the title starts. Ported from LarpCity's
-//! and Darner's `apps/darner/src/mods.rs`. `DARNER_NO_MODS=1` turns the folders off.
+//! Native mods: selective startup loading for approved optional packages,
+//! plus the retained folder loader used by the host-delegation route.
 //!
-//! A mod's loader that goes by the name of one of Windows' libraries
-//! ([`PROXIES`]) and lies beside `darner.exe`, one folder up from this
-//! program, is loaded by its full path before them ([`load_proxies`]).
-//! `DARNER_HOST_NAME=<file name>` ([`host_name`]): the main module goes by that
-//! name while all of this loads.
+//! N2 disabled automatic scanning of Darner's legacy `mods` folders, proxies
+//! and `DARNER_HOST_NAME` hooks. [`crate::optional_mods`] now verifies one
+//! explicitly opted-in, allowlisted package and passes only its verified
+//! loadable files to [`load_verified_folders`] before input detection.
 //!
 //! The `.asi` files beside a plugin host ([`ASI_HOSTS`], ViceHook) are left
-//! to that host, which loads them itself once it has loaded; if it fails to
-//! load, they are loaded here as without it.
+//! to that host, which loads them itself once it has loaded. For the managed
+//! verified route a host load failure fails closed with no standalone ASI
+//! fallback; the ordinary folder loader keeps its upstream fallback behavior.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -21,11 +19,11 @@ pub(crate) mod file_reads;
 pub(crate) mod host_name;
 
 /// Plugin hosts that load the `.asi` files beside them themselves.
-const ASI_HOSTS: &[&str] = &["vicehook.dll"];
+pub(crate) const ASI_HOSTS: &[&str] = &["vicehook.dll"];
 
 /// What happened to one mod file in [`load_folders`].
 #[derive(Debug, PartialEq, Eq)]
-enum ModEvent {
+pub(crate) enum ModEvent {
     /// Loaded.
     Loaded(PathBuf),
     /// `LoadLibraryW` failed with this Windows error.
@@ -68,13 +66,42 @@ fn file_stem(path: &Path) -> String {
     path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostFailure {
+    /// Ordinary folder loading: load waiting `.asi` files standalone if the
+    /// host fails (upstream behavior).
+    LoadAsis,
+    /// Managed verified route: fail closed and leave waiting `.asi` files
+    /// unloaded when the host fails.
+    FailClosed,
+}
+
 /// Loads the mods of `folders` (each one's `.dll` and `.asi` files, the
 /// folders in search order) with `load`, by file name within a folder, a file
 /// name already seen in an earlier folder skipped, and tells `event` what
 /// happened to each. In a folder with a plugin host, the `.asi` files wait
 /// for the host's result: left to the host once it has loaded, else loaded
 /// after it, as without a host.
-fn load_folders(folders: Vec<Vec<PathBuf>>, mut load: impl FnMut(&Path) -> Result<(), u32>, mut event: impl FnMut(ModEvent)) {
+fn load_folders(folders: Vec<Vec<PathBuf>>, load: impl FnMut(&Path) -> Result<(), u32>, event: impl FnMut(ModEvent)) {
+    load_folders_with(folders, load, event, HostFailure::LoadAsis);
+}
+
+/// Managed-route variant of [`load_folders`]: same host detection and
+/// delegation, but if the detected host fails to load, waiting `.asi` files
+/// are not loaded standalone. The caller inspects the returned events and
+/// fails closed on any [`ModEvent::Failed`].
+pub(crate) fn load_verified_folders(folders: Vec<Vec<PathBuf>>, load: impl FnMut(&Path) -> Result<(), u32>) -> Vec<ModEvent> {
+    let mut events = Vec::new();
+    load_folders_with(folders, load, |event| events.push(event), HostFailure::FailClosed);
+    events
+}
+
+fn load_folders_with(
+    folders: Vec<Vec<PathBuf>>,
+    mut load: impl FnMut(&Path) -> Result<(), u32>,
+    mut event: impl FnMut(ModEvent),
+    host_failure: HostFailure,
+) {
     let lower = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
     let mut seen: HashSet<String> = HashSet::new();
     let mut load_one = |path: PathBuf, event: &mut dyn FnMut(ModEvent)| -> bool {
@@ -113,6 +140,10 @@ fn load_folders(folders: Vec<Vec<PathBuf>>, mut load: impl FnMut(&Path) -> Resul
         for asi in waiting {
             match &host {
                 Some(host) if host_loaded => event(ModEvent::LeftToHost { asi, host: host.clone() }),
+                Some(_) if host_failure == HostFailure::FailClosed => {
+                    // Fail closed: the host failure was already reported as
+                    // ModEvent::Failed; do not load the .asi standalone.
+                }
                 _ => {
                     load_one(asi, &mut event);
                 }
@@ -221,9 +252,9 @@ fn misplaced(program: &Path, is_file: impl Fn(&Path) -> bool) -> Vec<&'static st
     NOT_FROM_THERE.into_iter().filter(|name| is_file(&above.join(name)) && !is_file(&program.join(name))).collect()
 }
 
-/// N2: automatic mod/plugin loading is disabled by default. No proxy, `.dll`
-/// or `.asi` file is scanned or loaded at startup; root-local optional mods
-/// remain gated behind [`crate::optional_mods`] (no startup/auto loading).
+/// N2: automatic scanning of legacy mod folders, proxies and host-name
+/// changes remains disabled. Approved optional packages load only through
+/// [`crate::optional_mods`] at the selective startup slot.
 pub fn load_mods() {
     tracing::info!("mods: automatic loading is disabled in Indica Native (N2; optional mods are gated by optional_mods)");
 }
@@ -782,7 +813,7 @@ pub(crate) fn load_optional_library_verified(
 
 #[cfg(test)]
 mod tests {
-    use super::{ModEvent, dirs_of, load_folders, misplaced, proxies, unlocker_places};
+    use super::{ModEvent, dirs_of, load_folders, load_verified_folders, misplaced, proxies, unlocker_places};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -868,6 +899,27 @@ mod tests {
             events,
             vec![ModEvent::Failed("m/ViceHook.dll".into(), 126), ModEvent::Loaded("m/x.asi".into())]
         );
+    }
+
+    #[test]
+    fn managed_verified_route_delegates_to_host_and_never_falls_back_to_standalone_asi() {
+        let folders = vec![vec![PathBuf::from("m/x.asi"), PathBuf::from("m/Kerosene.asi"), PathBuf::from("m/ViceHook.dll")]];
+        let ok = load_verified_folders(folders.clone(), |_| Ok(()));
+        assert_eq!(
+            ok,
+            vec![
+                ModEvent::Loaded("m/ViceHook.dll".into()),
+                ModEvent::LeftToHost { asi: "m/Kerosene.asi".into(), host: "m/ViceHook.dll".into() },
+                ModEvent::LeftToHost { asi: "m/x.asi".into(), host: "m/ViceHook.dll".into() },
+            ]
+        );
+        let mut attempted = Vec::new();
+        let failed = load_verified_folders(folders, |path| {
+            attempted.push(path.to_path_buf());
+            if path.ends_with("ViceHook.dll") { Err(126) } else { Ok(()) }
+        });
+        assert_eq!(failed, vec![ModEvent::Failed("m/ViceHook.dll".into(), 126)]);
+        assert_eq!(attempted, vec![PathBuf::from("m/ViceHook.dll")], "managed host failure must not load ASIs standalone");
     }
 }
 
