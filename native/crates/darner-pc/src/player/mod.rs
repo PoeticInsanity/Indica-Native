@@ -3,6 +3,7 @@
 //! could lose something says [`Done::AsksFirst`] until it is called with `sure`.
 pub mod logs;
 pub mod profiles;
+pub mod save_recovery;
 pub mod save_share;
 pub mod zip;
 
@@ -45,6 +46,9 @@ pub(crate) fn begins(data: &Path, game: &Path) -> PathBuf {
         tracing::info!("profile {} of {} plays ({}), with its saves in {}", plays.id, listed, plays.name, own.display());
     }
     profiles::set_active(data, plays);
+    if let Err(error) = save_recovery::session_start(data, &own) {
+        tracing::warn!("save recovery: session start backup/guard could not start: {error}");
+    }
     if let Some(said) = save_share::start(&own, game) {
         tracing::info!("{said}");
     }

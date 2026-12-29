@@ -74,7 +74,7 @@ fn crashed(at: usize) {
         within(Duration::from_secs(4), move || tracing::error!("{}", ends_here(at, super::base())));
     }
     within(Duration::from_secs(4), darner_core::logging::written);
-    within(Duration::from_secs(4), last_things);
+    within(Duration::from_secs(4), || last_things(false));
 }
 
 /// Who waits for whom, and whether it is the card.
@@ -157,7 +157,7 @@ fn end_then(why: &str, then: impl FnOnce() + Send + 'static) {
         if std::thread::Builder::new().name("pc-aside".into()).spawn(told).is_ok() && ready.recv_timeout(ASIDE).is_err() {
             tracing::info!("the engine did not put itself aside in time");
         }
-        last_things();
+        last_things(true);
         then();
         gone(0);
     };
@@ -166,7 +166,7 @@ fn end_then(why: &str, then: impl FnOnce() + Send + 'static) {
     }
 }
 
-fn last_things() {
+fn last_things(clean: bool) {
     if !saves::settle(SAVES) {
         tracing::warn!("saves: not everything handed in is on disk yet, and the game ends");
     }
@@ -174,6 +174,13 @@ fn last_things() {
     super::training::write();
     if let Some(stop) = STOPS.get() {
         stop();
+    }
+    if let Some(result) = crate::player::save_recovery::session_end(clean) {
+        match result {
+            Ok(Some(info)) => tracing::info!(backup = %info.id, files = info.files, bytes = info.bytes, "save recovery: post-exit automatic backup written"),
+            Ok(None) => {}
+            Err(error) => tracing::warn!("save recovery: post-exit backup failed: {error}"),
+        }
     }
 }
 
@@ -188,7 +195,7 @@ pub(crate) fn gone(code: u32) -> ! {
 /// The game ends itself.
 extern "system" fn leave(code: i32) -> ! {
     tracing::info!("the game ends itself ({code}), asked at {}", from());
-    last_things();
+    last_things(true);
     gone(code as u32)
 }
 
@@ -206,7 +213,7 @@ extern "system" fn terminate(process: HANDLE, code: u32) -> i32 {
 extern "system" fn given_up() -> ! {
     const ABORTED: u32 = 3;
     darner_loader::log_crash(&format!("the game gave up, at {}", from()));
-    last_things();
+    last_things(false);
     gone(ABORTED)
 }
 
@@ -215,7 +222,7 @@ pub(crate) fn lost(what: &str) -> ! {
     const REMOVED: u32 = 0x887A_0005;
     tracing::error!("{}: {what}", crate::session::LOST);
     darner_loader::log_crash(&format!("darner: host GPU failure: {what}"));
-    last_things();
+    last_things(false);
     gone(REMOVED)
 }
 
