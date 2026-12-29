@@ -201,7 +201,17 @@ pub(crate) fn over(size: [u32; 2]) -> Vec<Arc<Pane>> {
 }
 
 /// The menu reads what the player chose in it. (`settings`: the file they are in, which has been read.)
+/// This startup boundary also resolves the persisted trainer preference through
+/// the fail-closed production gate and applies the active trainer.
 pub fn load(settings: std::path::PathBuf) {
+    crate::optional_mods::load_menu_preferences(&settings);
+    match crate::optional_mods::roots_from_settings(&settings) {
+        Some(roots) => {
+            let preference = crate::optional_mods::trainer_preference_from_settings_file(&settings);
+            let _ = crate::optional_mods::apply_production_preference(&roots, preference);
+        }
+        None => tracing::warn!("optional mods: settings path is outside an isolated root; keeping fail-closed Native trainer"),
+    }
     f1::load(settings);
 }
 
@@ -226,7 +236,32 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
     let key = |down| tell(Event::Key { vk: which(wparam, lparam), down });
     // (While the menu waits for a key, any may be it.)
     let ours = !mnk::capturing_rebind();
+    let trainer_route = u8::try_from(wparam).ok().map(|vk| {
+        crate::optional_mods::route_trainer_key(
+            crate::optional_mods::active_trainer(),
+            vk,
+            crate::optional_mods::kerosene_menu_key(),
+            again,
+        )
+    });
     match message {
+        // Optional plugin menu key (Kerosene active): one action per press, repeats swallowed without a second action.
+        WM_KEYDOWN | WM_SYSKEYDOWN
+            if ours
+                && u8::try_from(wparam).ok().is_some_and(|vk| {
+                    crate::optional_mods::route_trainer_key(
+                        crate::optional_mods::active_trainer(),
+                        vk,
+                        crate::optional_mods::kerosene_menu_key(),
+                        false,
+                    ) == crate::optional_mods::KeyRoute::KeroseneMenu
+                }) =>
+        {
+            if !again {
+                crate::optional_mods::kerosene_menu_action();
+            }
+            true
+        }
         WM_KEYDOWN | WM_SYSKEYDOWN if ours && wparam == F2 => {
             if !again {
                 rows::turn_limits();
@@ -234,8 +269,9 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
             true
         }
         // (With Alt it closes the window, which is Windows' affair.)
+        // Native/Off/unavailable and custom Kerosene menu-key F4 remain the native FPS line.
         WM_KEYDOWN if ours && wparam == F4 => {
-            if !again {
+            if trainer_route == Some(crate::optional_mods::KeyRoute::NativeFpsLine) {
                 rows::turn_fps_line();
             }
             true

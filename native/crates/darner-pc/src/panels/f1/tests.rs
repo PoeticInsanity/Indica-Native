@@ -60,7 +60,7 @@ fn trainer_choice_is_ui_only_and_points_at_native_in_n3() {
     let native = trainer_choice::status(Some("native"));
     assert_eq!((native.preferred, native.active), (trainer_choice::TrainerChoice::Native, trainer_choice::TrainerChoice::Native));
     let off = trainer_choice::status(Some("off"));
-    assert_eq!((off.preferred, off.active), (trainer_choice::TrainerChoice::Off, trainer_choice::TrainerChoice::Native));
+    assert_eq!((off.preferred, off.active), (trainer_choice::TrainerChoice::Off, trainer_choice::TrainerChoice::Off));
     // The notice keys are covered by all 12 catalogs (i18n completeness test); conflict notices remain visible.
     assert_eq!(trainer_choice::shared_note_keys().len(), 5);
 }
@@ -470,9 +470,9 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     assert!(crate::trainer::is_on(trainer));
     trainer::set(&file, trainer, false);
 
-    // The sentinel Trainer-choice row is UI-only: three choices, preference persisted in this isolated temp
-    // menu_style.ini, labels/tags/notes rendered through the real input action path, active trainer remains
-    // Native in N3 (no plugin/loader call).
+    // The sentinel Trainer-choice row has three choices, preference persisted in this isolated temp
+    // menu_style.ini, labels/tags/notes rendered through the real input action path, and the selected
+    // active trainer applied (Native for default/unavailable Kerosene, Off for Off; no plugin/loader call).
     let probe = || look::trainer_choice_ui_probe(state().as_mut().unwrap());
     let first = probe();
     assert_eq!((first.values, first.value.as_str()), ((3, 0), i18n::text("trainer.choice.kerosene")));
@@ -507,9 +507,15 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
             assert!(shown.notes.iter().any(|note| note == i18n::text(key)), "missing note {key}: {:?}", shown.notes);
         }
         assert!(shown.notes.iter().any(|note| note == i18n::text(note_key)));
-        // Selecting any preference never changes the N3 active backend away from Native.
-        assert_eq!(trainer_choice::status(Some(pref)).active, trainer_choice::TrainerChoice::Native);
+        // Truthful active backend: Off disables both trainers; unavailable Kerosene stays explicit with Native fallback.
+        let (expected_status, expected_active) = if pref == "off" {
+            (trainer_choice::TrainerChoice::Off, crate::optional_mods::ActiveTrainer::Off)
+        } else {
+            (trainer_choice::TrainerChoice::Native, crate::optional_mods::ActiveTrainer::Native)
+        };
+        assert_eq!(trainer_choice::status(Some(pref)).active, expected_status);
         assert!(!trainer_choice::status(Some(pref)).kerosene_available);
+        assert_eq!(crate::optional_mods::active_trainer(), expected_active, "menu selection must update the active trainer");
     }
     // The input path wraps with RIGHT, steps back with LEFT and resets to the default preference with RESET.
     look::act_on(state().as_mut().unwrap(), RIGHT);
