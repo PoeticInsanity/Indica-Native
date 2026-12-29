@@ -145,13 +145,15 @@ impl Notices {
 }
 
 const UNLOCK_MARGIN: f32 = 1.0;
+const UNLOCK_ICON_INSET: f32 = 0.05;
 const UNLOCK_ICON_W: f32 = 1.45;
 const UNLOCK_ICON_GAP: f32 = 0.55;
 const UNLOCK_ICON_H: f32 = 1.64;
 
 /// Indica Purple Haze unlock toast: compact bottom-center two-line layout, dark `IND_SURFACE`
-/// ground, violet accent bar/heading, both lines at the original left inset, and the small
-/// original simple trophy glyph on the right, vertically centered with balanced padding.
+/// ground, violet accent bar/heading, small original simple trophy glyph back at the original
+/// left gutter, and both text lines individually centered on a common axis in the room between
+/// that gutter and the right padding. The two-line block stays vertically centered.
 /// Used only by notice style Achievement; all other notices keep the existing shared page.
 fn unlock_page(notice: &Notice) -> Page {
     let letters = notice.text.chars().count().max(notice.head.chars().count()) as f32;
@@ -163,15 +165,15 @@ fn unlock_page(notice: &Notice) -> Page {
     p.more(0.5);
     p.fill([0.0, 0.0], [wide, p.size[1]], IND_SURFACE);
     p.fill([0.0, 0.0], [0.22, p.size[1]], IND_ACCENT_HOVER);
-    let icon_x = wide - UNLOCK_MARGIN - UNLOCK_ICON_W;
+    let icon_x = UNLOCK_MARGIN + UNLOCK_ICON_INSET;
     let icon_y = (p.size[1] - UNLOCK_ICON_H) * 0.5;
     p.marks.push(Mark::Trophy { at: [icon_x, icon_y], size: [UNLOCK_ICON_W, UNLOCK_ICON_H], colour: IND_ACCENT_HOVER });
-    let text_x = UNLOCK_MARGIN;
-    let room = icon_x - UNLOCK_ICON_GAP - text_x;
+    let text_x = UNLOCK_MARGIN + UNLOCK_ICON_W + UNLOCK_ICON_GAP;
+    let room = wide - text_x - UNLOCK_MARGIN;
     if !notice.head.is_empty() {
-        p.words([text_x, head_y], [room, 1.4], &*notice.head, How::of(IND_BRASS).em(0.85).bold());
+        p.words([text_x, head_y], [room, 1.4], &*notice.head, How::of(IND_BRASS).em(0.85).bold().at(Side::Middle));
     }
-    p.words([text_x, body_y], [room, 1.7], &*notice.text, How::of(IND_INK).bold());
+    p.words([text_x, body_y], [room, 1.7], &*notice.text, How::of(IND_INK).bold().at(Side::Middle));
     p
 }
 
@@ -235,15 +237,24 @@ mod tests {
         let texts = up.text();
         assert_eq!(texts, ["Achievement unlocked", "Like paradise · 5 G"]);
         assert!(!texts.iter().any(|t| t == &"INDICA" || t == &"Indica"), "no logo/extra labels");
-        // Both lines keep the original left inset; trophy sits at right, vertically centered with
-        // balanced padding and a reserved gutter so neither line can overlap it.
-        let words: Vec<([f32; 2], [f32; 2])> = up.marks.iter().filter_map(|m| if let Mark::Words { at, size, .. } = m { Some((*at, *size)) } else { None }).collect();
+        // Trophy is back at the original left gutter; both lines are individually centered on
+        // one common axis in the room between that gutter and the right padding; the two-line
+        // block and trophy are vertically centered.
+        let words: Vec<([f32; 2], [f32; 2], Side)> = up.marks.iter().filter_map(|m| if let Mark::Words { at, size, how, .. } = m { Some((*at, *size, how.side)) } else { None }).collect();
         assert_eq!(words.len(), 2);
-        assert!(words.iter().all(|(at, _)| (*at)[0] == UNLOCK_MARGIN), "both lines at original left inset");
+        let text_x = UNLOCK_MARGIN + UNLOCK_ICON_W + UNLOCK_ICON_GAP;
+        let room = up.size[0] - text_x - UNLOCK_MARGIN;
+        assert!(words.iter().all(|(at, sz, side)| at[0] == text_x && sz[0] == room && *side == Side::Middle), "both lines centered in common room between trophy gutter and right padding");
+        let centers: Vec<f32> = words.iter().map(|(at, sz, _)| at[0] + sz[0] * 0.5).collect();
+        assert!((centers[0] - centers[1]).abs() < 0.001, "common centered axis");
         let (tat, tsz, _) = trophy;
-        assert!((tat[0] + tsz[0] - (up.size[0] - UNLOCK_MARGIN)).abs() < 0.001, "balanced right padding");
+        assert!((tat[0] - (UNLOCK_MARGIN + UNLOCK_ICON_INSET)).abs() < 0.001, "trophy back at original left gutter");
         assert!((tat[1] + tsz[1] * 0.5 - up.size[1] * 0.5).abs() < 0.001, "trophy vertically centered");
-        assert!(words.iter().all(|(at, sz)| (at[0] + sz[0]) <= tat[0] - UNLOCK_ICON_GAP + 0.001), "reserved icon gutter; no overlap");
+        let block_top = words.iter().map(|(at, _, _)| at[1]).fold(f32::INFINITY, f32::min);
+        let block_bottom = words.iter().map(|(at, sz, _)| at[1] + sz[1]).fold(f32::NEG_INFINITY, f32::max);
+        assert!(((block_top + block_bottom) * 0.5 - up.size[1] * 0.5).abs() < 0.001, "two-line block vertically centered");
+        let gutter = text_x - (tat[0] + tsz[0]);
+        assert!((gutter - (UNLOCK_ICON_GAP - UNLOCK_ICON_INSET)).abs() < 0.001 && gutter >= 0.5, "reserved icon gutter; no overlap");
     }
 
     #[test]
