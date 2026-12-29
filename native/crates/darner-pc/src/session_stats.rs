@@ -18,7 +18,9 @@
 //! the exact maximum. Console/resolution are captured at start, with actual
 //! engine output size from `render::figures` used at finish when available.
 //!
-//! Default is ON. `DARNER_SESSION_STATS=0|off|false|no` (checked first) or
+//! Compiled only with the non-default feature `session-history`; normal builds
+//! exclude the module and its hooks entirely. When enabled, default is ON.
+//! `DARNER_SESSION_STATS=0|off|false|no` (checked first) or
 //! `session_stats = 0|off|false|no` in `settings.ini` opts out. Canonical
 //! values `on/off`, `true/false`, `1/0`, `yes/no` are accepted
 //! case-insensitively with surrounding whitespace; config lines may carry
