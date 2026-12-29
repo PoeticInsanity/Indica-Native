@@ -288,7 +288,7 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW);
-    let fallback_log = roots.logs_dir().join(LOG_FALLBACK);
+    let fallback_log = darner_core::paths::Roots::resolve()?.logs_dir().join(LOG_FALLBACK);
     let running = run.spawn().with_context(|| format!("starting {}", program.display()))?;
     println!("native         {}", program.display());
     watch(running, its.as_deref(), folder, &fallback_log)?;

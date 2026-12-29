@@ -4,7 +4,8 @@
 //! route; here the player stands at [`STOPS`] on that route, put there as in any scene, and every value is measured at each of them.
 //!
 //! `DARNER_BENCHMARK=<goal>` runs it instead of a scene, and only with a data folder that is a copy: [`ready`] makes that and says how the game has to be
-//! started. The settings are tried out, none is written. What came of it is in `benchmark.txt` there, as lines for `settings.ini` ([`results`]).
+//! started (the restart names the copy with the internal `INDICA_BENCHMARK_DATA`, read only for `<root>\data\benchmark`). The settings are tried out, none is written.
+//! What came of it is in `benchmark.txt` there, as lines for `settings.ini` ([`results`]).
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -372,14 +373,21 @@ pub fn ready(goal: usize) -> Result<Vec<(&'static str, String)>, String> {
     }
     let own = DATA.get().ok_or("the game has no data folder yet")?;
     let root = copy(own, &shared().ok_or("the game has no data folder yet")?)?;
-    let text = |path: OsString| path.into_string().map_err(|path| format!("{} has letters that cannot be handed on", path.display()));
-    let back = text(std::env::var_os("DARNER_DATA_DIR").unwrap_or_default())?;
-    Ok(vec![("DARNER_DATA_DIR", text(root.into())?), (BACK, back), (RUN, goal.to_string()), ("DARNER_SCENE_END", "quit".into())])
+    restart_vars(&root, std::env::var_os(DATA_ENV), goal)
 }
 
+/// The variables that start the benchmark run in the copy at `root`; `previous`: the internal data override before it (normally none).
+fn restart_vars(root: &Path, previous: Option<OsString>, goal: usize) -> Result<Vec<(&'static str, String)>, String> {
+    let text = |path: OsString| path.into_string().map_err(|path| format!("{} has letters that cannot be handed on", path.display()));
+    let back = text(previous.unwrap_or_default())?;
+    Ok(vec![(DATA_ENV, text(root.as_os_str().to_owned())?), (BACK, back), (RUN, goal.to_string()), ("DARNER_SCENE_END", "quit".into())])
+}
+
+/// The internal restart-only data variable for the copy under `<root>\data\benchmark` (read by `darner_core::Config`).
+const DATA_ENV: &str = darner_core::config::BENCH_DATA_ENV;
 const RUN: &str = "DARNER_BENCHMARK";
-/// The player's `DARNER_DATA_DIR`, for the way back; empty: there was none.
-const BACK: &str = "DARNER_BENCHMARK_BACK";
+/// The [`DATA_ENV`] value before the run, for the way back; empty: there was none.
+const BACK: &str = "INDICA_BENCHMARK_BACK";
 /// The results of a run that did not get to its end: the player ended it, the world never came, or whatever else it was.
 const CANCELLED: &str = "# cancelled\n";
 const NO_WORLD: &str = "# no world\n";
@@ -488,8 +496,15 @@ pub(crate) fn runs() -> bool {
 
 /// The run is over: the player's game begins again.
 pub(super) fn goes_back() {
-    let back = std::env::var(BACK).ok().filter(|root| !root.is_empty()).map(|root| ("DARNER_DATA_DIR", root));
-    crate::system::again(back.into_iter().collect(), ["DARNER_DATA_DIR", BACK, RUN, "DARNER_SCENE_END"].map(String::from).to_vec());
+    let (with, without) = back_plan(std::env::var(BACK).ok().as_deref());
+    crate::system::again(with, without);
+}
+
+/// The variables of the way back: any previous internal data override, and every benchmark variable removed.
+fn back_plan(back: Option<&str>) -> (Vec<(&'static str, String)>, Vec<String>) {
+    let with = back.filter(|root| !root.is_empty()).map(|root| vec![(DATA_ENV, root.to_owned())]).unwrap_or_default();
+    let without = [DATA_ENV, BACK, RUN, "DARNER_SCENE_END"].map(String::from).to_vec();
+    (with, without)
 }
 
 /// The player ends the run.
@@ -602,5 +617,29 @@ mod tests {
         std::fs::remove_file(to.join(COPY)).unwrap();
         assert!(copy(&data, &data).is_err());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_restart_names_the_internal_benchmark_data_variable_only() {
+        let root = Path::new(r"D:\root\data\benchmark");
+        let vars = restart_vars(root, None, 3).unwrap();
+        assert_eq!(vars.iter().map(|(k, _)| *k).collect::<Vec<_>>(), [DATA_ENV, BACK, RUN, "DARNER_SCENE_END"]);
+        assert_eq!((DATA_ENV, BACK), ("INDICA_BENCHMARK_DATA", "INDICA_BENCHMARK_BACK"));
+        assert_eq!(vars[0].1, r"D:\root\data\benchmark");
+        assert_eq!(vars[1].1, "", "no previous internal data override");
+        let vars = restart_vars(root, Some(OsString::from(r"D:\prior\data\benchmark")), 3).unwrap();
+        assert_eq!(vars[1].1, r"D:\prior\data\benchmark");
+    }
+
+    #[test]
+    fn the_way_back_restores_only_the_internal_data_variable() {
+        let (with, without) = back_plan(Some(r"D:\prior\data\benchmark"));
+        assert_eq!(with, [(DATA_ENV, r"D:\prior\data\benchmark".to_owned())]);
+        assert_eq!(without, [DATA_ENV, BACK, RUN, "DARNER_SCENE_END"].map(String::from));
+        let (with, without) = back_plan(None);
+        assert!(with.is_empty());
+        assert_eq!(without, [DATA_ENV, BACK, RUN, "DARNER_SCENE_END"].map(String::from));
+        let (with, _) = back_plan(Some(""));
+        assert!(with.is_empty(), "an empty previous value sets nothing");
     }
 }

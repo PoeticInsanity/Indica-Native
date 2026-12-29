@@ -34,3 +34,20 @@ fn whoever_fetches_the_files_is_heard() {
     fetched_by(&does("asked.cmd", "@if \"%1\"==\"get-xess\" exit /b 0\r\n@exit /b 2\r\n"), "get-xess", long).unwrap();
     let _ = std::fs::remove_dir_all(&at);
 }
+
+/// Only the outer program named by the handoff fetches the files; the folder above this program is not the install folder.
+#[test]
+fn only_the_outer_program_named_by_the_handoff_fetches() {
+    let at = std::env::temp_dir().join(format!("darner xess fetcher {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&at);
+    std::fs::create_dir_all(&at).unwrap();
+    let exe = at.join("Indica.exe");
+    std::fs::write(&exe, b"x").unwrap();
+    let handoff = format!("{}|D:\\dump\\game.exe|build", exe.display());
+    assert_eq!(fetcher_of(Some(&handoff)), Some(exe));
+    assert_eq!(fetcher_of(None), None);
+    assert_eq!(fetcher_of(Some("")), None);
+    assert_eq!(fetcher_of(Some(r"C:\no such folder\Indica.exe|g|b")), None);
+    assert_eq!(fetcher_of(Some(r"relative\Indica.exe|g|b")), None);
+    let _ = std::fs::remove_dir_all(&at);
+}

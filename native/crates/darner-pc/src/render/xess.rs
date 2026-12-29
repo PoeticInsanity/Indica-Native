@@ -158,11 +158,18 @@ fn folder() -> &'static Result<PathBuf, String> {
     })
 }
 
-/// `Indica.exe`, which can fetch them: it leaves word where it is ("..|..", as for `rr/made.rs`), and else is in the folder above this program's.
+/// `Indica.exe`, which can fetch them: the outer program hands its own path in
+/// `DARNER_NATIVE_RAW_BY` ("<exe>|<game>|<build>", as for `rr/made.rs`). The
+/// native program lives in `<root>\runtime\native`, so the folder above it is
+/// not the install folder; without the handoff no fetcher is claimed.
 pub(super) fn fetcher() -> Option<PathBuf> {
-    let said = std::env::var("DARNER_NATIVE_RAW_BY").ok().and_then(|by| Some(PathBuf::from(by.split('|').next()?)));
-    let above = || { let dir = std::env::current_exe().ok()?.parent()?.parent()?.to_path_buf(); ["Indica.exe", "darner.exe"].into_iter().map(|n| dir.join(n)).find(|p| p.is_file()) };
-    said.filter(|exe| exe.is_file()).or_else(|| above().filter(|exe| exe.is_file()))
+    let by = std::env::var("DARNER_NATIVE_RAW_BY").ok();
+    fetcher_of(by.as_deref())
+}
+
+fn fetcher_of(by: Option<&str>) -> Option<PathBuf> {
+    let exe = PathBuf::from(by?.split('|').next()?);
+    (exe.is_absolute() && exe.is_file()).then_some(exe)
 }
 
 /// Whether the player lacks Intel's files and they can be fetched for them from the menu.
