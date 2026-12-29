@@ -52,8 +52,21 @@ pub(crate) struct Pane {
 
 /// The menu is open, or what closed it is still held.
 static OPEN: AtomicBool = AtomicBool::new(false);
-/// How much there is of the figures: none, how fast the game runs, all.
+/// How much there is of the figures: off, FPS-only line, compact card, or full stats.
 static FIGURES: AtomicU8 = AtomicU8::new(0);
+/// F9's four performance-overlay states (session-only cycle Off -> FPS-only -> Compact -> Full -> Off).
+const FIGURES_OFF: u8 = 0;
+const FIGURES_FPS_ONLY: u8 = 1;
+const FIGURES_COMPACT: u8 = 2;
+const FIGURES_FULL: u8 = 3;
+
+fn shows_card(figures: u8) -> bool {
+    matches!(figures, FIGURES_COMPACT | FIGURES_FULL)
+}
+
+fn shows_fps_only(figures: u8, fps_line: bool) -> bool {
+    figures == FIGURES_FPS_ONLY && fps_line
+}
 /// The size of the pictures the panels lie over: width, height.
 static PICTURE: AtomicU64 = AtomicU64::new(0);
 /// Something lies over them.
@@ -92,18 +105,27 @@ pub(crate) fn changed() {
     tell(Event::Changed);
 }
 
-/// The F9 performance overlay's starting size from `DARNER_PERF_OVERLAY` (or the F10 menu's startup preference).
+/// The F9 performance overlay's starting state from `DARNER_PERF_OVERLAY` (or the F10 menu's startup preference).
+/// Legacy values stay compatible: `0`/`off` -> Off; `mini`/`small`/`simple` -> Compact card; `1`/`medium`/`full`
+/// (and any other legacy value) -> Full stats. The new explicit FPS-only state accepts `fps`/`fps_only`/`fps-only`/
+/// `fps only`/`line`/`only`/`rate`; `compact` is accepted as an explicit Compact spelling.
 fn figures_from_start(value: Option<&str>) -> u8 {
     match value.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
-        "" | "0" | "off" => 0,
-        "mini" | "small" | "simple" => 1,
-        _ => 2,
+        "" | "0" | "off" => FIGURES_OFF,
+        "fps" | "fps_only" | "fps-only" | "fps only" | "line" | "only" | "rate" => FIGURES_FPS_ONLY,
+        "compact" | "mini" | "small" | "simple" => FIGURES_COMPACT,
+        _ => FIGURES_FULL,
     }
 }
 
-/// F9's cycle: Off -> Small -> Medium -> Off (session-only; no persistence and no native capture).
+/// F9's cycle: Off -> FPS only -> Compact -> Full -> Off (session-only; no persistence and no native capture).
 fn next_figures(current: u8) -> u8 {
-    (current + 1) % 3
+    match current {
+        FIGURES_OFF => FIGURES_FPS_ONLY,
+        FIGURES_FPS_ONLY => FIGURES_COMPACT,
+        FIGURES_COMPACT => FIGURES_FULL,
+        _ => FIGURES_OFF,
+    }
 }
 
 /// Begins the thread that has the panels. Without it there are none, and the game runs as well.
@@ -116,7 +138,7 @@ pub fn install() {
     let begins = std::env::var("DARNER_PERF_OVERLAY").ok();
     let figures = figures_from_start(begins.as_deref());
     FIGURES.store(figures, Relaxed);
-    if figures > 0 || rows::limits() || rows::fps_line() || notice::waits() {
+    if shows_card(figures) || shows_fps_only(figures, rows::fps_line()) || rows::limits() || notice::waits() {
         tell(Event::Changed);
     }
 }
@@ -230,7 +252,6 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
     const F1: usize = 0x70;
     const F2: usize = 0x71;
     const F3: usize = 0x72;
-    const F4: usize = 0x73;
     const F9: usize = 0x78;
     const F10: usize = 0x79;
     const STILL_DOWN: isize = 1 << 30;
@@ -246,14 +267,6 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
     let key = |down| tell(Event::Key { vk: which(wparam, lparam), down });
     // (While the menu waits for a key, any may be it.)
     let ours = !mnk::capturing_rebind();
-    let trainer_route = u8::try_from(wparam).ok().map(|vk| {
-        crate::optional_mods::route_trainer_key(
-            crate::optional_mods::active_trainer(),
-            vk,
-            crate::optional_mods::kerosene_menu_key(),
-            again,
-        )
-    });
     match message {
         // Optional plugin menu key (Kerosene active): one action per press, repeats swallowed without a second action.
         // Ordinary WM_KEYDOWN only: Alt+F4/WM_SYSKEYDOWN stays a Windows system chord.
@@ -277,14 +290,8 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
             }
             true
         }
-        // (With Alt it closes the window, which is Windows' affair.)
-        // Native/Off/unavailable and custom Kerosene menu-key F4 remain the native FPS line.
-        WM_KEYDOWN if ours && wparam == F4 => {
-            if trainer_route == Some(crate::optional_mods::KeyRoute::NativeFpsLine) {
-                rows::turn_fps_line();
-            }
-            true
-        }
+        // F4 is reserved for Kerosene: handled only by the KeroseneMenu arm above when active and
+        // configured for F4 (or a custom menu key). It has no native FPS toggle/fallback action.
         WM_KEYDOWN | WM_SYSKEYDOWN if ours && wparam == F9 => {
             if !again {
                 more_figures();
@@ -308,10 +315,6 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
             if !again {
                 key(true);
             }
-            true
-        }
-        WM_KEYUP if wparam == F4 => {
-            key(false);
             true
         }
         WM_KEYUP | WM_SYSKEYUP if open() || matches!(wparam, F1 | F2 | F3 | F9 | F10) => {
@@ -516,9 +519,10 @@ impl Panels {
             _ => {}
         }
         let limits = rows::limits();
-        let rate = figures == 0 && rows::fps_line();
+        let card = shows_card(figures);
+        let rate = shows_fps_only(figures, rows::fps_line());
         let another_kind = figures != self.figures || limits != self.limits || rate != self.rate.is_some();
-        let figures_due = (figures > 0 || limits || rate) && (another || another_kind || self.next.is_none_or(|next| now >= next));
+        let figures_due = (card || limits || rate) && (another || another_kind || self.next.is_none_or(|next| now >= next));
         if awards_page::is_open() && !OPEN.load(Relaxed) {
             self.ask_awards(event_key, now);
         } else {
@@ -553,20 +557,20 @@ impl Panels {
         if notice_changed {
             self.painted[2] = self.notices.page().and_then(|page| self.paint(&page, 1.0, Place::Below));
         }
-        if figures == 0 {
+        if !card {
             (self.painted[1], self.overlay) = (None, Default::default());
         }
         if !limits {
             self.painted[3] = None;
         }
-        if figures != 2 && !limits {
+        if figures != FIGURES_FULL && !limits {
             self.load = None;
         }
-        if figures == 0 && !limits && !rate {
+        if !card && !limits && !rate {
             self.next = None;
         } else if figures_due {
             self.next = Some(now + Self::FIGURES);
-            let all = figures == 2;
+            let all = figures == FIGURES_FULL;
             let mut numbers = Figures::of_frames(&render::frames::last_minute());
             numbers.shown = render::frames::with_generated();
             numbers.less = render::streamline::less();
@@ -577,7 +581,7 @@ impl Panels {
                 self.painted[5] = line.pane(numbers.frame, numbers.shown, picture);
             }
             let [place, other] = if settings::panel_left() { [Place::Left, Place::Right] } else { [Place::Right, Place::Left] };
-            if figures > 0 {
+            if card {
                 // (The plain panel stands in where Darner's cannot be painted.)
                 let own = self.overlay.pane(&numbers, all, picture, now);
                 self.painted[1] = own.or_else(|| self.paint(&numbers.page(all), settings::panel_scale(), place));
@@ -689,7 +693,7 @@ mod tests {
     #[test]
     fn keys_and_pads_ask_the_menu() {
         assert_eq!((wanted(&[0x70]), wanted(&[0x26, 0x0d]), wanted(b"W")), (f1::TOGGLE, f1::UP | f1::CONFIRM, 0));
-        // F1 and F10 are the same toggle; F9/F4/F11 are not menu actions (F9 cycles the overlay; F4 toggles the FPS line; no native F9 capture).
+        // F1 and F10 are the same toggle; F9/F4/F11 are not menu actions (F9 cycles the overlay; F4 is reserved for Kerosene; no native F9 capture).
         assert_eq!((wanted(&[0x79]), wanted(&[0x78]), wanted(&[0x73]), wanted(&[0x7a])), (f1::TOGGLE, 0, 0, 0));
         const RIGHT: isize = 1 << 24;
         assert_eq!([which(0x11, 0), which(0x11, RIGHT), which(0x12, RIGHT), which(b'Q'.into(), RIGHT)], [0xa2, 0xa3, 0xa5, b'Q']);
@@ -702,18 +706,111 @@ mod tests {
     }
 
     #[test]
-    fn f9_cycles_overlay_sizes_only_and_reads_the_start_preference() {
-        // F9 Option A: Off -> Small -> Medium -> Off, session-only, in every control mode; no native F9 capture tests.
-        assert_eq!([0, 1, 2].map(next_figures), [1, 2, 0]);
+    fn f9_cycles_four_states_and_maps_legacy_start_values_compatibly() {
+        // F9: Off -> FPS only -> Compact -> Full -> Off, session-only, in every control mode.
+        assert_eq!([0, 1, 2, 3].map(next_figures), [1, 2, 3, 0]);
+        assert_eq!(next_figures(99), FIGURES_OFF, "unknown state falls back to Off");
+        // Legacy values keep their visual meaning: off -> Off, mini/small/simple -> Compact, 1/medium/full -> Full.
         assert_eq!([None, Some(""), Some("0"), Some("off")].map(figures_from_start), [0, 0, 0, 0]);
-        assert_eq!([Some("mini"), Some("small"), Some("simple")].map(figures_from_start), [1, 1, 1]);
-        assert_eq!([Some("1"), Some("medium"), Some("full")].map(figures_from_start), [2, 2, 2]);
+        assert_eq!([Some("mini"), Some("small"), Some("simple"), Some("compact")].map(figures_from_start), [2, 2, 2, 2]);
+        assert_eq!([Some("1"), Some("medium"), Some("full"), Some("large"), Some("2"), Some("unknown")].map(figures_from_start), [3, 3, 3, 3, 3, 3]);
+        // Explicit FPS-only start spellings.
+        assert_eq!([Some("fps"), Some("fps_only"), Some("fps-only"), Some("FPS ONLY"), Some("line"), Some("only"), Some("rate")].map(figures_from_start), [1; 7]);
+        // State behavior: card only for Compact/Full; FPS-only line is gated by the legacy fps_line setting; Off shows neither.
+        assert!(!shows_card(FIGURES_OFF) && !shows_card(FIGURES_FPS_ONLY) && shows_card(FIGURES_COMPACT) && shows_card(FIGURES_FULL));
+        assert!(!shows_fps_only(FIGURES_OFF, true) && shows_fps_only(FIGURES_FPS_ONLY, true) && !shows_fps_only(FIGURES_FPS_ONLY, false));
+        assert!(!shows_fps_only(FIGURES_COMPACT, true) && !shows_fps_only(FIGURES_FULL, true));
+    }
+
+    #[test]
+    fn f10_perf_choices_map_to_legacy_compatible_f9_states() {
+        use crate::panels::f1::base::gpu::overlay::perf::{self, Size};
+        let _guard = crate::optional_mods::TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let old = FIGURES.load(Relaxed);
+        // F10 menu indices 0/1/2 ("off"/"mini"/"1") map to runtime states Off(0)/Compact(2)/Full(3).
+        for (index, state, shown) in [(0u32, 0u8, Size::Off), (1, 2, Size::Small), (2, 3, Size::Medium)] {
+            let size = Size::of(index);
+            assert_eq!(size, shown, "legacy F10 index {index}");
+            perf::set_size(size);
+            assert_eq!(FIGURES.load(Relaxed), state, "F10 index {index} -> runtime state {state}");
+            assert_eq!(perf::size(), shown, "runtime state {state} displays as legacy {shown:?}");
+        }
+        // The new FPS-only runtime state (1) is shown as the legacy non-off Small row in F10;
+        // F9 cycles it, and the explicit env/start mapping accepts it directly.
+        perf::set_size(Size::Off);
+        FIGURES.store(FIGURES_FPS_ONLY, Relaxed);
+        assert_eq!(perf::size(), Size::Small);
+        FIGURES.store(old, Relaxed);
+    }
+
+    #[test]
+    fn f3_toggles_between_all_and_none_with_the_four_states() {
+        assert_eq!(overlay::shown_or_not(FIGURES_OFF), FIGURES_FULL);
+        assert_eq!(overlay::shown_or_not(FIGURES_FPS_ONLY), FIGURES_OFF);
+        assert_eq!(overlay::shown_or_not(FIGURES_COMPACT), FIGURES_OFF);
+        assert_eq!(overlay::shown_or_not(FIGURES_FULL), FIGURES_OFF);
     }
 
     #[test]
     fn a_pad_goes_through_the_menu() {
         let of = |buttons, left_x, left_y| wanted_of_pad(&pad::PadState { buttons, left_x, left_y, ..Default::default() });
         assert_eq!([of(pad::A, 0.0, 0.9), of(0, -0.7, 0.3)], [f1::CONFIRM | f1::UP, f1::LEFT]);
+    }
+
+    #[test]
+    fn overlay_followup_locales_are_complete_for_f4_reserved_and_f9_cycle() {
+        const TAGS: [&str; 12] = ["cs", "de", "en", "es", "fr", "it", "pl", "pt-BR", "ru", "tr", "zh-CN", "zh-TW"];
+        const KEYS: [&str; 8] = [
+            "look.start.fps_line.about",
+            "look.start.fps_line.label",
+            "look.start.panel_shown.about",
+            "look.start.perf_overlay.about",
+            "trainer.choice.about",
+            "trainer.choice.note.off",
+            "trainer.choice.conflict.f4",
+            "trainer.choice.conflict.hotkeys",
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../locales");
+        for tag in TAGS {
+            let path = root.join(format!("{tag}.json"));
+            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let mut found = std::collections::BTreeMap::new();
+            for line in text.lines() {
+                let trimmed = line.trim();
+                let Some(rest) = trimmed.strip_prefix('"') else { continue };
+                let Some((key, value)) = rest.split_once("\": ") else { continue };
+                if !KEYS.contains(&key) {
+                    continue;
+                }
+                let value = value.trim_end_matches(',').trim_matches('"');
+                assert!(found.insert(key, value.to_owned()).is_none(), "{tag}: duplicate {key}");
+            }
+            for key in KEYS {
+                let value = found.get(key).unwrap_or_else(|| panic!("{tag}: missing {key}"));
+                assert!(!value.is_empty(), "{tag}: empty {key}");
+                assert!(!value.contains('?') && !value.contains('\u{FFFD}'), "{tag}: corrupted substitution in {key}: {value}");
+            }
+            // F4 is no longer advertised for the FPS line; it is reserved for Kerosene where trainer text mentions it.
+            assert!(!found["look.start.fps_line.about"].contains("F4"), "{tag}: fps_line.about still promises F4 toggling");
+            assert!(!found["look.start.fps_line.label"].contains("F4"), "{tag}: fps_line.label still names F4");
+            assert!(found["trainer.choice.about"].contains("F4"), "{tag}: trainer help must mention reserved F4");
+            assert!(found["trainer.choice.note.off"].contains("F4"), "{tag}: off note must mention reserved F4");
+            assert!(found["trainer.choice.conflict.f4"].contains("F4"), "{tag}: F4 conflict text must mention F4");
+            assert!(found["look.start.perf_overlay.about"].contains("F9"), "{tag}: F9 cycle help must mention F9");
+            assert!(found["look.start.panel_shown.about"].contains("F9"), "{tag}: shown-state help must mention F9");
+        }
+        // English meaning checks: four-state cycle and F4 reserved, never native FPS line.
+        let en = std::fs::read_to_string(root.join("en.json")).unwrap();
+        for phrase in [
+            "FPS-ONLY",
+            "FPS only, compact or full",
+            "F9 cycles FPS only, compact, full and off",
+            "F4 does nothing unless active verified Kerosene",
+            "never a native FPS line",
+            "F4 is reserved and does nothing here",
+        ] {
+            assert!(en.contains(phrase), "English locale missing {phrase:?}");
+        }
     }
 
     #[test]
@@ -725,5 +822,11 @@ mod tests {
         assert!(!kerosene_menu_key_message(WM_KEYDOWN, b'W' as usize, kerosene, b'W'));
         assert!(!kerosene_menu_key_message(WM_KEYDOWN, b'S' as usize, kerosene, b'S'));
         assert!(!kerosene_menu_key_message(WM_KEYDOWN, 0x73, crate::optional_mods::ActiveTrainer::Off, 0x73));
+        // F4 is reserved: no native FPS action when Kerosene is native/off/unavailable or uses a custom menu key.
+        for inactive in [crate::optional_mods::ActiveTrainer::Native, crate::optional_mods::ActiveTrainer::Off] {
+            assert!(!kerosene_menu_key_message(WM_KEYDOWN, 0x73, inactive, 0x73));
+        }
+        assert!(!kerosene_menu_key_message(WM_KEYDOWN, 0x73, kerosene, 0x77));
+        assert!(kerosene_menu_key_message(WM_KEYDOWN, 0x77, kerosene, 0x77));
     }
 }

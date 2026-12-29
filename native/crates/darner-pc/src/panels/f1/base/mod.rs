@@ -168,6 +168,9 @@ pub(crate) mod gpu {
             use super::display::{Rates, rates};
             use super::*;
 
+            /// The legacy F10 menu choices (Off / Small / Medium). F9's new runtime states are
+            /// mapped in `size()`/`set_size()` so existing `perf_overlay`/`panel_shown` values stay compatible:
+            /// menu Off -> Off (0), menu Small/"mini" -> Compact (2), menu Medium/"1" -> Full (3).
             #[derive(Clone, Copy, PartialEq, Eq, Debug)]
             pub(crate) enum Size {
                 Off = 0,
@@ -186,11 +189,22 @@ pub(crate) mod gpu {
             }
 
             pub(crate) fn size() -> Size {
-                Size::of(u32::from(crate::panels::FIGURES.load(Relaxed)))
+                match u32::from(crate::panels::FIGURES.load(Relaxed)) {
+                    // Compact (2) reads as the legacy Small menu choice; FPS-only (1) shares that non-off
+                    // row; Full (3) reads as the legacy Medium choice.
+                    1 | 2 => Size::Small,
+                    3 => Size::Medium,
+                    _ => Size::Off,
+                }
             }
 
             pub(crate) fn set_size(to: Size) {
-                crate::panels::FIGURES.store(to as u8, Relaxed);
+                let state = match to {
+                    Size::Off => 0,
+                    Size::Small => 2,
+                    Size::Medium => 3,
+                };
+                crate::panels::FIGURES.store(state, Relaxed);
                 crate::panels::tell(crate::panels::Event::Changed);
             }
 

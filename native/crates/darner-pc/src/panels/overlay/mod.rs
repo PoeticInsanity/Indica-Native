@@ -41,9 +41,9 @@ use stats::{GRAPHS, HISTORY, Piece, Row, Stats, largest_first, metric, small, st
 
 /// How often there are new figures.
 pub(super) const EVERY: Duration = Duration::from_millis(500);
-/// How much there is of the figures after F3 (0: nothing, 1: one line, 2: all): all if there was nothing, else nothing.
+/// F3 all/none: Off (0) becomes Full (3); any shown F9 state (FPS-only 1, Compact 2, Full 3) becomes Off (0).
 pub(super) fn shown_or_not(now: u8) -> u8 {
-    if now == 0 { 2 } else { 0 }
+    if now == 0 { 3 } else { 0 }
 }
 
 /// The slowest hundredth of fewer frames than this says little.

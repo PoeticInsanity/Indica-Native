@@ -16,8 +16,9 @@
 //! [`apply_production_preference`] (recovery + gate + active-trainer apply) and
 //! F10 changes apply through [`apply_menu_preference`]. With production
 //! Kerosene unverified, Kerosene remains explicitly unavailable with a Native
-//! fallback, Native activates Native, and Off activates Off (both trainers inert,
-//! F4 remains the native FPS line); zero plugin reads/loads happen.
+//! fallback, Native activates Native, and Off activates Off (both trainers inert).
+//! F4 has no native FPS toggle/fallback: it routes only to an active verified
+//! Kerosene configured with F4 (default), once per press; zero plugin reads/loads happen.
 //!
 //! Enabling Kerosene later (N6 gate) also requires its license/notice gate:
 //! Kerosene 0.14.1-alpha is MIT (ACDevkit and contributors); SDL3,
@@ -419,41 +420,28 @@ pub fn recover_optional_store(roots: &Roots) -> Result<String, String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyRoute {
     None,
-    NativeFpsLine,
     KeroseneMenu,
 }
 
-/// Route a trainer-related key. Kerosene active: its menu key (F4 default)
-/// goes to the plugin menu once and suppresses the native FPS line; if the
-/// user kept a custom Kerosene menu key, F4 stays the native FPS line.
-/// Native active: F4 keeps native FPS line. Off: neither trainer active; F4
-/// keeps native FPS line. F1 and TrueKeys/W/S are never routed here.
+/// Route the Kerosene menu key. F4 is reserved for Kerosene and has no native
+/// FPS toggle/fallback: when active verified Kerosene is configured with its
+/// menu key (F4 default, or a preserved custom key such as F8) that key routes
+/// to the Kerosene menu once per press. On repeat, Native/Off/unavailable, or
+/// any other key (including F4 when a custom menu key is configured), the route
+/// is `None`. F1 and TrueKeys/W/S are never routed here.
 pub fn route_trainer_key(active: ActiveTrainer, vk: u8, kerosene_menu_key: u8, repeat: bool) -> KeyRoute {
-    if repeat {
+    if repeat || active != ActiveTrainer::Kerosene {
         return KeyRoute::None;
     }
-    match active {
-        ActiveTrainer::Kerosene => {
-            if allowed_kerosene_menu_key(kerosene_menu_key) && vk == kerosene_menu_key {
-                KeyRoute::KeroseneMenu
-            } else if vk == F4_VK {
-                KeyRoute::NativeFpsLine
-            } else {
-                KeyRoute::None
-            }
-        }
-        ActiveTrainer::Native | ActiveTrainer::Off => {
-            if vk == F4_VK {
-                KeyRoute::NativeFpsLine
-            } else {
-                KeyRoute::None
-            }
-        }
+    if allowed_kerosene_menu_key(kerosene_menu_key) && vk == kerosene_menu_key {
+        KeyRoute::KeroseneMenu
+    } else {
+        KeyRoute::None
     }
 }
 
-/// Invoked once by the F4/menu-key route when Kerosene is active. Production
-/// Kerosene is unavailable, so this is never reached with an unverified plugin.
+/// Invoked once by the Kerosene menu-key route when Kerosene is active.
+/// Production Kerosene is unavailable, so this is never reached with an unverified plugin.
 pub fn kerosene_menu_action() {
     tracing::debug!("optional mods: Kerosene menu key routed once (no unverified plugin loaded)");
 }
@@ -1582,26 +1570,28 @@ mod tests {
         assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, b'W', b'W', false), KeyRoute::None);
         assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, b'S', b'S', false), KeyRoute::None);
         assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, b'W', F4_VK, false), KeyRoute::None);
-        assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, F4_VK, b'W', false), KeyRoute::NativeFpsLine);
+        assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, F4_VK, b'W', false), KeyRoute::None, "F4 is not a fallback native FPS toggle");
         assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, 0x7A, 0x7A, false), KeyRoute::None);
 
         assert!(builtin_trainer_enabled(ActiveTrainer::Native));
         assert!(!builtin_trainer_enabled(ActiveTrainer::Kerosene));
         assert!(!builtin_trainer_enabled(ActiveTrainer::Off));
 
-        // Kerosene active: F4 routes to Kerosene menu once, never native FPS line.
+        // Kerosene active with default menu key: F4 routes to Kerosene menu once per press, never native FPS line.
         assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, F4_VK, F4_VK, false), KeyRoute::KeroseneMenu);
         assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, F4_VK, F4_VK, true), KeyRoute::None);
         assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, 0x77, F4_VK, false), KeyRoute::None);
         assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, 0x70, F4_VK, false), KeyRoute::None);
-        // Preserved custom menu_key: F8 routes Kerosene menu; F4 remains native FPS line.
+        // Preserved custom menu key: F8 routes Kerosene menu; F4 does nothing (never a native FPS fallback).
         assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, 0x77, 0x77, false), KeyRoute::KeroseneMenu);
-        assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, F4_VK, 0x77, false), KeyRoute::NativeFpsLine);
-        // Native active: Kerosene never loaded, F4 keeps native FPS line.
-        assert_eq!(route_trainer_key(ActiveTrainer::Native, F4_VK, F4_VK, false), KeyRoute::NativeFpsLine);
+        assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, 0x77, 0x77, true), KeyRoute::None);
+        assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, F4_VK, 0x77, false), KeyRoute::None);
+        // Native active: Kerosene never loaded; F4 and F8 do nothing (no native FPS toggle/fallback).
+        assert_eq!(route_trainer_key(ActiveTrainer::Native, F4_VK, F4_VK, false), KeyRoute::None);
+        assert_eq!(route_trainer_key(ActiveTrainer::Native, F4_VK, 0x77, false), KeyRoute::None);
         assert_eq!(route_trainer_key(ActiveTrainer::Native, 0x77, 0x77, false), KeyRoute::None);
-        // Off active: neither trainer active, F4 native line documented default; F1 reaches native menu path.
-        assert_eq!(route_trainer_key(ActiveTrainer::Off, F4_VK, F4_VK, false), KeyRoute::NativeFpsLine);
+        // Off active/unavailable: neither trainer active; F4 and F8 do nothing.
+        assert_eq!(route_trainer_key(ActiveTrainer::Off, F4_VK, F4_VK, false), KeyRoute::None);
         assert_eq!(route_trainer_key(ActiveTrainer::Off, 0x77, 0x77, false), KeyRoute::None);
         // F1, W/S are never consumed by the trainer route.
         for active in [ActiveTrainer::Kerosene, ActiveTrainer::Native, ActiveTrainer::Off] {

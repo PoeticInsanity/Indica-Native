@@ -35,7 +35,7 @@ fn values(rows: &[Row]) -> Vec<(&str, &str)> {
 
 #[test]
 fn f3_shows_all_or_nothing() {
-    assert_eq!([0, 1, 2].map(shown_or_not), [2, 0, 0]);
+    assert_eq!([0, 1, 2, 3].map(shown_or_not), [3, 0, 0, 0]);
 }
 
 #[test]
@@ -310,6 +310,59 @@ fn f9_semantic_rows_use_indica_colours() {
     assert_eq!(colour_of("DROPPED"), Some(indica::LEAF));
     assert_eq!(colour_of("VRAM"), Some(indica::TEXT));
     assert_eq!(colour_of("BUILD"), Some(indica::MUTED));
+}
+
+/// F9 four-state cycle previews (actual paint code): FPS-only line box, Compact small card and Full stats at
+/// 1440p (2560x1440) and 720p (1280x720), over the same synthetic green→blue backdrop used by the F9 previews.
+#[test]
+fn preview_f9_cycle_states() {
+    let Some(out) = std::env::var_os("OVERLAY_PREVIEW_OUT").map(std::path::PathBuf::from) else { return };
+    std::fs::create_dir_all(&out).unwrap();
+    let facts = facts();
+    for (h, w, height) in [(1440u32, 2560u32, 1440u32), (720, 1280, 720)] {
+        let picture = [w, height];
+        // FPS-only state: the single-line rate box (line.rs).
+        let fps = super::line::Line::default().pane(Some(16.7), None, picture).expect("FPS-only box paints");
+        // Compact state: the small F9 card.
+        let compact = {
+            let mut overlay = Overlay::default();
+            overlay
+                .painted(
+                    Says::Little(Said::of(Some(16.7), Some(20.0), None, true)),
+                    Look::default(),
+                    picture,
+                    1.0,
+                    false,
+                )
+                .expect("Compact card paints")
+        };
+        // Full state: the complete stats panel.
+        let full = {
+            let mut overlay = Overlay::default();
+            overlay
+                .painted(Says::All(facts.stats(&Look::default())), Look::default(), picture, 1.0, false)
+                .expect("Full stats panel paints")
+        };
+        for (name, pane) in [("fps-only", &fps), ("compact", &compact), ("full", &full)] {
+            let margin = 24u32;
+            let size = [pane.size[0] + 2 * margin, pane.size[1] + 2 * margin];
+            let mut texels: Vec<u8> = (0..size[0] * size[1])
+                .flat_map(|i| {
+                    let (x, y) = (i % size[0], i / size[0]);
+                    [70 + (x * 120 / size[0]) as u8, 110, 90 + (y * 100 / size[1]) as u8]
+                })
+                .collect();
+            for (i, &t) in pane.texels.iter().enumerate() {
+                let at = (margin + i as u32 / pane.size[0]) * size[0] + margin + i as u32 % pane.size[0];
+                let under = &mut texels[3 * at as usize..][..3];
+                for (c, shift) in under.iter_mut().zip([16, 8, 0]) {
+                    *c = (u32::from(*c) * (255 - (t >> 24)) / 255 + (t >> shift & 255)).min(255) as u8;
+                }
+            }
+            assert!(pane.size[0] > 0 && pane.size[1] > 0);
+            std::fs::write(out.join(format!("f9-cycle-{name}-{h}.png")), render::pictures::png(size, &texels)).unwrap();
+        }
+    }
 }
 
 /// Both sizes over a picture, as files to look at: in the folder `pictures` of the folder that was built in.
