@@ -10,21 +10,26 @@ use super::awards_glyphs as glyphs;
 /// One row of the list.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HubRow {
-    /// The achievement's index (id - 1), for its picture.
+    /// The achievement's index (id - 1), for its picture; `WORTH.len()` for the derived trophy.
     pub(crate) index: usize,
     pub(crate) name: String,
     pub(crate) points: u32,
-    /// The share of players who have it ("35.4%"), and whether that makes it rare.
+    /// The share of players who have it ("35.4%"), and whether that makes it rare; for the
+    /// trophy row, its completed/total base count ("3/54").
     pub(crate) share: String,
     pub(crate) rare: bool,
     pub(crate) unlocked: bool,
     pub(crate) pinned: bool,
+    /// The distinct derived completion trophy row (never one of the 54 base achievements).
+    pub(crate) trophy: bool,
+    /// Small caption under the name for the trophy ("Completion trophy"); empty for base rows.
+    pub(crate) flag: String,
 }
 
 /// The selected achievement, on the right.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HubDetail {
-    /// The achievement's index (id - 1), for its picture.
+    /// The achievement's index (id - 1), for its picture; `WORTH.len()` for the derived trophy.
     pub(crate) index: usize,
     pub(crate) name: String,
     pub(crate) description: String,
@@ -32,10 +37,12 @@ pub(crate) struct HubDetail {
     pub(crate) status: String,
     pub(crate) unlocked: bool,
     pub(crate) points: u32,
-    /// "35.4% of players".
+    /// "35.4% of players"; for the trophy, the localized base-progress phrase.
     pub(crate) share: String,
-    /// The unlock date, or the percent reached while locked (may be empty).
+    /// The unlock date (or unknown-date text), or the percent reached while locked (may be empty).
     pub(crate) note: String,
+    /// The distinct derived completion trophy (not a 54-catalog entry, no points/share).
+    pub(crate) trophy: bool,
 }
 
 /// What the hub shows, in the reader's language.
@@ -256,9 +263,20 @@ impl Paint {
     /// The picture of achievement `index` in a square box, or `false` when there is none.
     fn picture(&mut self, icons: Option<&[Option<Vec<u8>>]>, index: usize, x: f32, y: f32, size: f32, radius: f32, dim: bool) -> bool {
         let Some(Some(bgra)) = icons.and_then(|i| i.get(index)) else { return false };
-        let (x0, y0, x1, _) = self.f.rect(x, y, size, size);
-        self.c.image(bgra, ICON_SIDE, (x0, y0, x1 - x0), self.f.px(radius), dim);
+        self.bitmap(bgra, ICON_SIDE, x, y, size, radius, dim);
         true
+    }
+
+    /// A straight-alpha BGRA bitmap (`side` square) scaled into a square box.
+    fn bitmap(&mut self, bgra: &[u8], side: u32, x: f32, y: f32, size: f32, radius: f32, dim: bool) {
+        let (x0, y0, x1, _) = self.f.rect(x, y, size, size);
+        self.c.image(bgra, side, (x0, y0, x1 - x0), self.f.px(radius), dim);
+    }
+
+    /// The distinct derived completion trophy glyph (the pause menu's credited trophy picture).
+    fn trophy(&mut self, filled: bool, x: f32, y: f32, size: f32, radius: f32, dim: bool) {
+        let glyph = crate::achievements::trophy_icon(filled);
+        self.bitmap(glyph, 64, x, y, size, radius, dim);
     }
 
     fn text(&mut self, s: &str, x: f32, y: f32, w: f32, h: f32, size: f32, col: Rgb, bold: bool, align: Align) {
@@ -422,7 +440,9 @@ pub(super) fn paint(v: &HubView, [w, h]: [u32; 2]) -> Option<super::Pane> {
     p.text(&v.count_left, 47.0, 172.0, 460.0, 34.0, 21.0, FG, true, Align::Left);
     p.text(&v.count_right, 500.0, 172.0, 306.0, 34.0, 18.0, MUTED, false, Align::Right);
     if let Some(empty) = &v.empty {
-        p.text(empty, 47.0, 221.0, 759.0, 78.0, 25.0, MUTED, false, Align::Left);
+        // Below the pinned trophy row when one is shown, so the two never overlap.
+        let y = if v.rows.iter().any(|row| row.trophy) { 305.0 } else { 221.0 };
+        p.text(empty, 47.0, y, 759.0, 78.0, 25.0, MUTED, false, Align::Left);
     }
     for (slot, row) in v.rows.iter().enumerate() {
         let y = 221.0 + slot as f32 * 84.0;
@@ -431,6 +451,17 @@ pub(super) fn paint(v: &HubView, [w, h]: [u32; 2]) -> Option<super::Pane> {
             p.rect(47.0, y, 759.0, 78.0, 3.0, SELECTED, 1.0);
         }
         let (fg, muted) = if selected { (SELECTED_FG, SELECTED_MUTED) } else { (FG, MUTED) };
+        if row.trophy {
+            // Distinct derived completion trophy: brass bar, trophy glyph, caption and base count.
+            p.rect(47.0, y, 4.0, 78.0, 2.0, (0xD9, 0xB4, 0x6A), 1.0);
+            p.rect(59.0, y + 13.0, 52.0, 52.0, 6.0, if selected { (0xC4, 0xAE, 0xCB) } else { (0x4C, 0x31, 0x58) }, 1.0);
+            p.trophy(row.unlocked, 59.0, y + 13.0, 52.0, 6.0, !row.unlocked);
+            p.text(&row.name, 126.0, y + 2.0, 527.0, 48.0, 25.0, fg, true, Align::Left);
+            p.text(&row.flag, 126.0, y + 42.0, 527.0, 30.0, 16.0, if selected { SELECTED_MUTED } else { (0xD9, 0xB4, 0x6A) }, true, Align::Left);
+            p.text(if row.unlocked { "✓" } else { "•" }, 695.0, y, 30.0, 78.0, 22.0, if row.unlocked { if selected { (0x72, 0x51, 0x74) } else { ACCENT } } else { muted }, true, Align::Centre);
+            p.text(&row.share, 725.0, y, 64.0, 78.0, 18.0, muted, false, Align::Right);
+            continue;
+        }
         // The mark where the art would be: filled when unlocked.
         let mark = if row.unlocked { ACCENT } else { muted };
         p.rect(59.0, y + 13.0, 52.0, 52.0, 6.0, if selected { (0xC4, 0xAE, 0xCB) } else { (0x4C, 0x31, 0x58) }, 1.0);
@@ -444,7 +475,7 @@ pub(super) fn paint(v: &HubView, [w, h]: [u32; 2]) -> Option<super::Pane> {
         p.text(if row.unlocked { "✓" } else { "•" }, 695.0, y, 30.0, 78.0, 22.0, if row.unlocked { if selected { (0x72, 0x51, 0x74) } else { ACCENT } } else { muted }, true, Align::Centre);
         p.text(&format!("{} G", row.points), 733.0, y + 9.0, 56.0, 32.0, 20.0, muted, false, Align::Right);
         let share = if row.rare && !selected { ACCENT } else { muted };
-        p.text(&row.share, 733.0, y + 41.0, 56.0, 26.0, 17.0, share, row.rare, Align::Right);
+        p.text(&row.share, 733.0, y + 41.0, 56.0, 24.0, 17.0, share, row.rare, Align::Right);
     }
     if v.pages > 1 {
         p.rect(823.0, 221.0, 4.0, 670.0, 2.0, (0xFF, 0xE6, 0xFF), 0.12);
@@ -461,15 +492,27 @@ pub(super) fn paint(v: &HubView, [w, h]: [u32; 2]) -> Option<super::Pane> {
     if let Some(d) = &v.detail {
         p.rect(1254.0, 224.0, 260.0, 260.0, 9.0, (0x04, 0x00, 0x0E), 0.3);
         p.rect(1266.0, 230.0, 236.0, 236.0, 6.0, (0x4C, 0x31, 0x58), 1.0);
-        if !p.picture(icons, d.index, 1266.0, 230.0, 236.0, 6.0, !d.unlocked) {
+        let drawn = if d.trophy {
+            p.trophy(d.unlocked, 1266.0, 230.0, 236.0, 6.0, !d.unlocked);
+            true
+        } else {
+            p.picture(icons, d.index, 1266.0, 230.0, 236.0, 6.0, !d.unlocked)
+        };
+        if !drawn {
             let mark = if d.unlocked { ACCENT } else { MUTED };
             p.rect(1324.0, 288.0, 120.0, 120.0, 60.0, mark, if d.unlocked { 1.0 } else { 0.35 });
-            p.text(&format!("{}", d.points), 1324.0, 318.0, 120.0, 40.0, 38.0, if d.unlocked { INK } else { FG }, true, Align::Centre);
-            p.text("G", 1324.0, 356.0, 120.0, 26.0, 20.0, if d.unlocked { INK } else { FG }, true, Align::Centre);
+            if !d.trophy {
+                p.text(&format!("{}", d.points), 1324.0, 318.0, 120.0, 40.0, 38.0, if d.unlocked { INK } else { FG }, true, Align::Centre);
+                p.text("G", 1324.0, 356.0, 120.0, 26.0, 20.0, if d.unlocked { INK } else { FG }, true, Align::Centre);
+            }
         }
         p.text(&d.name.to_uppercase(), 909.0, 486.0, 950.0, 60.0, 36.0, (0xFF, 0xF1, 0xFD), true, Align::Centre);
         p.wrapped(&d.description, 915.0, 548.0, 938.0, 31.0, 2, 23.0, (0xE0, 0xCE, 0xE4));
-        let status = format!("{} {}    {} G    {}", if d.unlocked { "✓" } else { "•" }, d.status, d.points, d.share);
+        let status = if d.trophy {
+            format!("{} {}    {}", if d.unlocked { "✓" } else { "•" }, d.status, d.share)
+        } else {
+            format!("{} {}    {} G    {}", if d.unlocked { "✓" } else { "•" }, d.status, d.points, d.share)
+        };
         p.text(&status, 909.0, 622.0, 950.0, 40.0, 22.0, if d.unlocked { ACCENT } else { MUTED }, true, Align::Centre);
         p.text(&d.note, 909.0, 662.0, 950.0, 38.0, 17.0, MUTED, false, Align::Centre);
     }
@@ -562,7 +605,10 @@ mod tests {
             tab: 1,
             count_left: "54".into(),
             count_right: "1".into(),
-            rows: vec![super::HubRow { index: 0, name: "One".into(), points: 5, share: "0.6%".into(), rare: true, unlocked: true, pinned: true }],
+            rows: vec![
+                super::HubRow { index: 54, name: "King of Leonida".into(), points: 0, share: "3/54".into(), rare: false, unlocked: false, pinned: false, trophy: true, flag: "Completion trophy".into() },
+                super::HubRow { index: 0, name: "One".into(), points: 5, share: "0.6%".into(), rare: true, unlocked: true, pinned: true, trophy: false, flag: String::new() },
+            ],
             selected: 0,
             page: 0,
             pages: 2,

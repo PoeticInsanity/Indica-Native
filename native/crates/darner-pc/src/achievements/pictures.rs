@@ -1,24 +1,34 @@
 //! The page's pictures, one an achievement, and what lies behind them: built into the program (`build.rs`, from a folder outside the
-//! repository) or read from the isolated root (`<root>\data\Achievements\icons\<number>.png`, `background.png` beside it). Windows
-//! decodes them. (Darner's `achievements/icons.rs`, GPL-3.0-or-later.)
+//! repository with validated provenance) or read from the isolated root (`<root>\data\Achievements\icons\<number>.png|.jpg`,
+//! `background.png|.jpg` beside them). No achievement artwork is shipped in this repository; missing pictures fall back to a mark and the
+//! background to the pause menu's gradient. Windows decodes them. (Darner's `achievements/icons.rs`, GPL-3.0-or-later.)
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 include!(concat!(env!("OUT_DIR"), "/achievement_icons.rs"));
 
 /// Pixels a side, as decoded.
 pub(super) const SIZE: u32 = crate::panels::awards::ICON_SIDE;
 
-/// The pictures, by index (id - 1): built in first, then the folder.
-pub(super) fn load() -> Vec<Option<Vec<u8>>> {
-    let folder = super::file().map(|f| f.with_file_name("icons"));
+fn regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
+}
+
+fn local_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    ["jpg", "png"].iter().find_map(|ext| {
+        let path = dir.join(format!("{name}.{ext}"));
+        regular_file(&path).then_some(path)
+    })
+}
+
+/// The pictures, by index (id - 1): built in first, then `folder` (when given).
+pub(super) fn load_from(folder: Option<&Path>) -> Vec<Option<Vec<u8>>> {
     let mut found = 0;
     let icons: Vec<Option<Vec<u8>>> = (0..super::WORTH.len())
         .map(|i| {
-            let picture = EMBEDDED[i].and_then(|bytes| decode(Source::Bytes(bytes)).ok()).or_else(|| {
-                let path = folder.as_ref()?.join(format!("{}.png", i + 1));
-                path.is_file().then(|| decode(Source::File(&path)).ok()).flatten()
-            });
+            let picture = EMBEDDED[i]
+                .and_then(|bytes| decode(Source::Bytes(bytes)).ok())
+                .or_else(|| folder.and_then(|dir| local_file(dir, &(i + 1).to_string())).and_then(|path| decode(Source::File(&path)).ok()));
             found += usize::from(picture.is_some());
             picture
         })
@@ -27,18 +37,27 @@ pub(super) fn load() -> Vec<Option<Vec<u8>>> {
     icons
 }
 
-/// The page's background, as width, height and BGR pixels: built in first, then the file.
-pub(super) fn background() -> Option<(u32, u32, Vec<u8>)> {
-    let picture = EMBEDDED_BACKGROUND.and_then(|bytes| decode_sized(Source::Bytes(bytes), None).ok()).or_else(|| {
-        let path = super::file()?.with_file_name("background.png");
-        path.is_file().then(|| decode_sized(Source::File(&path), None).ok()).flatten()
-    });
+pub(super) fn load() -> Vec<Option<Vec<u8>>> {
+    let folder = super::art_dir().map(|dir| dir.join("icons"));
+    load_from(folder.as_deref())
+}
+
+/// The page's background, as width, height and BGR pixels: built in first, then `folder` (when given).
+pub(super) fn background_from(folder: Option<&Path>) -> Option<(u32, u32, Vec<u8>)> {
+    let picture = EMBEDDED_BACKGROUND
+        .and_then(|bytes| decode_sized(Source::Bytes(bytes), None).ok())
+        .or_else(|| folder.and_then(|dir| local_file(dir, "background")).and_then(|path| decode_sized(Source::File(&path), None).ok()));
     let Some((w, h, bgra)) = picture else {
         tracing::info!("achievements: no background picture (a gradient instead)");
         return None;
     };
     tracing::info!("achievements: a background of {w}x{h}");
     Some((w, h, bgra.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect()))
+}
+
+pub(super) fn background() -> Option<(u32, u32, Vec<u8>)> {
+    let folder = super::art_dir();
+    background_from(folder.as_deref())
 }
 
 enum Source<'a> {
@@ -51,7 +70,8 @@ fn decode(source: Source<'_>) -> Result<Vec<u8>, windows::core::Error> {
 }
 
 /// Straight-alpha BGRA, scaled to `side` square when given, else at its own size
-/// (at most 4096 a side).
+/// (at most 4096 a side). The source is bounded before scaling (at most 8192 a side and
+/// 64 million pixels) so a damaged/local file cannot demand unbounded memory.
 fn decode_sized(source: Source<'_>, side: Option<u32>) -> windows::core::Result<(u32, u32, Vec<u8>)> {
     use windows::Win32::Foundation::GENERIC_READ;
     use windows::Win32::Graphics::Imaging::{
@@ -80,12 +100,15 @@ fn decode_sized(source: Source<'_>, side: Option<u32>) -> windows::core::Result<
             }
         };
         let frame = decoder.GetFrame(0)?;
+        let (mut sw, mut sh) = (0u32, 0u32);
+        frame.GetSize(&mut sw, &mut sh)?;
+        if sw == 0 || sh == 0 || sw > 8192 || sh > 8192 || u64::from(sw) * u64::from(sh) > 64_000_000 {
+            return Err(windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG));
+        }
         // Scaled premultiplied, so edges do not pick up the colour behind clear pixels.
         let to_pre = factory.CreateFormatConverter()?;
         to_pre.Initialize(&frame, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None::<&IWICPalette>, 0.0, WICBitmapPaletteTypeCustom)?;
-        let (mut w, mut h) = (0u32, 0u32);
-        frame.GetSize(&mut w, &mut h)?;
-        let (w, h) = side.map_or((w, h), |s| (s, s));
+        let (w, h) = side.map_or((sw, sh), |s| (s, s));
         if w == 0 || h == 0 || w > 4096 || h > 4096 {
             return Err(windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG));
         }
@@ -102,6 +125,16 @@ fn decode_sized(source: Source<'_>, side: Option<u32>) -> windows::core::Result<
 
 #[cfg(test)]
 mod tests {
+    /// The tiny RGB PNG used by the decoder test (2 x 1: red and half-clear blue).
+    const PNG: &[u8] = &[137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 1, 8, 6, 0, 0, 0, 244, 34, 127, 138, 0, 0, 0, 14, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 66, 13, 0, 15, 122, 3, 126, 119, 233, 127, 151, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("indica-achievement-pictures-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn the_manifest_has_a_slot_for_every_achievement() {
         assert_eq!(super::EMBEDDED.len(), super::super::WORTH.len());
@@ -109,8 +142,6 @@ mod tests {
 
     #[test]
     fn a_picture_is_decoded_to_the_size_asked_for() {
-        // Two texels, red and half clear blue.
-        const PNG: &[u8] = &[137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 1, 8, 6, 0, 0, 0, 244, 34, 127, 138, 0, 0, 0, 14, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 66, 13, 0, 15, 122, 3, 126, 119, 233, 127, 151, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
         let (w, h, px) = super::decode_sized(super::Source::Bytes(PNG), None).expect("decodes");
         assert_eq!((w, h, px), (2, 1, vec![0, 0, 255, 255, 255, 0, 0, 128]));
         assert_eq!(super::decode(super::Source::Bytes(PNG)).expect("decodes").len(), (super::SIZE * super::SIZE * 4) as usize);
@@ -123,5 +154,29 @@ mod tests {
             let px = super::decode(super::Source::Bytes(bytes)).expect("decodes");
             assert_eq!(px.len(), (super::SIZE * super::SIZE * 4) as usize);
         }
+    }
+
+    #[test]
+    fn local_icons_and_background_are_optional_and_bad_files_fall_back() {
+        // No folder: only the optional built-in slots (none in the repository build), no error.
+        let empty = super::load_from(None);
+        assert_eq!(empty.len(), super::super::WORTH.len());
+        assert!(super::background_from(None).is_none() || super::EMBEDDED_BACKGROUND.is_some());
+
+        let dir = scratch("local");
+        let icons = dir.join("icons");
+        std::fs::create_dir_all(&icons).unwrap();
+        std::fs::write(icons.join("1.png"), PNG).unwrap();
+        std::fs::write(icons.join("2.jpg"), b"not an image").unwrap();
+        let loaded = super::load_from(Some(&icons));
+        assert!(loaded[0].as_ref().is_some_and(|px| px.len() == (super::SIZE * super::SIZE * 4) as usize), "valid local icon 1 decodes");
+        assert!(loaded[1].is_none(), "bad local icon falls back to the mark");
+        assert!(loaded[2..].iter().all(Option::is_none), "missing icons fall back to the mark");
+        std::fs::write(dir.join("background.png"), PNG).unwrap();
+        let (w, h, bgr) = super::background_from(Some(&dir)).expect("valid local background decodes");
+        assert_eq!((w, h, bgr.len()), (2, 1, 6));
+        std::fs::write(dir.join("background.png"), b"broken").unwrap();
+        assert!(super::background_from(Some(&dir)).is_none(), "bad background falls back to the gradient");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

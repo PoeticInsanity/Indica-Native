@@ -26,6 +26,12 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 mod trophy;
 
+/// The achievements page's trophy glyph (white straight-alpha BGRA 64 x 64); `filled` for
+/// the unlocked/selected variant. Reuses the credited trophy picture; no new artwork.
+pub(super) fn page_trophy(filled: bool) -> &'static [u8] {
+    trophy::page_icon(filled)
+}
+
 const O: Ordering = Ordering::SeqCst;
 
 /// The image size of b99f876b.
