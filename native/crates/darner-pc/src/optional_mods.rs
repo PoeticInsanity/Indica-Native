@@ -33,8 +33,12 @@
 //! calling [`plugin_recovery::publish_package`]. [`install_production_package`]
 //! uses the production allowlist and stays closed while Kerosene is
 //! unverified. Neither entry point loads a plugin or changes the allowlist;
-//! the residual handle-based loader TOCTOU and the credits/NOTICE gate remain
-//! future blockers before any verified enablement.
+//! the credits/NOTICE gate and live compatibility proof remain blockers before
+//! any verified enablement. The optional loader route now uses the
+//! handle-locked verified helper in `mods` (restrictive-sharing handle held
+//! across restricted `LoadLibraryExW` plus post-load module path/file identity
+//! checks); parent-directory rename/ACL residuals, Authenticode, the multi-file
+//! Kerosene/ViceHook host chain and live load verification remain future gates.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -575,17 +579,37 @@ impl PluginIo for FsIo {
     }
 }
 
-/// Injectable loader seam. Production implementation calls the native loader
-/// only after the gate verified an allowlisted package; tests record calls.
+/// Loader request supplied only after the gate verified an allowlisted package,
+/// its manifest pins and the entry bytes. `containment_root` is the isolated
+/// root containing the published store, and `entry_path` is the published
+/// entry under `file_name` with the verified manifest `size` and `sha256`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginLoadRequest {
+    pub containment_root: PathBuf,
+    pub entry_path: PathBuf,
+    pub file_name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+/// Injectable loader seam. Production uses [`ProductionLoader`] (handle-locked
+/// verification plus restricted native load); tests inject fakes and never
+/// invoke real `LoadLibraryExW` on synthetic files.
 pub trait PluginLoader {
-    fn load(&mut self, path: &Path) -> Result<(), u32>;
+    fn load(&mut self, request: &PluginLoadRequest) -> Result<(), String>;
 }
 
 pub struct ProductionLoader;
 
 impl PluginLoader for ProductionLoader {
-    fn load(&mut self, path: &Path) -> Result<(), u32> {
-        crate::mods::load_optional_library(path)
+    fn load(&mut self, request: &PluginLoadRequest) -> Result<(), String> {
+        crate::mods::load_optional_library_verified(
+            &request.containment_root,
+            &request.entry_path,
+            &request.file_name,
+            request.size,
+            &request.sha256,
+        )
     }
 }
 
@@ -1218,13 +1242,20 @@ pub fn evaluate_and_maybe_load(
     if entry_bytes.len() as u64 != entry_pin.size || sha256_hex(&entry_bytes) != entry_pin.sha256 {
         return unavailable("allowlisted entry changed before load (pin mismatch)");
     }
-    match loader.load(&entry_path) {
+    let request = PluginLoadRequest {
+        containment_root: roots.root().to_path_buf(),
+        entry_path: entry_path.clone(),
+        file_name: entry.entry.clone(),
+        size: entry_pin.size,
+        sha256: entry_pin.sha256.clone(),
+    };
+    match loader.load(&request) {
         Ok(()) => GateOutcome::Loaded {
             plugin_id: entry.id.clone(),
             version: entry.version.clone(),
             entry: entry_path,
         },
-        Err(code) => unavailable(&format!("verified plugin loader rejected entry (error {code})")),
+        Err(why) => unavailable(&format!("verified plugin loader rejected entry: {why}")),
     }
 }
 
@@ -1384,27 +1415,83 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     sha256(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Pure Rust SHA-256 (no new dependency needed).
-pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-    let mut msg = data.to_vec();
-    let bit_len = (msg.len() as u64) * 8;
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
+/// Pure Rust streaming SHA-256 (no new dependency needed). Also used by the
+/// handle-locked optional-library verifier so pinned bytes are hashed directly
+/// from the locked handle instead of a second path read.
+pub(crate) struct Sha256 {
+    h: [u32; 8],
+    buffer: [u8; 64],
+    buffered: usize,
+    total: u64,
+}
+
+impl Sha256 {
+    pub(crate) fn new() -> Self {
+        Self {
+            h: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19],
+            buffer: [0u8; 64],
+            buffered: 0,
+            total: 0,
+        }
     }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
+
+    pub(crate) fn update(&mut self, mut data: &[u8]) {
+        self.total = self.total.wrapping_add(data.len() as u64);
+        if self.buffered > 0 {
+            let take = (64 - self.buffered).min(data.len());
+            self.buffer[self.buffered..self.buffered + take].copy_from_slice(&data[..take]);
+            self.buffered += take;
+            data = &data[take..];
+            if self.buffered == 64 {
+                let block = self.buffer;
+                self.compress(&block);
+                self.buffered = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            self.compress(&block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buffer[..data.len()].copy_from_slice(data);
+            self.buffered = data.len();
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> [u8; 32] {
+        let bit_len = self.total.wrapping_mul(8);
+        let mut tail = Vec::with_capacity(128);
+        tail.extend_from_slice(&self.buffer[..self.buffered]);
+        tail.push(0x80);
+        while tail.len() % 64 != 56 {
+            tail.push(0);
+        }
+        tail.extend_from_slice(&bit_len.to_be_bytes());
+        for chunk in tail.chunks_exact(64) {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(chunk);
+            self.compress(&block);
+        }
+        let mut out = [0u8; 32];
+        for (i, word) in self.h.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+
+    fn compress(&mut self, chunk: &[u8; 64]) {
+        const K: [u32; 64] = [
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+            0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+            0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+            0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+        ];
         let mut w = [0u32; 64];
         for (i, word) in chunk.chunks_exact(4).enumerate() {
             w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
@@ -1414,7 +1501,7 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
             let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
             w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
         }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = self.h;
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ (!e & g);
@@ -1433,14 +1520,16 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
         }
         let vals = [a, b, c, d, e, f, g, hh];
         for i in 0..8 {
-            h[i] = h[i].wrapping_add(vals[i]);
+            self.h[i] = self.h[i].wrapping_add(vals[i]);
         }
     }
-    let mut out = [0u8; 32];
-    for (i, word) in h.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
-    }
-    out
+}
+
+/// Pure Rust SHA-256 (no new dependency needed).
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hasher.finish()
 }
 
 #[cfg(test)]
@@ -1489,9 +1578,72 @@ mod tests {
     }
 
     impl PluginLoader for RecordingLoader {
-        fn load(&mut self, path: &Path) -> Result<(), u32> {
-            self.calls.borrow_mut().push(path.to_path_buf());
-            if self.fail { Err(126) } else { Ok(()) }
+        fn load(&mut self, request: &PluginLoadRequest) -> Result<(), String> {
+            self.calls.borrow_mut().push(request.entry_path.clone());
+            if self.fail { Err("synthetic loader failure".to_owned()) } else { Ok(()) }
+        }
+    }
+
+    #[cfg(windows)]
+    #[derive(Clone, Debug)]
+    struct HardenedLockProbe {
+        read_allowed: bool,
+        write_denied: bool,
+        delete_denied: bool,
+        rename_denied: bool,
+    }
+
+    /// Fake actual-LoadLibrary backend used through the real handle-locked
+    /// verification helper. Synthetic files only; never calls LoadLibraryExW.
+    #[cfg(windows)]
+    struct HardenedFakeBackend {
+        reported_path: PathBuf,
+        calls: Rc<RefCell<Vec<(PathBuf, u64, String)>>>,
+        probes: Rc<RefCell<Option<HardenedLockProbe>>>,
+        unloads: Rc<RefCell<usize>>,
+    }
+
+    #[cfg(windows)]
+    impl crate::mods::OptionalLibraryBackend for HardenedFakeBackend {
+        type Module = usize;
+
+        fn load(&mut self, verified: &crate::mods::VerifiedLibraryInfo) -> Result<usize, String> {
+            self.calls.borrow_mut().push((verified.canonical_path.clone(), verified.size, verified.sha256.clone()));
+            let read_allowed = fs::File::open(&verified.canonical_path).is_ok();
+            let write_denied = fs::OpenOptions::new().write(true).open(&verified.canonical_path).is_err();
+            let delete_denied = fs::remove_file(&verified.canonical_path).is_err();
+            let moved = verified.canonical_path.with_extension("moved-by-test");
+            let rename_denied = fs::rename(&verified.canonical_path, &moved).is_err();
+            *self.probes.borrow_mut() = Some(HardenedLockProbe { read_allowed, write_denied, delete_denied, rename_denied });
+            Ok(4242)
+        }
+
+        fn module_path(&mut self, _module: &usize) -> Result<PathBuf, String> {
+            Ok(self.reported_path.clone())
+        }
+
+        fn unload(&mut self, _module: usize) {
+            *self.unloads.borrow_mut() += 1;
+        }
+    }
+
+    #[cfg(windows)]
+    struct HardenedFakeLoader {
+        backend: HardenedFakeBackend,
+    }
+
+    #[cfg(windows)]
+    impl PluginLoader for HardenedFakeLoader {
+        fn load(&mut self, request: &PluginLoadRequest) -> Result<(), String> {
+            crate::mods::load_verified_optional_library_with(
+                &request.containment_root,
+                &request.entry_path,
+                &request.file_name,
+                request.size,
+                &request.sha256,
+                &mut self.backend,
+            )
+            .map(|_| ())
         }
     }
 
@@ -1587,6 +1739,21 @@ mod tests {
             sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
         );
+        // Streaming updates across block boundaries must match one-shot hashing.
+        let data: Vec<u8> = (0..2048u32).map(|i| (i.wrapping_mul(37).wrapping_add(11)) as u8).collect();
+        let expected = sha256_hex(&data);
+        for chunk in [1usize, 2, 7, 31, 63, 64, 65, 127, 128, 333, 2048] {
+            let mut hasher = Sha256::new();
+            for part in data.chunks(chunk) {
+                hasher.update(part);
+            }
+            let got: String = hasher.finish().iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(got, expected, "streaming chunk size {chunk}");
+        }
+        let mut empty = Sha256::new();
+        empty.update(b"");
+        let empty_digest: String = empty.finish().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(empty_digest, sha256_hex(b""));
     }
 
     #[test]
@@ -2058,6 +2225,123 @@ mod tests {
         assert!(matches!(&out, GateOutcome::Unavailable { reason } if reason.contains("changed before load")), "{out:?}");
         assert!(calls.borrow().is_empty(), "loader called after swap: {:?}", calls.borrow());
         assert_eq!(*reads.borrow(), 2, "entry must be re-read immediately before load");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verified_package_routes_through_handle_locked_fake_loader_and_verifies_identity() {
+        let (base, roots) = temp_root("hardened-load");
+        let files: &[(&str, &[u8])] = &[("helper.dll", b"helper-bytes"), ("plugin.asi", b"plugin-entry-bytes")];
+        let m = synthetic_manifest(KEROSENE_ID, files, "plugin.asi");
+        write_package(&roots, &m, files);
+        let allow = vec![allowlist_for(&m)];
+        let entry = plugin_dir(&roots, KEROSENE_ID).unwrap().join("plugin.asi");
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let probes = Rc::new(RefCell::new(None));
+        let unloads = Rc::new(RefCell::new(0));
+        let mut loader = HardenedFakeLoader {
+            backend: HardenedFakeBackend {
+                reported_path: entry.clone(),
+                calls: calls.clone(),
+                probes: probes.clone(),
+                unloads: unloads.clone(),
+            },
+        };
+        let mut io = FsIo;
+        let out = evaluate_and_maybe_load(&roots, TrainerPreference::Kerosene, BUILD, &allow, false, &mut io, &mut loader);
+        assert!(matches!(out, GateOutcome::Loaded { .. }), "{out:?}");
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 1, "fake loader must be called once after verification");
+        let (canonical, size, digest) = &calls[0];
+        assert_eq!(*canonical, fs::canonicalize(&entry).unwrap());
+        assert_eq!(*size, files[1].1.len() as u64);
+        assert_eq!(digest, &sha256_hex(files[1].1));
+        let probe = probes.borrow().clone().expect("fake loader called");
+        assert!(probe.read_allowed, "loader-compatible read while locked");
+        assert!(probe.write_denied, "write must be denied while locked");
+        assert!(probe.delete_denied, "delete must be denied while locked");
+        assert!(probe.rename_denied, "rename must be denied while locked");
+        assert_eq!(*unloads.borrow(), 0);
+        assert_eq!(fs::read(&entry).unwrap(), files[1].1);
+        fs::OpenOptions::new().write(true).open(&entry).expect("handle closed after success");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hardened_fake_loader_identity_mismatch_refuses_and_unloads() {
+        let (base, roots) = temp_root("hardened-identity");
+        let files: &[(&str, &[u8])] = &[("helper.dll", b"helper-bytes"), ("plugin.asi", b"plugin-entry-bytes")];
+        let m = synthetic_manifest(KEROSENE_ID, files, "plugin.asi");
+        write_package(&roots, &m, files);
+        let allow = vec![allowlist_for(&m)];
+        let dir = plugin_dir(&roots, KEROSENE_ID).unwrap();
+        let entry = dir.join("plugin.asi");
+        // Fake loader reports a different loaded module path than the verified entry.
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let probes = Rc::new(RefCell::new(None));
+        let unloads = Rc::new(RefCell::new(0));
+        let mut loader = HardenedFakeLoader {
+            backend: HardenedFakeBackend {
+                reported_path: dir.join("helper.dll"),
+                calls: calls.clone(),
+                probes: probes.clone(),
+                unloads: unloads.clone(),
+            },
+        };
+        let mut io = FsIo;
+        let out = evaluate_and_maybe_load(&roots, TrainerPreference::Kerosene, BUILD, &allow, false, &mut io, &mut loader);
+        match out {
+            GateOutcome::Unavailable { reason } => {
+                assert!(reason.contains("loaded module path does not match"), "{reason}");
+            }
+            other => panic!("identity mismatch must fail closed: {other:?}"),
+        }
+        assert_eq!(calls.borrow().len(), 1);
+        assert_eq!(*unloads.borrow(), 1, "mismatched loaded module must be unloaded");
+        assert_eq!(fs::read(&entry).unwrap(), files[1].1);
+        assert_eq!(fs::read(dir.join("helper.dll")).unwrap(), files[0].1);
+        fs::OpenOptions::new().write(true).open(&entry).expect("handle closed after refusal");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hardened_fake_loader_not_called_on_gate_refusals_and_store_unchanged() {
+        let (base, roots) = temp_root("hardened-refuse");
+        let files: &[(&str, &[u8])] = &[("plugin.asi", b"plugin-entry-bytes")];
+        let m = synthetic_manifest(KEROSENE_ID, files, "plugin.asi");
+        write_package(&roots, &m, files);
+        let allow = vec![allowlist_for(&m)];
+        let entry = plugin_dir(&roots, KEROSENE_ID).unwrap().join("plugin.asi");
+        let before = snapshot_tree(&optional_root(&roots));
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let probes = Rc::new(RefCell::new(None));
+        let unloads = Rc::new(RefCell::new(0));
+        let mut loader = HardenedFakeLoader {
+            backend: HardenedFakeBackend {
+                reported_path: entry.clone(),
+                calls: calls.clone(),
+                probes: probes.clone(),
+                unloads: unloads.clone(),
+            },
+        };
+        let mut io = FsIo;
+        // Unverified production allowlist: refused before any loader/verification call.
+        let out = evaluate_and_maybe_load(&roots, TrainerPreference::Kerosene, BUILD, &production_allowlist(), false, &mut io, &mut loader);
+        assert!(matches!(out, GateOutcome::Unavailable { .. }), "{out:?}");
+        // DARNER_NO_MODS opt-out with a verified allowlist: refused with zero calls.
+        let out = evaluate_and_maybe_load(&roots, TrainerPreference::Kerosene, BUILD, &allow, true, &mut io, &mut loader);
+        assert!(matches!(out, GateOutcome::Disabled { .. }), "{out:?}");
+        // Wrong guest build: refused with zero calls.
+        let out = evaluate_and_maybe_load(&roots, TrainerPreference::Kerosene, "0000000000000000", &allow, false, &mut io, &mut loader);
+        assert!(matches!(out, GateOutcome::Unavailable { .. }), "{out:?}");
+        assert!(calls.borrow().is_empty(), "gate refusal must not call fake loader");
+        assert!(probes.borrow().is_none());
+        assert_eq!(*unloads.borrow(), 0);
+        assert_eq!(snapshot_tree(&optional_root(&roots)), before, "gate refusal must not write the store");
+        assert_eq!(fs::read(&entry).unwrap(), files[0].1);
         let _ = fs::remove_dir_all(&base);
     }
 
