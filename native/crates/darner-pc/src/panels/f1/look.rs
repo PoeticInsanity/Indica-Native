@@ -195,6 +195,10 @@ pub(super) enum Item {
     SaveNow,
     /// Darner's MOUSE AND KEYBOARD: `enabled` in `controls.ini`, at once.
     Mnk,
+    /// Optional local Discord Rich Presence (`crate::presence`): on/off in `menu_style.ini`,
+    /// applied at once through the reset/re-enable-safe presence controller. Off by default;
+    /// needs a manually configured custom app ID and bundles no official app ID.
+    Presence,
     /// One of Darner's KEY BINDINGS: a control of `mouse::CONTROLS`; Enter,
     /// then a key or mouse button puts it on it.
     Bind(usize),
@@ -441,6 +445,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         // What the menu does (profiles, export, preload, save...) is on the action bar under
         // every tab ([`entries`]), not here.
         &[
+            ("look.section.presence", &["*presence"]),
             ("look.section.menu", &["*benchmark", "*see", "*text", "+menu_layout", "+menu_graphs"]),
             ("look.section.folders", &["*home_folder", "*cache_folder", "*zip_logs"]),
             ("look.section.shaders", &["+preload_workers"]),
@@ -1087,6 +1092,9 @@ fn tabs(s: &State) -> Vec<Tab> {
                             if k == "*text" {
                                 return Some(Item::Text);
                             }
+                            if k == "*presence" {
+                                return Some(Item::Presence);
+                            }
                             if k == "*fetch" {
                                 return lacks(s).map(|files| Item::Restart(files.restart()));
                             }
@@ -1374,6 +1382,7 @@ fn label_of(s: &State, item: Item) -> String {
         Item::Console => t("look.console.label").to_owned(),
         Item::KeyboardDriving => t("controls.keyboard_driving.label").to_owned(),
         Item::Mnk => t("look.mnk.label").to_owned(),
+        Item::Presence => t("look.presence.label").to_owned(),
         Item::Profile => t("look.profile.label").to_owned(),
         Item::ResetControls => t("look.reset_controls.label").to_owned(),
         Item::PadFind => t("look.padbind.find.label").to_owned(),
@@ -2053,6 +2062,7 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
             Some((choices.len(), super::tools::folder_at(cache, &choices)))
         }
         Item::Mnk if mnk_fixed().is_none() => Some((2, usize::from(mouse::live_enabled()))),
+        Item::Presence => Some((2, usize::from(presence_setting(s)))),
         Item::Profile => Some((mouse::Profile::ALL.len(), profile_index())),
         Item::PadBind(i) => Some((bindings::ACTIONS.len(), pad_action_index(i))),
         _ => None,
@@ -2115,6 +2125,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::Mnk => set_mnk(s, to != 0),
+        Item::Presence => set_presence(s, to != 0),
         Item::Profile => set_profile(s, to),
         Item::PadBind(i) => set_pad_binding(s, i, to),
         Item::PadFind
@@ -2151,6 +2162,64 @@ fn set_mnk(s: &mut State, on: bool) {
     match mouse::set_live_enabled(on) {
         Ok(path) => tracing::info!("settings       menu: mouse and keyboard -> {} ({})", if on { "on" } else { "off" }, path.display()),
         Err(e) => s.menu.note = Some(crate::panels::f1::base::core::i18n::format("look.mnk.not_saved", &[&e])),
+    }
+}
+
+/// The persisted Discord Rich Presence opt-in (`menu_style.ini` `discord_presence`), off by
+/// default. Parsed like the presence resolver (trimmed, case-insensitive, inline `#`/`;`
+/// comments ignored) so F10 and startup agree on the same key/file.
+fn presence_setting(s: &State) -> bool {
+    menu::value(s, crate::presence::OPT_IN_KEY).is_some_and(|text| {
+        let value = text.split(['#', ';']).next().unwrap_or("").trim();
+        matches!(value.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+    })
+}
+
+/// Localized note key for the outcome of an explicit F10 enable attempt.
+fn presence_outcome_key(outcome: crate::presence::PresenceEnableOutcome) -> &'static str {
+    use crate::presence::{DormantReason, PresenceEnableOutcome};
+    match outcome {
+        PresenceEnableOutcome::Started | PresenceEnableOutcome::AlreadyActive => "look.presence.note.started",
+        PresenceEnableOutcome::Dormant(DormantReason::MissingAppId) => "look.presence.note.missing_id",
+        PresenceEnableOutcome::Dormant(DormantReason::InvalidAppId) => "look.presence.note.invalid_id",
+        PresenceEnableOutcome::Dormant(DormantReason::InvalidOptIn) | PresenceEnableOutcome::Disabled => "look.presence.note.disabled",
+        PresenceEnableOutcome::Busy => "look.presence.note.busy",
+        PresenceEnableOutcome::Failed => "look.presence.note.failed",
+    }
+}
+
+/// Current help note for an On row: reads the same resolver as startup so missing/invalid
+/// IDs, environment overrides and configured custom IDs are reported honestly.
+fn presence_status_note(path: &std::path::Path) -> String {
+    use crate::presence::{DormantReason, PresenceGate};
+    match crate::presence::resolve_gate_from_path(path) {
+        PresenceGate::Ready(_) => t("look.presence.note.configured").to_owned(),
+        PresenceGate::Disabled => t("look.presence.note.disabled").to_owned(),
+        PresenceGate::Dormant(DormantReason::MissingAppId) => t("look.presence.note.missing_id").to_owned(),
+        PresenceGate::Dormant(DormantReason::InvalidAppId) => t("look.presence.note.invalid_id").to_owned(),
+        PresenceGate::Dormant(DormantReason::InvalidOptIn) => t("look.presence.note.disabled").to_owned(),
+    }
+}
+
+/// Discord Rich Presence set from the F10 row: persists `discord_presence = on/off` in
+/// `menu_style.ini` through `menu::set_value` (atomic write via the existing menu path) and
+/// applies at once. On calls the reset/re-enable-safe `presence::enable`; missing/invalid
+/// app IDs stay dormant without a transport/thread and the note says why. Off calls
+/// `presence::opt_out` (clears/stops) and stays off at later starts. Only explicit user row
+/// changes call these; nothing runs per frame.
+fn set_presence(s: &mut State, on: bool) {
+    if on == presence_setting(s) {
+        return;
+    }
+    menu::set_value(s, crate::presence::OPT_IN_KEY, Some(if on { "on" } else { "off" }));
+    if on {
+        let outcome = crate::presence::enable(&s.path);
+        s.menu.note = Some(t(presence_outcome_key(outcome)).to_owned());
+        tracing::info!("settings       menu: discord presence -> on ({outcome:?}) ({})", s.path.display());
+    } else {
+        crate::presence::opt_out();
+        s.menu.note = Some(t("look.presence.note.off").to_owned());
+        tracing::info!("settings       menu: discord presence -> off ({})", s.path.display());
     }
 }
 
@@ -2934,6 +3003,13 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 // Off by default: the mouse is not captured unless it is on.
                 None => set_mnk(s, act & RESET == 0 && !mouse::live_enabled()),
             },
+            Some(Item::Presence) => {
+                let now = presence_setting(s);
+                let to = if act & RESET != 0 { false } else { !now };
+                if to != now {
+                    set_presence(s, to);
+                }
+            }
             Some(Item::Profile) => {
                 let n = mouse::Profile::ALL.len();
                 let now = profile_index();
@@ -3252,6 +3328,17 @@ fn view(s: &State) -> View {
                         pending: false,
                     }
                 }
+                Item::Presence => {
+                    let on = presence_setting(s);
+                    Line::Row {
+                        label: t("look.presence.label").to_owned(),
+                        value: t(if on { "menu.choice.on" } else { "menu.choice.off" }).to_owned(),
+                        values: vec![t("menu.choice.off").to_owned(), t("menu.choice.on").to_owned()],
+                        control: Control::Switch(on),
+                        dim: false,
+                        pending: false,
+                    }
+                }
                 Item::Profile => {
                     let values: Vec<String> = mouse::Profile::ALL.iter().map(|&p| profile_name(p).to_owned()).collect();
                     Line::Row {
@@ -3548,6 +3635,16 @@ fn view(s: &State) -> View {
                 t("look.mnk.about").to_owned(),
                 vec![(t("menu.choice.off").to_owned(), !on), (t("menu.choice.on").to_owned(), on)],
                 notes,
+            )
+        }
+        Some(Item::Presence) => {
+            let on = presence_setting(s);
+            let status = if on { presence_status_note(&s.path) } else { t("look.presence.note.off").to_owned() };
+            (
+                t("look.presence.label").to_owned(),
+                t("look.presence.about").to_owned(),
+                vec![(t("menu.choice.off").to_owned(), !on), (t("menu.choice.on").to_owned(), on)],
+                vec![status],
             )
         }
         Some(Item::Profile) => (
@@ -4521,6 +4618,101 @@ pub(super) fn trainer_choice_ui_probe(s: &mut State) -> TrainerChoiceProbe {
     };
     let tags = view.tags.get(picked).cloned().unwrap_or_default().into_iter().map(|(word, _)| word).collect();
     TrainerChoiceProbe { values, label, value, choices, tags, help_title: view.help_title, help_text: view.help_text, notes: view.notes }
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct PresenceUiProbe {
+    pub tab: usize,
+    pub row: usize,
+    pub selected: bool,
+    pub values: (usize, usize),
+    pub label: String,
+    pub value: String,
+    pub choices: Vec<String>,
+    pub help_title: String,
+    pub help_text: String,
+    pub notes: Vec<String>,
+}
+
+/// Test seam: select the F10 Discord Rich Presence row on its real tab (Tools, or the simple
+/// Advanced page where Tools sections merge), returning its `(tab, row)` place.
+#[cfg(test)]
+pub(super) fn presence_ui_select(s: &mut State) -> Option<(usize, usize)> {
+    let tabs = tabs(s);
+    let (tab, row) = tabs.iter().enumerate().find_map(|(ti, page)| rows(page).iter().position(|&item| item == Item::Presence).map(|ri| (ti, ri)))?;
+    s.menu.look.expert = false;
+    s.menu.look.tab = tab;
+    s.menu.look.row.resize(tab + 1, 0);
+    s.menu.look.row[tab] = row;
+    s.menu.look.bar = None;
+    s.menu.look.shortcut = None;
+    s.menu.look.search = None;
+    s.menu.look.choosing = None;
+    s.menu.look.editing = false;
+    s.menu.look.ask_reset = false;
+    s.menu.look.ask_tempt = false;
+    s.menu.look.open = None;
+    s.menu.look.top = None;
+    Some((tab, row))
+}
+
+/// Test seam: what the real view currently shows for the presence row / selected row.
+#[cfg(test)]
+pub(super) fn presence_ui_snapshot(s: &State) -> PresenceUiProbe {
+    let tabs = tabs(s);
+    let tab = s.menu.look.tab.min(tabs.len().saturating_sub(1));
+    let list = rows(&tabs[tab]);
+    let row = s.menu.look.row.get(tab).copied().unwrap_or(0).min(list.len().saturating_sub(1));
+    let selected = matches!(list.get(row), Some(Item::Presence));
+    let values = values_of(s, &Item::Presence).unwrap_or((0, 0));
+    let view = view(s);
+    let picked = view.picked;
+    let (label, value, choices) = match view.lines.get(picked) {
+        Some(Line::Row { label, value, values, .. }) => (label.clone(), value.clone(), values.clone()),
+        _ => (String::new(), String::new(), Vec::new()),
+    };
+    PresenceUiProbe {
+        tab,
+        row,
+        selected,
+        values,
+        label,
+        value,
+        choices,
+        help_title: view.help_title,
+        help_text: view.help_text,
+        notes: view.notes,
+    }
+}
+
+/// Test seam: select the presence row and return what the real view shows.
+#[cfg(test)]
+pub(super) fn presence_ui_probe(s: &mut State) -> PresenceUiProbe {
+    presence_ui_select(s).expect("Discord Rich Presence row is present");
+    presence_ui_snapshot(s)
+}
+
+#[cfg(test)]
+mod presence_tests {
+    use super::*;
+
+    #[test]
+    fn presence_outcomes_map_to_explicit_localized_notes() {
+        use crate::presence::{DormantReason, PresenceEnableOutcome as O};
+        for (outcome, key) in [
+            (O::Started, "look.presence.note.started"),
+            (O::AlreadyActive, "look.presence.note.started"),
+            (O::Dormant(DormantReason::MissingAppId), "look.presence.note.missing_id"),
+            (O::Dormant(DormantReason::InvalidAppId), "look.presence.note.invalid_id"),
+            (O::Dormant(DormantReason::InvalidOptIn), "look.presence.note.disabled"),
+            (O::Disabled, "look.presence.note.disabled"),
+            (O::Busy, "look.presence.note.busy"),
+            (O::Failed, "look.presence.note.failed"),
+        ] {
+            assert_eq!(presence_outcome_key(outcome), key, "{outcome:?}");
+        }
+    }
 }
 
 #[cfg(test)]

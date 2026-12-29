@@ -37,8 +37,9 @@
 //! single in-process worker thread is spawned, only after valid opt-in; it warns once when
 //! Discord is unavailable, backs off with bounded retries, and stops/clears with bounded
 //! waits. `crate::start` starts it at game-session start; `crate::system::ending` clears it
-//! on a clean exit/session ending. [`opt_out`] clears and stops it for a future runtime
-//! toggle (F10 UI/localization are a follow-up slice).
+//! on a clean exit/session ending. [`enable`] and [`opt_out`] are the hooks the F10 row uses
+//! for runtime enable/disable (enable re-reads config and reuses the reset/re-enable-safe
+//! controller; opt_out clears/stops and remains re-enableable).
 //!
 //! Responses are parsed as bounded structured JSON with opcode and command/nonce checks;
 //! substring matching is never used. A handshake/connect timeout is a failure. A
@@ -104,6 +105,19 @@ pub enum PresenceGate {
     Dormant(DormantReason),
     /// Explicit opt-in plus a valid configured app ID.
     Ready(PresenceConfig),
+}
+
+/// Outcome of an explicit enable/start attempt, for callers such as the F10 row that
+/// need to show honest status without inspecting logs. `Disabled`/`Dormant`/`Busy`/`Failed`
+/// never create a worker or transport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresenceEnableOutcome {
+    Disabled,
+    Dormant(DormantReason),
+    Started,
+    AlreadyActive,
+    Busy,
+    Failed,
 }
 
 /// True for a 17-20 digit ASCII decimal ID with no leading zero that fits in a Discord
@@ -1484,31 +1498,61 @@ fn warn_dormant(reason: DormantReason) {
 
 static GLOBAL: OnceLock<Mutex<PresenceController>> = OnceLock::new();
 
-/// Starts presence at game-session start, or re-enables it after a previous `stop`/`opt_out`
-/// or a `Disabled`/`Dormant` result (future F10 toggle enable hook). While a session is
-/// active it is idempotent and returns without reading the configuration again or creating a
-/// second worker/transport. With no active session it re-reads the current opt-in
-/// configuration and uses a fresh session start timestamp for any new session; disabled or
-/// dormant configuration still refuses to start and never creates a transport/thread. If a
-/// timed-out stop left a worker still exiting, no second worker is created until it has
-/// exited (a later call reaps it and may start). Never blocks startup on Discord and never
-/// fails the game.
-pub fn start(settings_path: &Path) {
+/// The transport factory used by the process-wide enable/start path. Production uses the local
+/// Discord named pipe; in test builds it uses the test-support fake when installed and a
+/// never-connecting stub otherwise, so no test can open a real pipe even by accident.
+#[cfg(not(test))]
+fn make_transport() -> Box<dyn Transport> {
+    Box::new(NamedPipeTransport::new())
+}
+
+#[cfg(test)]
+fn make_transport() -> Box<dyn Transport> {
+    test_support::fake_transport().unwrap_or_else(|| Box::new(test_support::DisabledTransport))
+}
+
+/// Enables presence using the reset/re-enable-safe controller: while a session is active this
+/// is idempotent (`AlreadyActive`, no second worker/transport and no config re-read); otherwise
+/// it re-reads the current opt-in/app-ID configuration and starts a fresh session with a fresh
+/// start timestamp when the gate is `Ready`. Disabled/dormant gates never build a transport or
+/// spawn a worker. A still-exiting retired worker yields `Busy` without creating a duplicate.
+/// Never blocks startup on Discord and never fails the game. The outcome lets F10 show honest
+/// status/help for missing/invalid app IDs, env overrides and busy/failed starts.
+pub fn enable(settings_path: &Path) -> PresenceEnableOutcome {
     let lock = GLOBAL.get_or_init(|| Mutex::new(PresenceController::new()));
     let mut controller = lock.lock().unwrap_or_else(PoisonError::into_inner);
     if controller.is_active() {
-        return;
+        return PresenceEnableOutcome::AlreadyActive;
     }
     let gate = resolve_gate_from_path(settings_path);
-    let outcome = controller.start(gate, || Box::new(NamedPipeTransport::new()), unix_now(), std::process::id(), Timing::default());
+    let outcome = controller.start(gate, make_transport, unix_now(), std::process::id(), Timing::default());
     match outcome {
-        Ok(LaunchOutcome::Disabled) => {}
-        Ok(LaunchOutcome::Dormant(reason)) => warn_dormant(reason),
-        Ok(LaunchOutcome::Started) => tracing::info!("discord presence: enabled (In game + elapsed time only)"),
-        Ok(LaunchOutcome::AlreadyStarted) => {}
-        Ok(LaunchOutcome::Busy) => tracing::debug!("discord presence: previous worker is still stopping; enable skipped"),
-        Err(error) => tracing::warn!("discord presence: not started ({error}); the game continues"),
+        Ok(LaunchOutcome::Disabled) => PresenceEnableOutcome::Disabled,
+        Ok(LaunchOutcome::Dormant(reason)) => {
+            warn_dormant(reason);
+            PresenceEnableOutcome::Dormant(reason)
+        }
+        Ok(LaunchOutcome::Started) => {
+            tracing::info!("discord presence: enabled (In game + elapsed time only)");
+            PresenceEnableOutcome::Started
+        }
+        Ok(LaunchOutcome::AlreadyStarted) => PresenceEnableOutcome::AlreadyActive,
+        Ok(LaunchOutcome::Busy) => {
+            tracing::debug!("discord presence: previous worker is still stopping; enable skipped");
+            PresenceEnableOutcome::Busy
+        }
+        Err(error) => {
+            tracing::warn!("discord presence: not started ({error}); the game continues");
+            PresenceEnableOutcome::Failed
+        }
     }
+}
+
+/// Starts presence at game-session start, or re-enables it after a previous `stop`/`opt_out`
+/// or a `Disabled`/`Dormant` result. Same semantics as [`enable`]; ignores the returned
+/// outcome for existing callers (`start.rs`).
+pub fn start(settings_path: &Path) {
+    let _ = enable(settings_path);
 }
 
 /// Called at session ending. Clean exits clear the activity exactly once; unclean exits
@@ -1522,14 +1566,121 @@ pub fn session_ending(clean: bool) {
     }
 }
 
-/// Clears and stops presence on an explicit opt-out (future F10 toggle disable hook).
-/// Idempotent and NOT terminal: a later [`start`] re-reads the opt-in and may create a fresh
-/// session/worker/transport with a fresh session start timestamp (opt-in gate still applies).
+/// Clears and stops presence on an explicit opt-out (the F10 toggle disable hook).
+/// Idempotent and NOT terminal: a later [`enable`]/[`start`] re-reads the opt-in and may
+/// create a fresh session/worker/transport with a fresh session start timestamp (opt-in gate
+/// still applies).
 pub fn opt_out() {
     let Some(lock) = GLOBAL.get() else { return };
     let stopped = lock.lock().unwrap_or_else(PoisonError::into_inner).opt_out();
     if stopped {
         tracing::info!("discord presence: cleared on opt-out");
+    }
+}
+
+/// Test-only seam for F10 integration tests: lets the real process-wide enable/opt-out
+/// controller run against a fake transport with the same reset/re-enable lifecycle, without
+/// ever constructing the named-pipe transport. Not compiled into production.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    #[derive(Debug, Default)]
+    pub(crate) struct FakeLog {
+        pub connects: usize,
+        pub activities: Vec<String>,
+        pub clears: usize,
+        pub closes: usize,
+        online: bool,
+    }
+
+    type Shared = Arc<Mutex<FakeLog>>;
+
+    struct FakeTransport {
+        log: Shared,
+    }
+
+    impl Transport for FakeTransport {
+        fn connect(&mut self, _app_id: &str) -> io::Result<()> {
+            let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+            log.connects += 1;
+            log.online = true;
+            Ok(())
+        }
+
+        fn send_activity(&mut self, activity_command_json: &str) -> io::Result<SendActivityResult> {
+            let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+            if !log.online {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"));
+            }
+            log.activities.push(activity_command_json.to_owned());
+            Ok(SendActivityResult::Acked)
+        }
+
+        fn poll_event(&mut self) -> io::Result<Option<TransportEvent>> {
+            let log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+            if log.online { Ok(None) } else { Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed")) }
+        }
+
+        fn clear(&mut self) -> io::Result<()> {
+            self.log.lock().unwrap_or_else(PoisonError::into_inner).clears += 1;
+            Ok(())
+        }
+
+        fn close(&mut self) {
+            let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+            log.closes += 1;
+            log.online = false;
+        }
+    }
+
+    /// Never-connecting fallback for test builds when no fake is installed: no OS calls.
+    pub(super) struct DisabledTransport;
+
+    impl Transport for DisabledTransport {
+        fn connect(&mut self, _app_id: &str) -> io::Result<()> {
+            Err(io::Error::new(io::ErrorKind::NotFound, "test transport disabled"))
+        }
+        fn send_activity(&mut self, _activity_command_json: &str) -> io::Result<SendActivityResult> {
+            Err(io::Error::new(io::ErrorKind::NotConnected, "test transport disabled"))
+        }
+        fn poll_event(&mut self) -> io::Result<Option<TransportEvent>> {
+            Ok(None)
+        }
+        fn clear(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+        fn close(&mut self) {}
+    }
+
+    static FAKE: Mutex<Option<Shared>> = Mutex::new(None);
+
+    pub(super) fn fake_transport() -> Option<Box<dyn Transport>> {
+        FAKE.lock().unwrap_or_else(PoisonError::into_inner).clone().map(|log| Box::new(FakeTransport { log }) as Box<dyn Transport>)
+    }
+
+    /// Stops any process-wide presence session and returns the controller to a fresh state.
+    pub(crate) fn reset_global() {
+        if let Some(lock) = GLOBAL.get() {
+            let mut controller = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = controller.stop(false);
+            *controller = PresenceController::new();
+        }
+    }
+
+    /// Installs a fake transport for the process-wide enable path and returns its log.
+    /// Call [`cleanup`] when done so no session/worker outlives the test.
+    pub(crate) fn install_fake() -> Shared {
+        reset_global();
+        let log: Shared = Arc::new(Mutex::new(FakeLog::default()));
+        *FAKE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&log));
+        log
+    }
+
+    /// Stops the process-wide session, clears the fake transport and resets the controller.
+    pub(crate) fn cleanup() {
+        reset_global();
+        *FAKE.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
