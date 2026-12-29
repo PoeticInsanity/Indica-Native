@@ -22,7 +22,7 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
 
-use crate::preload_ui::{STEPS_DONE, step_line};
+use crate::preload_ui::{FAILED, STEPS_DONE, step_line};
 
 /// Says for which card, driver, runtime and programs everything was made.
 const DONE: &str = "prepared.txt";
@@ -98,13 +98,36 @@ impl Job {
         all.map(|list| std::fs::metadata(list).map_or(0, |m| m.len()))
     }
 
-    /// Whether anybody knows what the engine creates. (A list begins with eight bytes that say what it is.)
+    /// Whether anybody knows what the engine creates: one of the known list files starts with
+    /// `VICPSOS1` and holds at least one readable pipeline. A header alone or another large file does not count.
     pub(super) fn has_list(&self) -> bool {
-        self.lists().any(|bytes| bytes > 8)
+        use std::io::Read;
+        let known = [self.folder().join(super::making::LIST)].into_iter().chain(LISTS.map(|list| self.cache.join(list)));
+        known.into_iter().any(|path| {
+            let Ok(mut file) = std::fs::File::open(path) else { return false };
+            let Ok(len) = file.metadata().map(|m| m.len()) else { return false };
+            if len <= 12 {
+                return false;
+            }
+            let mut head = [0u8; 12];
+            if file.read_exact(&mut head).is_err() || &head[..8] != crate::pipeline_list_format::TAG {
+                return false;
+            }
+            let claimed = u64::from(u32::from_le_bytes(head[8..12].try_into().expect("four bytes")));
+            // No pipeline record is near this large; do not allocate a corrupt claim.
+            if claimed == 0 || claimed > len - 12 || claimed > 16 << 20 {
+                return false;
+            }
+            let mut record = vec![0u8; claimed as usize];
+            file.read_exact(&mut record).is_ok() && crate::pipeline_list_format::Record::read(&record).is_some()
+        })
     }
 
     /// (Somebody may have emptied the cache since. The game's program looks closer by itself.)
     pub(super) fn is_done(&self) -> bool {
+        if !self.has_list() {
+            return false;
+        }
         let note = std::fs::read_to_string(self.folder().join(DONE)).unwrap_or_default();
         let known = note.trim().split_once(' ').filter(|(of, _)| *of == name(&self.card, self.folder())).and_then(|(_, bytes)| bytes.parse::<u64>().ok());
         known.is_some_and(|bytes| self.lists().sum::<u64>() <= bytes + LITTLE)
@@ -117,21 +140,28 @@ impl Job {
         Some(format!("that takes {} on the disk of {}, and {} are free", super::gigabytes(ROOM), self.cache.display(), super::gigabytes(free)))
     }
 
-    /// `darner native-prepare`. Without a list of pipelines it has done its work when what needs none is made (`native/`'s `prepare.rs`); that is not
-    /// everything, so nothing is written down of it.
+    /// `darner native-prepare`. Without a list of pipelines what needs none is made (`native/`'s `prepare.rs`); that is not the whole
+    /// preparation, so it is reported incomplete, never as `STEPS_DONE`, and nothing is written down of it.
     pub(super) fn before_play(&self) -> Result<i32> {
-        let (first, last) = (!self.has_list(), std::cell::Cell::new(Far::default()));
+        let had_list = self.has_list();
         let whole = self.compile(0, &|far| {
-            last.set(far);
             let Far { missing, made, work, done, .. } = far;
             println!("{}", step_line(1, 1, "preload.step.build", (done.into(), work.into()), (missing > 0).then_some((made.into(), missing.into()))));
             true
         })?;
-        let over = whole || first && last.get().all_made();
-        if over {
+        let has_list = had_list && self.has_list();
+        if whole && has_list {
             println!("{STEPS_DONE}");
+            Ok(0)
+        } else {
+            let why = if has_list {
+                "not every pipeline could be made before play"
+            } else {
+                "no list of pipelines yet: only the compute programs were made before play; the rest waits for the next start"
+            };
+            println!("{FAILED}{why}");
+            Ok(NOT_ALL)
         }
-        Ok(if over { 0 } else { NOT_ALL })
     }
 
     /// N2: the background `native-later` job is retired. Preparation never
@@ -162,6 +192,8 @@ impl Job {
             None => super::label::says(&self.program),
         };
         let whole = came.map_err(|e| why().map_or(e, |why| anyhow::anyhow!("the program that makes the pipelines cannot start: {why}")))?;
+        // Without a list (or if it vanished while compiling) the compiler made only the compute programs: not the whole preparation.
+        let whole = whole && self.has_list();
         if whole {
             super::put(&self.folder().join(DONE), of.as_bytes())?;
         }
@@ -190,13 +222,6 @@ struct Far {
     made: u32,
     work: u32,
     done: u32,
-}
-
-impl Far {
-    /// It has looked, and all it found missing is done.
-    fn all_made(self) -> bool {
-        self.looked > 0 && self.made == self.missing
-    }
 }
 
 /// The page as `native/`'s `render/prepare.rs` has it: both have to be the same.
@@ -380,6 +405,21 @@ mod tests {
         Job { program: at.join("native/darner.exe"), threads: 9, log: None, card: "card one".into(), cache: at.join("cache") }
     }
 
+    /// A valid `VICPSOS1` list of one compute-program pipeline per hash (a single record per hash).
+    fn pipeline_list_bytes(hashes: &[u64]) -> Vec<u8> {
+        let mut bytes = b"VICPSOS1".to_vec();
+        for &hash in hashes {
+            let record = [&[1u8, 5][..], &hash.to_le_bytes(), &[0]].concat();
+            bytes.extend((record.len() as u32).to_le_bytes());
+            bytes.extend(record);
+        }
+        bytes
+    }
+
+    fn write_list(path: &Path, hashes: &[u64]) {
+        std::fs::write(path, pipeline_list_bytes(hashes)).unwrap();
+    }
+
     #[test]
     fn a_job_comes_through_the_command_line() {
         for log in [None, Some(PathBuf::from("C:/logs/a b.log"))] {
@@ -394,23 +434,51 @@ mod tests {
     fn done_is_for_this_card_and_these_files_and_an_empty_cache_is_not() {
         let at = Scratch::new("done");
         let (job, folder) = (job(&at.0), at.0.join("native"));
+        let cache = at.0.join("cache");
+        let list = cache.join(LISTS[0]);
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::create_dir_all(at.0.join("cache/pipelines/pc")).unwrap();
-        assert!(!job.has_list());
-        std::fs::write(at.0.join("cache").join(LISTS[0]), b"VICPSOS1").unwrap();
-        assert!(!job.has_list());
-        std::fs::write(at.0.join("cache").join(LISTS[0]), b"VICPSOS1 and more").unwrap();
+        std::fs::create_dir_all(cache.join("pipelines/pc")).unwrap();
+        assert!(!job.has_list() && !job.is_done());
+        // A header alone, text that only starts like a list, or another large file does not count.
+        for invalid in [&b"VICPSOS1"[..], b"VICPSOS1 and more", b"anything else at all"] {
+            std::fs::write(&list, invalid).unwrap();
+            assert!(!job.has_list() && !job.is_done(), "{}", String::from_utf8_lossy(invalid));
+        }
+        write_list(&list, &[7]);
+        let bytes = std::fs::metadata(&list).unwrap().len();
         assert!(job.has_list());
-        std::fs::write(folder.join(DONE), format!("{} 17", name("card one", &folder))).unwrap();
-        assert!(!job.is_done());
-        std::fs::write(at.0.join("cache/pipelines/pc/pipelines.list"), b"x").unwrap();
+        std::fs::write(folder.join(DONE), format!("{} {bytes}", name("card two", &folder))).unwrap();
+        assert!(!job.is_done(), "no pipelines.list and another card's marker");
+        std::fs::write(cache.join("pipelines/pc/pipelines.list"), b"x").unwrap();
+        assert!(!job.is_done(), "marker is for another card");
+        std::fs::write(folder.join(DONE), format!("{} {bytes}", name("card one", &folder))).unwrap();
         assert!(job.is_done());
+        // A stale marker never makes an invalid or removed list done, even with pipelines.list there.
+        std::fs::write(&list, b"VICPSOS1 and more").unwrap();
+        assert!(!job.has_list() && !job.is_done());
+        std::fs::remove_file(&list).unwrap();
+        assert!(!job.has_list() && !job.is_done());
+        // The other known list place (the native folder's `render.pipelines`) counts the same way.
+        let native_list = folder.join(super::super::making::LIST);
+        write_list(&native_list, &[7]);
+        let bytes = std::fs::metadata(&native_list).unwrap().len();
+        std::fs::write(folder.join(DONE), format!("{} {bytes}", name("card one", &folder))).unwrap();
+        assert!(job.has_list() && job.is_done());
+        std::fs::remove_file(&native_list).unwrap();
+        std::fs::write(folder.join(DONE), format!("{} {bytes}", name("card one", &folder))).unwrap();
+        assert!(!job.is_done(), "the marker alone is not done");
         // A session that met a few more changes nothing; the first one, which met them all, does.
-        std::fs::write(at.0.join("cache").join(LISTS[0]), vec![0; 100 << 10]).unwrap();
-        assert!(job.is_done());
-        std::fs::write(at.0.join("cache").join(LISTS[0]), vec![0; 1 << 20]).unwrap();
-        assert!(!job.is_done());
-        std::fs::write(at.0.join("cache").join(LISTS[0]), b"VICPSOS1 and more").unwrap();
+        write_list(&list, &[7]);
+        let base = pipeline_list_bytes(&[7]);
+        let mut padded = base.clone();
+        padded.extend(vec![0; 100 << 10]);
+        std::fs::write(&list, &padded).unwrap();
+        assert!(job.has_list() && job.is_done());
+        let mut padded = base.clone();
+        padded.extend(vec![0; 1 << 20]);
+        std::fs::write(&list, &padded).unwrap();
+        assert!(job.has_list() && !job.is_done());
+        write_list(&list, &[7]);
         assert!(!Job { card: "card two".into(), ..job }.is_done());
         let before = name("card", &folder);
         assert_eq!(before, name("card", &folder));
@@ -450,12 +518,22 @@ mod tests {
         sheet.whole.store(1, Ordering::Release);
     }
 
+    /// A stand-in process that exits 0 without touching the shared sheet: never a full preparation.
     #[test]
-    fn a_start_without_a_list_is_through_when_all_it_found_is_made() {
-        let far = |looked, missing, made| Far { looked, missing, made, ..Far::default() };
-        assert!(far(9, 9, 9).all_made() && far(9, 0, 0).all_made());
-        // Broken off, or ended before it had looked.
-        assert!(!far(9, 9, 8).all_made() && !far(0, 0, 0).all_made());
+    fn a_job_that_ends_without_whole_is_not_done_even_with_a_list() {
+        let at = Scratch::new("no-whole");
+        let folder = at.0.join("native");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(at.0.join("cache/pipelines/pc")).unwrap();
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/hostname.exe");
+        std::fs::copy(&system, folder.join("darner.exe")).unwrap();
+        let job = job(&at.0);
+        assert_eq!(job.before_play().unwrap(), NOT_ALL);
+        assert!(!folder.join(DONE).exists() && !job.is_done());
+        write_list(&at.0.join("cache").join(LISTS[0]), &[7]);
+        assert!(job.has_list());
+        assert_eq!(job.before_play().unwrap(), NOT_ALL);
+        assert!(!folder.join(DONE).exists() && !job.is_done());
     }
 
     #[test]

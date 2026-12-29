@@ -150,6 +150,7 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
     let named = |what: &str| log.map(|log| log.with_file_name(format!("{}-{what}.log", log.file_stem().unwrap_or_default().to_string_lossy())));
     let job = prepare::Job { program: program.clone(), threads, log: named("native-pipelines"), card, cache: config.cache_dir.clone() };
     // (Closed a moment ago, it is still there for a little. All that is done before play would be left out.)
+    let mut list_error: Option<String> = None;
     let renew = gone(&program, CLOSING)
         || match still::ask(&program, parts::outdated(folder, parts::PARTS)) {
             still::Then::Renew => true,
@@ -179,7 +180,7 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
         // No automatic SDK offer, prompt or download starts here (N2).
         // Only the isolated root's cache is used; legacy carry-over lists are retired.
         let from = crate::pipeline_list::lists_in(&config.cache_dir.join("pipelines"));
-        list(folder, game, &from);
+        list_error = list(folder, game, &from);
         if !make(game, folder, &made_for, &job)? {
             return Ok(());
         }
@@ -246,7 +247,8 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
         let first = !job.has_list();
         deferred = first;
         if first {
-            println!("native         no list of the game's pipelines yet: those of compute are made before play, the rest at the next start; this first session may stutter");
+            let why = list_error.as_deref().map(|why| format!(" ({why})")).unwrap_or_default();
+            println!("native         no list of the game's pipelines yet: those of compute are made before play, the rest at the next start; this first session may stutter{why}");
         }
         if let Some(why) = job.no_room() {
             println!("native         pipelines are not made before play: {why}");
@@ -255,12 +257,20 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
             let mut other = job.command("native-prepare")?;
             around(&mut other)?;
             match preload_ui::show(other, &PREPARING) {
-                Outcome::Finished(Ok(ended)) if ended.success() => deferred = first,
                 Outcome::Finished(ended) => {
-                    let why = preload_ui::why().unwrap_or_else(|| ended.map_or_else(|e| e.to_string(), |ended| ended.to_string()));
-                    println!("native         not every pipeline was made before play: {why}");
-                    skipped = format!("not all were made: {why}");
-                    deferred = true;
+                    let finished = preload_ui::finished();
+                    if completed(&ended, finished) {
+                        deferred = first;
+                    } else {
+                        let why = preload_ui::why().unwrap_or_else(|| match &ended {
+                            Ok(status) if status.success() => "the work ended before its last line".to_owned(),
+                            Ok(status) => status.to_string(),
+                            Err(error) => error.to_string(),
+                        });
+                        println!("native         not every pipeline was made before play: {why}");
+                        skipped = format!("not all were made: {why}");
+                        deferred = true;
+                    }
                 }
                 Outcome::PlayNow => {
                     deferred = true;
@@ -580,13 +590,25 @@ pub(crate) fn given_list() -> Result<Option<Vec<u8>>> {
 }
 
 /// Has the list of pipelines made from the one this program carries and those of earlier runs. (That it cannot be is no reason for anything: the program
-/// does without.)
-fn list(folder: &Path, game: &Path, from: &[PathBuf]) {
+/// does without.) Returns the reason when making it failed, so the start can say why preparation fell back to no list.
+fn list(folder: &Path, game: &Path, from: &[PathBuf]) -> Option<String> {
     match making::list(folder, game, from, parts::GIVEN.as_ref()) {
-        Ok(None) => {}
-        Ok(Some(what)) => println!("native         made {}: {what}", making::LIST),
-        Err(why) => println!("native         no list of pipelines: {why:#}"),
+        Ok(None) => None,
+        Ok(Some(what)) => {
+            println!("native         made {}: {what}", making::LIST);
+            None
+        }
+        Err(why) => {
+            let why = format!("{why:#}");
+            println!("native         no list of pipelines: {why}");
+            Some(why)
+        }
     }
+}
+
+/// Whether a preparation or make process exited successfully and printed its `steps done` line.
+fn completed(status: &std::io::Result<std::process::ExitStatus>, finished: bool) -> bool {
+    finished && status.as_ref().is_ok_and(|ended| ended.success())
 }
 
 /// Has the files made that are missing or of another version, in a process of its own, with the window. Whether they are there now: the player may have
@@ -600,13 +622,24 @@ fn make(game: &Path, folder: &Path, build: &str, job: &prepare::Job) -> Result<b
     println!("native         made from the game's files now: {}", missing.iter().map(|step| step.file).collect::<Vec<_>>().join(", "));
     let mut other = Command::new(std::env::current_exe()?);
     other.arg("native-make").args([game, folder]).arg(build);
-    Ok(match preload_ui::show(other, if job.has_list() { &MAKING_KNOWN } else { &MAKING_FIRST }) {
-        Outcome::Finished(Ok(ended)) if ended.success() => true,
+    match preload_ui::show(other, if job.has_list() { &MAKING_KNOWN } else { &MAKING_FIRST }) {
         Outcome::Finished(ended) => {
-            bail!("the files were not made: {}", preload_ui::why().unwrap_or_else(|| ended.map_or_else(|e| e.to_string(), |ended| ended.to_string())))
+            let finished = preload_ui::finished();
+            let left: Vec<&str> = making::missing(folder, build, &making::STEPS).iter().map(|step| step.file).collect();
+            if completed(&ended, finished) && left.is_empty() {
+                Ok(true)
+            } else {
+                let why = preload_ui::why().unwrap_or_else(|| match &ended {
+                    Ok(status) if status.success() && !finished => "the work ended before its last line".to_owned(),
+                    Ok(status) if status.success() => format!("still missing {}", left.join(", ")),
+                    Ok(status) => status.to_string(),
+                    Err(error) => error.to_string(),
+                });
+                bail!("the files were not made: {why}")
+            }
         }
-        Outcome::PlayNow | Outcome::Quit => false,
-    })
+        Outcome::PlayNow | Outcome::Quit => Ok(false),
+    }
 }
 
 /// Whether the native program will take the raw forms of the programs behind the reflections: Ray Reconstruction and raw reflections are both on, by the
@@ -929,5 +962,50 @@ mod tests {
         assert!(check < prompt && prompt < supervise && prompt < normal_spawn, "pending check happens before spawning the game");
         // The only normal (no pending) branch spawns directly with no window.
         assert!(source[normal_spawn..].starts_with("let running = run.spawn()"));
+    }
+
+    fn exit(code: u32) -> std::io::Result<std::process::ExitStatus> {
+        use std::os::windows::process::ExitStatusExt;
+        Ok(std::process::ExitStatus::from_raw(code))
+    }
+
+    #[test]
+    fn completion_needs_exit_zero_and_the_workers_last_line() {
+        assert!(completed(&exit(0), true));
+        assert!(!completed(&exit(0), false));
+        assert!(!completed(&exit(3), true));
+        assert!(!completed(&Err(std::io::Error::other("no start")), true));
+    }
+
+    #[test]
+    fn a_list_error_is_reported_and_not_hidden() {
+        let at = Scratch::new("list-error");
+        let folder = at.0.join("native");
+        std::fs::create_dir_all(&folder).unwrap();
+        let game = at.0.join("game.exe");
+        let bad = at.0.join("bad.bin");
+        std::fs::write(&bad, b"not a list of pipelines").unwrap();
+        let problem = list(&folder, &game, &[bad]).expect("a bad list is reported");
+        assert!(problem.contains("bad.bin") && problem.contains("no list of pipelines"), "{problem}");
+        assert!(!folder.join(making::LIST).exists());
+        let good = at.0.join("good.bin");
+        let record = [&[1u8, 5][..], &7u64.to_le_bytes(), &[0]].concat();
+        let mut bytes = b"VICPSOS1".to_vec();
+        bytes.extend((record.len() as u32).to_le_bytes());
+        bytes.extend(record);
+        std::fs::write(&good, bytes).unwrap();
+        assert!(list(&folder, &game, &[good]).is_none());
+        assert!(folder.join(making::LIST).is_file() && folder.join(format!("{}.from", making::LIST)).is_file());
+    }
+
+    #[test]
+    fn make_checks_completion_and_outputs_while_preserving_cancel_semantics() {
+        let source = include_str!("native.rs");
+        let make = &source[source.find("fn make(game: &Path").expect("make function")..];
+        assert!(make.contains("completed(&ended, finished) && left.is_empty()"));
+        assert!(make.contains("Outcome::PlayNow | Outcome::Quit => Ok(false)"));
+        let prepare = &source[source.find("match preload_ui::show(other, &PREPARING)").expect("prepare UI call")..];
+        assert!(prepare.contains("if completed(&ended, finished)"));
+        assert!(source.contains("list_error = list(folder, game, &from)"));
     }
 }

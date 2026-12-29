@@ -98,8 +98,10 @@ struct Progress {
     /// When the count last changed.
     changed: Option<Instant>,
     activity: Activity,
-    /// The work's last line ([`STEPS_DONE`]) was seen.
+    /// The work's last line ([`STEPS_DONE`]) was seen and no failure line came.
     finished: bool,
+    /// A failure line came ([`FAILED`]): the work did not finish, whatever else was printed.
+    failed: bool,
     /// What the step is, as the work says it ([`step_line`]).
     named: Option<Named>,
 }
@@ -113,8 +115,18 @@ struct Named {
 }
 
 impl Progress {
-    const NEW: Progress =
-        Progress { step: 0, done: 0, total: 0, pace: [None; 2], step_since: None, changed: None, activity: Activity::None, finished: false, named: None };
+    const NEW: Progress = Progress {
+        step: 0,
+        done: 0,
+        total: 0,
+        pace: [None; 2],
+        step_since: None,
+        changed: None,
+        activity: Activity::None,
+        finished: false,
+        failed: false,
+        named: None,
+    };
 }
 
 static PROGRESS: Mutex<Progress> = Mutex::new(Progress::NEW);
@@ -201,6 +213,11 @@ pub(crate) fn why() -> Option<String> {
     lock(&WHY).clone()
 }
 
+/// Whether the last work shown printed its last line ([`STEPS_DONE`]) and no failure line since.
+pub(crate) fn finished() -> bool {
+    lock(&PROGRESS).finished
+}
+
 /// The line that says how far the work is: step `step` of `steps`, called `label` (one of [`LABELS`]), `done` of `total` by
 /// what it costs, and the pipelines made of those there are, where it makes some.
 pub(crate) fn step_line(step: usize, steps: usize, label: &str, (done, total): (u64, u64), pipelines: Option<(u64, u64)>) -> String {
@@ -230,7 +247,10 @@ fn note(line: &str, p: &mut Progress) {
         let _ = read_step(step, p);
     } else if let Some(why) = line.strip_prefix(FAILED) {
         *lock(&WHY) = Some(why.to_owned());
-    } else if line == STEPS_DONE {
+        p.finished = false;
+        p.failed = true;
+        p.activity = Activity::None;
+    } else if line == STEPS_DONE && !p.failed {
         p.finished = true;
     }
 }
@@ -1401,6 +1421,25 @@ mod tests {
         let p = after(&[&step_line(1, 1, "preload.step.build", (1, 1), None), STEPS_DONE]);
         assert_eq!(lines(&p, now), ("Done".into(), String::new(), String::new(), String::new()));
         assert_eq!(percent(&p), "100 %");
+    }
+
+    #[test]
+    fn a_failure_line_wins_over_steps_done_and_an_end_alone_is_not_finished() {
+        let now = Instant::now();
+        let step = step_line(1, 1, "preload.step.build", (1, 2), None);
+        let p = after(&[&step, STEPS_DONE]);
+        assert!(p.finished && !p.failed && lines(&p, now).0 == "Done");
+        let p = after(&[&step, STEPS_DONE, "failed: disk full"]);
+        assert!(!p.finished && p.failed);
+        assert_ne!(lines(&p, now).0, "Done");
+        assert!(!stays_open(true, p.finished, false));
+        // A failure line first is not undone by a later last line.
+        let p = after(&["failed: disk full", STEPS_DONE]);
+        assert!(!p.finished && p.failed);
+        // The process ending without the last line is not a finished preload either.
+        let p = after(&[&step]);
+        assert!(!p.finished && !p.failed);
+        assert!(!stays_open(true, p.finished, false));
     }
 
     #[test]
