@@ -19,9 +19,12 @@
 //! engine output size from `render::figures` used at finish when available.
 //!
 //! Default is ON. `DARNER_SESSION_STATS=0|off|false|no` (checked first) or
-//! `session_stats = 0|off|false|no` in `settings.ini` opts out; the env value
-//! wins when recognized, and an absent/unrecognized value leaves the default
-//! ON. The F10 toggle/history page is a later slice.
+//! `session_stats = 0|off|false|no` in `settings.ini` opts out. Canonical
+//! values `on/off`, `true/false`, `1/0`, `yes/no` are accepted
+//! case-insensitively with surrounding whitespace; config lines may carry
+//! `;`/`#` inline comments like the rest of `settings.ini`. The env value
+//! wins when recognized; absent/blank/unrecognized values fall through to
+//! config and then the default ON. The F10 toggle/history page is a later slice.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -132,12 +135,20 @@ fn normalize_resolution(resolution: Option<(u32, u32)>) -> Option<(u32, u32)> {
 
 /// Decides whether recording is enabled. Default is ON. `env_value` and
 /// `config_value` are tested independently (the caller supplies values so the
-/// decision is pure for tests): the env wins when it is a recognized value;
-/// otherwise config is checked; `0/off/false/no` disable and `1/on/true/yes`
-/// enable, and anything absent/blank/unrecognized leaves the default ON.
+/// decision is pure for tests): recognized env wins; otherwise config is
+/// checked; `0/off/false/no` disable and `1/on/true/yes` enable
+/// case-insensitively with whitespace trimmed; absent/blank/unrecognized
+/// values fall through and ultimately leave the default ON. Config strings
+/// may include `;`/`#` inline comments; env strings are trimmed only.
 pub fn enabled_from(env_value: Option<&str>, config_value: Option<&str>) -> bool {
-    let parse = |value: Option<&str>| -> Option<bool> {
-        let value = value?.trim();
+    let parse = |value: Option<&str>, strip_comment: bool| -> Option<bool> {
+        let value = value?;
+        let value = if strip_comment {
+            value.split([';', '#']).next().unwrap_or("")
+        } else {
+            value
+        };
+        let value = value.trim();
         if value.is_empty() {
             return None;
         }
@@ -147,17 +158,21 @@ pub fn enabled_from(env_value: Option<&str>, config_value: Option<&str>) -> bool
             _ => None,
         }
     };
-    parse(env_value).or_else(|| parse(config_value)).unwrap_or(true)
+    parse(env_value, false).or_else(|| parse(config_value, true)).unwrap_or(true)
 }
 
-/// Bounded raw `settings.ini` scan for the future F10 opt-out key. It does not
-/// depend on the settings schema, ignores comments/sections, and returns the
-/// first matching value.
+/// Bounded raw `settings.ini` scan for the future F10 opt-out key. It follows
+/// the existing INI conventions: strips a UTF-8 BOM, skips blank/comment/section
+/// lines, trims key/value, drops `;`/`#` inline comments from values, matches
+/// the key case-insensitively, and lets the last matching entry within the
+/// bounded read win (matching the settings file's last-line update semantics).
 fn config_opt_out_value(settings_path: &Path) -> Option<String> {
-    let file = File::open(settings_path).ok()?;
+    let file = open_read_regular(settings_path).ok()?;
     let mut bytes = Vec::new();
     file.take(MAX_SETTINGS_BYTES).read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let mut found = None;
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') || line.starts_with('[') {
@@ -165,10 +180,11 @@ fn config_opt_out_value(settings_path: &Path) -> Option<String> {
         }
         let Some((key, value)) = line.split_once('=') else { continue };
         if key.trim().eq_ignore_ascii_case(OPT_OUT_KEY) {
-            return Some(value.trim().to_owned());
+            let value = value.split([';', '#']).next().unwrap_or("").trim();
+            found = Some(value.to_owned());
         }
     }
-    None
+    found
 }
 
 fn reset_counters() {
@@ -347,6 +363,9 @@ pub(crate) fn finish(clean: bool) {
 /// Testable finish with optional end-time console/resolution overrides. Takes
 /// and clears the active session before returning, so repeated calls are
 /// no-ops. Returns `Ok(None)` for no active session or zero measured frames.
+/// It may briefly wait (spin/yield) for an in-flight frame update and performs
+/// one bounded synchronous storage write+rename, so it can block on filesystem
+/// I/O; callers on the ending hook treat `Err` as non-fatal (warn and continue).
 pub(crate) fn finish_with(clean: bool, end_console: Option<&str>, end_resolution: Option<(u32, u32)>) -> Result<Option<SessionRecord>, String> {
     let mut guard = STATE.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(session) = guard.take() else {
@@ -380,25 +399,97 @@ pub(crate) fn finish_with(clean: bool, end_console: Option<&str>, end_resolution
     Ok(Some(record))
 }
 
-/// Reads up to 50 valid newest-first summaries from a profile's history file.
-/// Missing/unreadable/corrupt files or malformed lines yield an empty/partial
-/// safe list, never a panic or an error to the caller.
+/// Reads at most [`MAX_SESSIONS`] (50) valid newest-first summaries from a
+/// profile's history file. Missing/unreadable/corrupt/reparse files or
+/// malformed lines yield an empty/partial safe list, never a panic or an error
+/// to the caller. Reading is bounded to [`MAX_STATS_FILE_BYTES`].
 pub fn read_sessions(profile_dir: &Path) -> Vec<SessionRecord> {
-    let Ok(bytes) = read_bounded(&sessions_path(profile_dir)) else {
+    let path = sessions_path(profile_dir);
+    if ensure_regular_or_missing(&path, "session stats file").is_err() {
+        return Vec::new();
+    }
+    let Ok(file) = open_read_regular(&path) else {
         return Vec::new();
     };
+    let mut bytes = Vec::new();
+    if file.take(MAX_STATS_FILE_BYTES).read_to_end(&mut bytes).is_err() {
+        return Vec::new();
+    }
     let mut records: Vec<SessionRecord> = parse_lines(&bytes).into_iter().map(|(record, _)| record).collect();
     records.sort_by_key(|record| (record.started_unix, record.ended_unix));
     records.reverse();
+    records.truncate(MAX_SESSIONS);
     records
 }
 
-fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
-    let file = File::open(path)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_STATS_FILE_BYTES).read_to_end(&mut bytes)?;
-    Ok(bytes)
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+#[cfg(windows)]
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+fn ensure_regular_or_missing(path: &Path, label: &str) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if metadata_is_reparse(&meta) => Err(format!("{label} is a reparse point (symlink/junction): {}", path.display())),
+        Ok(meta) if !meta.is_file() => Err(format!("{label} is not a regular file: {}", path.display())),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("could not inspect {label} {}: {error}", path.display())),
+    }
 }
+
+fn open_read_regular(path: &Path) -> std::io::Result<File> {
+    ensure_regular_or_missing(path, "file").map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidInput, why))?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if metadata_is_reparse(&meta) || !meta.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "opened handle is not a regular non-reparse file"));
+    }
+    Ok(file)
+}
+
+fn open_write_regular(path: &Path) -> std::io::Result<File> {
+    ensure_regular_or_missing(path, "temporary stats file").map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidInput, why))?;
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if metadata_is_reparse(&meta) || !meta.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "opened handle is not a regular non-reparse file"));
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn sync_dir_best_effort(dir: &Path) {
+    if let Ok(file) = File::open(dir) {
+        let _ = file.sync_all();
+    }
+}
+
+#[cfg(windows)]
+fn sync_dir_best_effort(dir: &Path) {
+    use std::os::windows::fs::OpenOptionsExt;
+    if let Ok(file) = OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dir) {
+        // FlushFileBuffers on a directory handle is best-effort and may be
+        // unsupported; ignore failures and make no durability guarantee.
+        let _ = file.sync_all();
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn sync_dir_best_effort(_dir: &Path) {}
 
 fn parse_lines(bytes: &[u8]) -> Vec<(SessionRecord, String)> {
     let mut records = Vec::new();
@@ -420,15 +511,15 @@ fn parse_lines(bytes: &[u8]) -> Vec<(SessionRecord, String)> {
 }
 
 fn load_existing(path: &Path) -> Result<Vec<(SessionRecord, String)>, String> {
-    match File::open(path) {
-        Ok(file) => {
-            let mut bytes = Vec::new();
-            file.take(MAX_STATS_FILE_BYTES).read_to_end(&mut bytes).map_err(|e| format!("could not read {}: {e}", path.display()))?;
-            Ok(parse_lines(&bytes))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(format!("could not read {}: {error}", path.display())),
-    }
+    ensure_regular_or_missing(path, "session stats file")?;
+    let file = match open_read_regular(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("could not open {}: {error}", path.display())),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_STATS_FILE_BYTES).read_to_end(&mut bytes).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+    Ok(parse_lines(&bytes))
 }
 
 fn store_record(profile_dir: &Path, record: &SessionRecord) -> Result<(), String> {
@@ -460,19 +551,20 @@ fn store_record(profile_dir: &Path, record: &SessionRecord) -> Result<(), String
 
 fn atomic_write(dir: &Path, dest: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = dir.join(format!("{SESSIONS_FILE}.tmp"));
+    let mut touched = false;
     let result = (|| -> Result<(), String> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)
-            .map_err(|e| format!("could not create {}: {e}", tmp.display()))?;
+        ensure_regular_or_missing(&tmp, "temporary session stats file")?;
+        touched = true;
+        let mut file = open_write_regular(&tmp).map_err(|e| format!("could not create {}: {e}", tmp.display()))?;
         file.write_all(bytes).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
         file.sync_all().map_err(|e| format!("could not sync {}: {e}", tmp.display()))?;
         drop(file);
-        fs::rename(&tmp, dest).map_err(|e| format!("could not replace {}: {e}", dest.display()))
+        ensure_regular_or_missing(dest, "session stats file")?;
+        fs::rename(&tmp, dest).map_err(|e| format!("could not replace {}: {e}", dest.display()))?;
+        sync_dir_best_effort(dir);
+        Ok(())
     })();
-    if result.is_err() {
+    if result.is_err() && touched {
         let _ = fs::remove_file(&tmp);
     }
     result
@@ -1046,17 +1138,21 @@ mod tests {
         let base = temp_base("config");
 
         assert!(enabled_from(None, None));
-        for off in ["0", "off", "OFF", "false", "no", " false "] {
+        for off in ["0", "off", "OFF", "false", "no", " false ", " OFF "] {
             assert!(!enabled_from(Some(off), None), "env {off:?}");
             assert!(!enabled_from(None, Some(off)), "config {off:?}");
         }
-        for on in ["1", "on", "true", "yes"] {
+        for on in ["1", "on", "ON", "true", "True", "yes", " YES "] {
             assert!(enabled_from(Some(on), Some("off")), "env on {on:?} beats config off");
             assert!(enabled_from(None, Some(on)), "config on {on:?}");
         }
+        assert!(!enabled_from(None, Some(" OFF ; inline ")));
+        assert!(enabled_from(None, Some(" on # inline ")));
         assert!(!enabled_from(Some(""), Some("off")));
         assert!(!enabled_from(Some("unrecognized"), Some("off")));
         assert!(enabled_from(Some("unrecognized"), Some("on")));
+        assert!(enabled_from(None, Some("unrecognized")));
+        assert!(enabled_from(None, Some("  unknown # comment")));
         assert!(!enabled_from(Some("off"), Some("on")));
 
         let settings = base.join("settings.ini");
@@ -1064,7 +1160,23 @@ mod tests {
         assert_eq!(config_opt_out_value(&settings).as_deref(), Some("off"));
         fs::write(&settings, "other = 1\nsession_stats = on\n").unwrap();
         assert_eq!(config_opt_out_value(&settings).as_deref(), Some("on"));
+        fs::write(&settings, "\u{feff}; leading comment\n[general]\n  SESSION_STATS = OFF # inline comment\n").unwrap();
+        assert_eq!(config_opt_out_value(&settings).as_deref(), Some("OFF"));
+        assert!(!enabled_from(None, config_opt_out_value(&settings).as_deref()));
+        fs::write(&settings, "session_stats = Yes ; inline\n").unwrap();
+        assert_eq!(config_opt_out_value(&settings).as_deref(), Some("Yes"));
+        assert!(enabled_from(None, config_opt_out_value(&settings).as_deref()));
+        fs::write(&settings, "session_stats = on\nsession_stats = 0 # last wins\n").unwrap();
+        assert_eq!(config_opt_out_value(&settings).as_deref(), Some("0"));
+        assert!(!enabled_from(None, config_opt_out_value(&settings).as_deref()));
+        fs::write(&settings, "other = 1\nsession_stats = maybe # unrecognized -> default ON\n").unwrap();
+        assert_eq!(config_opt_out_value(&settings).as_deref(), Some("maybe"));
+        assert!(enabled_from(None, config_opt_out_value(&settings).as_deref()));
         assert_eq!(config_opt_out_value(&base.join("missing.ini")), None);
+        let huge = format!("{}session_stats = off\n", "other = 1\n".repeat(7000));
+        assert!(huge.len() > MAX_SETTINGS_BYTES as usize);
+        fs::write(&settings, huge).unwrap();
+        assert_eq!(config_opt_out_value(&settings), None, "bounded scan must not see past its cap");
 
         let bench = profile_dir(&base, "bench");
         assert!(!start_configured(&bench, Some(crate::player::profiles::BENCHMARK), "Xbox Series X", None, None, None));
@@ -1179,6 +1291,12 @@ mod tests {
             }
         }
         fs::write(&path, raw).unwrap();
+        let read_before_compaction = read_sessions(&profile);
+        assert_eq!(read_before_compaction.len(), MAX_SESSIONS);
+        assert_eq!(
+            read_before_compaction.iter().map(|record| record.started_unix).collect::<Vec<_>>(),
+            (11..=60).rev().collect::<Vec<_>>()
+        );
         let newest = fixture_record(61);
         store_record(&profile, &newest).unwrap();
 
@@ -1199,6 +1317,107 @@ mod tests {
         let only = fixture_record(5);
         store_record(&corrupt, &only).unwrap();
         assert_eq!(read_sessions(&corrupt), vec![only]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn read_sessions_is_bounded_and_caps_valid_records_to_newest_50() {
+        let _lock = test_lock();
+        let base = temp_base("read-bounded");
+        let profile = profile_dir(&base, "main");
+        let dir = profile.join(STATS_DIR);
+        fs::create_dir_all(&dir).unwrap();
+        let first = fixture_record(1);
+        let last = fixture_record(2);
+        let mut raw = serialize_record(&first).into_bytes();
+        raw.push(b'\n');
+        raw.extend(std::iter::repeat_n(b'x', MAX_STATS_FILE_BYTES as usize + 1024));
+        raw.push(b'\n');
+        raw.extend_from_slice(serialize_record(&last).as_bytes());
+        raw.push(b'\n');
+        fs::write(dir.join(SESSIONS_FILE), raw).unwrap();
+        let read = read_sessions(&profile);
+        assert_eq!(read, vec![first], "records beyond the bounded read must be ignored");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn non_regular_sessions_and_temp_paths_are_refused() {
+        let _lock = test_lock();
+        let base = temp_base("nonregular");
+        let profile = profile_dir(&base, "main");
+        let dir = profile.join(STATS_DIR);
+        fs::create_dir_all(&dir).unwrap();
+        let record = fixture_record(1);
+
+        fs::create_dir_all(dir.join(SESSIONS_FILE)).unwrap();
+        assert!(read_sessions(&profile).is_empty());
+        let error = store_record(&profile, &record).unwrap_err();
+        assert!(error.contains("not a regular file"), "{error}");
+        assert!(dir.join(SESSIONS_FILE).is_dir(), "foreign directory must not be removed");
+        fs::remove_dir(dir.join(SESSIONS_FILE)).unwrap();
+
+        fs::create_dir_all(dir.join(format!("{SESSIONS_FILE}.tmp"))).unwrap();
+        let error = store_record(&profile, &record).unwrap_err();
+        assert!(error.contains("not a regular file"), "{error}");
+        assert!(dir.join(format!("{SESSIONS_FILE}.tmp")).is_dir(), "foreign temp directory must not be removed");
+        fs::remove_dir(dir.join(format!("{SESSIONS_FILE}.tmp"))).unwrap();
+
+        store_record(&profile, &record).unwrap();
+        assert_eq!(read_sessions(&profile), vec![record]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    fn try_junction(link: &Path, target: &Path) -> bool {
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_junction_sessions_and_temp_paths_are_refused_without_outside_writes() {
+        let _lock = test_lock();
+        let base = temp_base("junction");
+        let profile = profile_dir(&base, "main");
+        let dir = profile.join(STATS_DIR);
+        fs::create_dir_all(&dir).unwrap();
+        let outside = base.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("marker.txt"), b"outside sentinel").unwrap();
+        let outside_entries = || {
+            let mut names: Vec<String> = fs::read_dir(&outside).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        let record = fixture_record(1);
+
+        let sessions_link = dir.join(SESSIONS_FILE);
+        if !try_junction(&sessions_link, &outside) {
+            let _ = fs::remove_dir_all(&base);
+            panic!("could not create sessions.jsonl junction (mklink /J failed)");
+        }
+        assert!(read_sessions(&profile).is_empty(), "junction target must not be read as history");
+        let error = store_record(&profile, &record).unwrap_err();
+        assert!(error.contains("reparse") || error.contains("not a regular file"), "{error}");
+        assert_eq!(outside_entries(), ["marker.txt"], "junction target must remain untouched");
+        let _ = fs::remove_dir(&sessions_link);
+        assert_eq!(fs::read(outside.join("marker.txt")).unwrap(), b"outside sentinel");
+
+        let temp_link = dir.join(format!("{SESSIONS_FILE}.tmp"));
+        if !try_junction(&temp_link, &outside) {
+            let _ = fs::remove_dir_all(&base);
+            panic!("could not create sessions.jsonl.tmp junction (mklink /J failed)");
+        }
+        let error = store_record(&profile, &record).unwrap_err();
+        assert!(error.contains("reparse") || error.contains("not a regular file"), "{error}");
+        assert_eq!(outside_entries(), ["marker.txt"], "temp junction target must remain untouched");
+        assert!(temp_link.exists(), "refused reparse temp path must not be removed");
+        let _ = fs::remove_dir(&temp_link);
         let _ = fs::remove_dir_all(&base);
     }
 
