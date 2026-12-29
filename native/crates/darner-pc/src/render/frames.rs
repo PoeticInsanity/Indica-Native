@@ -189,6 +189,7 @@ pub(super) fn shown() {
         let rate = rate.get_or_insert_with(|| Rate::from(now, Duration::ZERO, drawn));
         let (took, usual) = (now.saturating_duration_since(rate.last), SHOWN.usual());
         SHOWN.one(took);
+        crate::session_stats::frame(took);
         #[cfg(feature = "bench-remote")]
         {
             gone = took;

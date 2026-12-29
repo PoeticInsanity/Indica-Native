@@ -184,6 +184,9 @@ fn last_things(clean: bool) {
             Err(error) => tracing::warn!("save recovery: post-exit backup failed: {error}"),
         }
     }
+    // Keep the presence/save-recovery order above unchanged; session stats is
+    // last, bounded and non-fatal (warns on failure, never blocks the ending).
+    crate::session_stats::finish(clean);
 }
 
 /// The process ends at once. (In good order the drivers in it would clean up first: that takes seconds, is of no use to anybody, and may fail.)
@@ -431,5 +434,17 @@ mod tests {
     #[test]
     fn who_asked_can_be_said() {
         assert!(!from().is_empty());
+    }
+
+    #[test]
+    fn last_things_keeps_presence_then_save_recovery_then_session_stats_order() {
+        let source = include_str!("ending.rs");
+        let start = source.find("fn last_things(clean: bool)").unwrap();
+        let end = source[start..].find("/// The process ends at once").map(|offset| start + offset).unwrap();
+        let body = &source[start..end];
+        let presence = body.find("crate::presence::session_ending(clean)").unwrap();
+        let recovery = body.find("crate::player::save_recovery::session_end(clean)").unwrap();
+        let stats = body.find("crate::session_stats::finish(clean)").unwrap();
+        assert!(presence < recovery && recovery < stats, "ending hook order changed");
     }
 }
