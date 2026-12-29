@@ -1195,7 +1195,7 @@
         "native.make.title": "Preparando o jogo",
         "native.make.about": "Feito uma única vez usando seus arquivos do jogo. Tudo fica salvo neste PC.",
         "native.make.kept": "O progresso é salvo: na próxima vez continua de onde parou.",
-        "native.prepare.play_about": "Jogar agora mantém o que já ficou pronto; o restante termina ao fechar o jogo.",
+        "native.prepare.play_about": "Jogar agora mantém o que já ficou pronto; o restante é preparado na próxima inicialização.",
         "native.files.missing": "Alguns arquivos do jogo estão faltando ou com nome diferente. O jogo provavelmente vai fechar logo ao abrir.",
         "native.files.instead": "{0} (encontrado {1})",
         "native.files.more": "e mais {0}",

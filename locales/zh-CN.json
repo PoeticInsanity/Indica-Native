@@ -1199,7 +1199,7 @@
         "native.make.title": "正在准备游戏",
         "native.make.about": "用你自己的游戏文件生成，只需一次。全部保留在这台电脑上。",
         "native.make.kept": "已完成的部分会保留，下次启动将从那里继续。",
-        "native.prepare.play_about": "立即开始会保留已生成的部分；其余在你关闭游戏后生成。",
+        "native.prepare.play_about": "立即开始会保留已生成的部分；其余内容将在下次启动时准备。",
         "native.files.missing": "游戏的部分文件缺失或名称不对。游戏很可能在启动后不久停止。",
         "native.files.instead": "{0}（现有 {1}）",
         "native.files.more": "还有 {0} 个",

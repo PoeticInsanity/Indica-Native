@@ -1199,7 +1199,7 @@
         "native.make.title": "Spiel wird vorbereitet",
         "native.make.about": "Einmal aus deinen eigenen Spieldateien erstellt. Alles bleibt auf diesem PC.",
         "native.make.kept": "Was fertig ist, bleibt: der nächste Start macht dort weiter.",
-        "native.prepare.play_about": "Jetzt spielen behält das Fertige; der Rest folgt, wenn du das Spiel schließt.",
+        "native.prepare.play_about": "Jetzt spielen behält das Fertige; der Rest wird beim nächsten Start vorbereitet.",
         "native.files.missing": "Einige Spieldateien fehlen oder heißen anders. Das Spiel hält wahrscheinlich kurz nach dem Start an.",
         "native.files.instead": "{0} (vorhanden: {1})",
         "native.files.more": "und {0} weitere",

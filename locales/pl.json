@@ -1195,7 +1195,7 @@
         "native.make.title": "Przygotowywanie gry",
         "native.make.about": "Tworzone raz z twoich plików gry. Wszystko zostaje na tym PC.",
         "native.make.kept": "To, co gotowe, zostaje: następne uruchomienie zacznie od tego miejsca.",
-        "native.prepare.play_about": "Graj teraz zachowuje to, co gotowe; reszta powstanie po zamknięciu gry.",
+        "native.prepare.play_about": "Graj teraz zachowuje to, co gotowe; reszta zostanie przygotowana przy następnym uruchomieniu.",
         "native.files.missing": "Brakuje niektórych plików gry albo mają inną nazwę. Gra prawdopodobnie zatrzyma się krótko po starcie.",
         "native.files.instead": "{0} (jest {1})",
         "native.files.more": "i jeszcze {0}",

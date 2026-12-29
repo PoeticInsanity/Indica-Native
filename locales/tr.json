@@ -1196,7 +1196,7 @@
         "native.make.title": "Oyun hazırlanıyor",
         "native.make.about": "Kendi oyun dosyalarından bir kez yapılır. Hepsi bu bilgisayarda kalır.",
         "native.make.kept": "Hazır olanlar saklanır: sonraki başlatma kaldığı yerden devam eder.",
-        "native.prepare.play_about": "Şimdi oyna yapılanı saklar; kalanı oyunu kapattıktan sonra yapılır.",
+        "native.prepare.play_about": "Şimdi oyna yapılanı saklar; kalanı bir sonraki başlatmada hazırlanır.",
         "native.files.missing": "Oyunun bazı dosyaları eksik ya da adları farklı. Oyun büyük olasılıkla başladıktan kısa süre sonra durur.",
         "native.files.instead": "{0} ({1} var)",
         "native.files.more": "ve {0} tane daha",

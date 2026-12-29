@@ -1195,7 +1195,7 @@
         "native.make.title": "Příprava hry",
         "native.make.about": "Vytvoří se jednou z vašich souborů hry. Vše zůstane v tomto PC.",
         "native.make.kept": "Hotové zůstává: příští spuštění bude pokračovat odtud.",
-        "native.prepare.play_about": "Hrát hned zachová hotové; zbytek se dokončí po zavření hry.",
+        "native.prepare.play_about": "Hrát hned zachová hotové; zbytek se připraví při příštím spuštění.",
         "native.files.missing": "Některé soubory hry chybí nebo mají jiný název. Hra se nejspíš zastaví krátce po spuštění.",
         "native.files.instead": "{0} (je zde {1})",
         "native.files.more": "a další: {0}",

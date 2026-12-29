@@ -1199,7 +1199,7 @@
         "native.make.title": "Préparation du jeu",
         "native.make.about": "Créé une seule fois à partir de vos fichiers du jeu. Tout reste sur ce PC.",
         "native.make.kept": "Ce qui est fait est conservé : le prochain démarrage reprendra là.",
-        "native.prepare.play_about": "Jouer garde ce qui est créé ; le reste est créé après la fermeture du jeu.",
+        "native.prepare.play_about": "Jouer garde ce qui est créé ; le reste est préparé au prochain lancement.",
         "native.files.missing": "Des fichiers du jeu manquent ou portent un autre nom. Le jeu s'arrêtera sans doute peu après le démarrage.",
         "native.files.instead": "{0} (il y a {1})",
         "native.files.more": "et {0} de plus",

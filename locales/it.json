@@ -1196,7 +1196,7 @@
         "native.make.title": "Preparazione del gioco",
         "native.make.about": "Creato una sola volta dai tuoi file di gioco. Tutto resta su questo PC.",
         "native.make.kept": "Ciò che è pronto resta: il prossimo avvio riparte da lì.",
-        "native.prepare.play_about": "Gioca ora conserva quanto creato; il resto si crea dopo la chiusura del gioco.",
+        "native.prepare.play_about": "Gioca ora conserva quanto creato; il resto viene preparato al prossimo avvio.",
         "native.files.missing": "Alcuni file del gioco mancano o hanno un altro nome. Probabilmente il gioco si fermerà poco dopo l'avvio.",
         "native.files.instead": "{0} (c'è {1})",
         "native.files.more": "e altri {0}",

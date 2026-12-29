@@ -1242,7 +1242,7 @@
         "native.make.title": "Preparing the game",
         "native.make.about": "Made once from your own game files. It all stays on this PC.",
         "native.make.kept": "What is made is kept: the next start goes on from there.",
-        "native.prepare.play_about": "Play now keeps what is built; the rest is built after you close the game.",
+        "native.prepare.play_about": "Play now keeps what is built; the rest is prepared on the next start.",
         "native.files.missing": "Some of the game's files are missing or have another name. The game will probably stop soon after the start.",
         "native.files.instead": "{0} (there is {1})",
         "native.files.more": "and {0} more",
