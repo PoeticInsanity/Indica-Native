@@ -122,10 +122,9 @@ fn files(folders: &[PathBuf], signed: impl Fn(&Path) -> bool) -> Result<PathBuf,
 
 /// The folders Streamline may be in, and those with DLSS's libraries: the first is the one that counts.
 fn folders() -> Vec<PathBuf> {
-    let named = std::env::var_os("DARNER_STREAMLINE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
-    let beside = crate::mods::darners_folder().map(|f| f.join("streamline"));
-    let first = named.or(beside).filter(|f| f.is_dir());
-    first.into_iter().chain(nvidia_files::folders()).collect()
+    let Ok(roots) = darner_core::paths::Roots::resolve() else { return Vec::new() };
+    let exe = std::env::current_exe().ok();
+    roots.sdk_paths(exe.as_deref(), &|name| std::env::var_os(name)).streamline_folders()
 }
 
 // ---- Starts that ended early --------------------------------------------------------------------------------------------------------------

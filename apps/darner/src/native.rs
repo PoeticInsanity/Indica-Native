@@ -157,6 +157,10 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
             still::Then::Old => false,
             still::Then::Nothing => return Ok(()),
         };
+    // After the first-run choices and before any preparation, on the fast path too: offer any
+    // vendor SDK files the start would use that the native renderer cannot find. The offer is
+    // console-free explicit GUI consent; no UI/no answer fetches nothing and fails closed.
+    crate::sdk_offer::start_offer(game);
     if renew {
         // (Before the long work, so that nobody has to wait for the question; so is the next.)
         if !files::go_on(game, folder) {
@@ -177,7 +181,7 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
         if !put.is_empty() {
             println!("native         Windows lacks {}: the game's own go beside its program", put.join(", "));
         }
-        // No automatic SDK offer, prompt or download starts here (N2).
+        // The vendor-SDK offer above has already run (on every start that reaches play).
         // Only the isolated root's cache is used; legacy carry-over lists are retired.
         let from = crate::pipeline_list::lists_in(&config.cache_dir.join("pipelines"));
         list_error = list(folder, game, &from);
