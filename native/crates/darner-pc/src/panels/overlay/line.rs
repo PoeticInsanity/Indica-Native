@@ -71,4 +71,16 @@ mod tests {
         let more = said(16.9, Some(118));
         assert!(more.starts_with(&plain) && more.ends_with(" 118"), "{more}");
     }
+
+    #[test]
+    fn f4_line_keeps_its_legacy_metrics_and_ground() {
+        // F4 shares draw.rs but stays on the legacy ground/text path: same height and bar endpoints.
+        let ([w, h], texels) = paint("60.0 FPS", 117).unwrap();
+        assert_eq!(h, s(30, layout_scale(117)));
+        assert!(w > 0);
+        let part = |t: u32| [(t >> 16 & 255) as u8, (t >> 8 & 255) as u8, (t & 255) as u8];
+        assert_eq!(part(texels[0]), theme::PINK);
+        assert_eq!(part(texels[w as usize - 1]), theme::CYAN);
+        assert_eq!(texels[0] >> 24, 255);
+    }
 }

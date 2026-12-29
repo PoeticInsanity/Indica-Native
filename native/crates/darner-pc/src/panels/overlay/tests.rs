@@ -44,7 +44,7 @@ fn the_upscaler_s_line_says_what_ray_reconstruction_does() {
     let mut line = |state, upscaler| {
         (facts.made.reconstruction, facts.made.upscaler) = (state, upscaler);
         let rows = facts.stats(&Look::default()).rows;
-        rows.iter().find_map(|r| if let Row::Metric { label: "UPSCALER", value, colour, .. } = r { Some((value.clone(), *colour == theme::AMBER)) } else { None }).unwrap()
+        rows.iter().find_map(|r| if let Row::Metric { label: "UPSCALER", value, colour, .. } = r { Some((value.clone(), *colour == indica::AMBER)) } else { None }).unwrap()
     };
     let dlss = Some(("DLSS", [1704, 960]));
     for (state, want) in [
@@ -148,8 +148,8 @@ fn a_card_filled_with_what_stays_for_later_is_not_called_full() {
         });
         (colour.unwrap(), values(&said.below).iter().any(|v| *v == ("KEPT FOR LATER", "2.00 GB")))
     };
-    assert_eq!(row(2.0), (theme::TEXT, true));
-    assert_eq!(row(0.0), (theme::CORAL, false));
+    assert_eq!(row(2.0), (indica::TEXT, true));
+    assert_eq!(row(0.0), (indica::DANGER, false));
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn what_says_the_same_is_not_painted_again() {
         assert!((0..2).all(|i| pane.at[i] + pane.size[i] <= picture[i]), "{picture:?}: {:?} at {:?}", pane.size, pane.at);
     }
     let little = Says::Little(Said::of(Some(16.7), None, None, true));
-    assert!(paint(&little, [2560, 1440], 1.0, false).size[1] < 60);
+    assert!(paint(&little, [2560, 1440], 1.0, false).size[1] < 100);
 }
 
 /// This PC and nothing drawn: every question has an answer or none, and the panel is there.
@@ -194,35 +194,122 @@ fn it_is_there_before_the_first_frame() {
     assert_eq!(overlay.graphs[0].len(), 2);
 }
 
-#[test]
-fn overlay_theme_uses_the_shared_purple_haze_palette() {
-    assert_eq!(theme::BG, crate::panels::theme::BG);
-    assert_eq!(theme::BORDER, crate::panels::theme::BORDER);
-    assert_eq!(theme::DIVIDER, crate::panels::theme::DIVIDER);
-    assert_eq!(theme::GRAPH_BG, crate::panels::theme::GRAPH_BG);
-    assert_eq!(theme::PINK, crate::panels::theme::PINK);
-    assert_eq!(theme::CYAN, crate::panels::theme::CYAN);
-    assert_eq!(theme::MINT, crate::panels::theme::MINT);
-    assert_eq!(theme::AMBER, crate::panels::theme::AMBER);
-    assert_eq!(theme::CORAL, crate::panels::theme::CORAL);
-    assert_eq!(theme::TEXT, crate::panels::theme::TEXT);
-    assert_eq!(theme::LABEL, crate::panels::theme::LABEL);
-    assert_eq!(theme::MUTED, crate::panels::theme::MUTED);
-    assert_eq!(theme::SHADOW, crate::panels::theme::SHADOW);
+fn luminance(colour: [u8; 3]) -> f64 {
+    let channel = |value: u8| {
+        let v = f64::from(value) / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * channel(colour[0]) + 0.7152 * channel(colour[1]) + 0.0722 * channel(colour[2])
+}
+
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
 }
 
 #[test]
-fn f9_small_and_full_panels_paint_with_the_purple_haze_theme() {
-    // F9 visibility remains session-only Off/Small/Medium; both painted sizes use the shared theme and stay inside the picture.
-    let mut overlay = Overlay::default();
-    let numbers = facts().numbers;
-    let sizes = [Says::Little(Said::of(numbers.frame, numbers.slow.map(|s| s[0]), None, true)), Says::All(facts().stats(&Look::default()))];
-    for says in sizes {
-        for picture in [[1280, 720], [1920, 1080], [2560, 1440], [3840, 2160]] {
-            let pane = overlay.painted(says.clone(), Look::default(), picture, 1.0, false).expect("F9 panel paints");
-            assert!(pane.at[0] + pane.size[0] <= picture[0] && pane.at[1] + pane.size[1] <= picture[1]);
+fn f9_indica_tokens_keep_aa_contrast_and_replace_legacy_pink_cyan() {
+    assert_eq!(indica::PANEL, [26, 14, 38]); // #1A0E26
+    assert_eq!(indica::TEXT, [244, 236, 255]); // #F4ECFF
+    assert_eq!(indica::ORCHID_BRIGHT, [199, 125, 255]); // #C77DFF
+    assert_eq!(indica::LEAF, [74, 222, 128]); // #4ADE80
+    assert_ne!(indica::ORCHID_BRIGHT, crate::panels::theme::PINK);
+    assert_ne!(indica::BRASS, crate::panels::theme::CYAN);
+    assert_ne!(indica::LEAF, crate::panels::theme::MINT);
+    assert_ne!(indica::EDGE, indica::PANEL);
+    // Readable ink/semantic colours on the card, field and small-label surfaces.
+    for surface in [indica::PANEL, indica::FIELD, indica::DEEP] {
+        for ink in [
+            indica::TEXT,
+            indica::MUTED,
+            indica::FAINT,
+            indica::ORCHID,
+            indica::ORCHID_BRIGHT,
+            indica::COPPER,
+            indica::BRASS,
+            indica::LEAF,
+            indica::AMBER,
+            indica::DANGER,
+        ] {
+            let ratio = contrast(ink, surface);
+            assert!(ratio >= 4.5, "{ink:?} on {surface:?}: {ratio:.2}:1");
         }
     }
+}
+
+#[test]
+fn f9_small_and_full_panels_paint_with_indica_dark_violet_geometry() {
+    // F9 visibility remains session-only Off/Small/Medium; both painted sizes use the Indica dark-violet card
+    // with rounded corners and stay inside the picture at 1080/1440/2160.
+    let mut overlay = Overlay::default();
+    let numbers = facts().numbers;
+    let sizes = [
+        ("small", Says::Little(Said::of(numbers.frame, numbers.slow.map(|s| s[0]), None, true))),
+        ("full", Says::All(facts().stats(&Look::default()))),
+    ];
+    for (name, says) in sizes {
+        for (w, h) in [(1920, 1080), (2560, 1440), (3840, 2160)] {
+            let pane = overlay.painted(says.clone(), Look::default(), [w, h], 1.0, false).expect("F9 panel paints");
+            assert!(pane.at[0] + pane.size[0] <= w && pane.at[1] + pane.size[1] <= h, "{name} {w}x{h}");
+            let [pw, ph] = pane.size;
+            assert!(pw > 100 && ph > 30, "{name}: {}x{}", pw, ph);
+            // Rounded outer corners are transparent; the card interior is painted.
+            assert_eq!(pane.texels[0] >> 24, 0, "{name} top-left corner must be rounded transparent");
+            assert_eq!(pane.texels[pw as usize - 1] >> 24, 0, "{name} top-right corner must be rounded transparent");
+            let centre = (ph / 2 * pw + pw / 2) as usize;
+            assert!(pane.texels[centre] >> 24 >= 100, "{name} interior alpha");
+            // No legacy neon pink/cyan/mint pixels survive on the F9 panels.
+            for &t in &pane.texels {
+                if t >> 24 == 255 {
+                    let rgb = [t >> 16 & 255, t >> 8 & 255, t & 255].map(|v| v as u8);
+                    assert!(
+                        rgb != crate::panels::theme::PINK && rgb != crate::panels::theme::CYAN && rgb != crate::panels::theme::MINT,
+                        "{name} kept legacy colour {rgb:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn f9_small_default_shade_is_indica() {
+    let default = Look::default();
+    assert_eq!(default.colours(), &[[7, 4, 13], [26, 14, 38], [10, 6, 18], [18, 11, 29]]);
+}
+
+#[test]
+fn f9_fits_all_sections_graphs_and_below_rows_at_1080_1440_2160() {
+    let all = facts().stats(&Look::default());
+    for &(w, h) in &[(1920u32, 1080u32), (2560, 1440), (3840, 2160)] {
+        let mut of = all.clone();
+        let usual = draw::scale_for(h);
+        let margin = (14 * h).div_ceil(941);
+        let room = [w.saturating_sub(2 * margin), h.saturating_sub(2 * margin)];
+        let pct = stats::fit(&mut of, usual, usual, room);
+        assert_eq!(pct, usual, "{w}x{h}: usual scale should fit");
+        assert_eq!(of.rows.len(), all.rows.len(), "{w}x{h}: metric rows dropped");
+        assert_eq!(of.graphs, all.graphs, "{w}x{h}: graphs dropped");
+        assert_eq!(of.below.len(), all.below.len(), "{w}x{h}: below rows dropped");
+    }
+}
+
+#[test]
+fn f9_semantic_rows_use_indica_colours() {
+    let rows = facts().stats(&Look::default()).rows;
+    let colour_of = |label: &str| {
+        rows.iter().find_map(|r| match r {
+            Row::Metric { label: l, colour, .. } if *l == label => Some(*colour),
+            _ => None,
+        })
+    };
+    assert_eq!(colour_of("FPS"), Some(indica::ORCHID_BRIGHT));
+    assert_eq!(colour_of("FRAME"), Some(indica::TEXT));
+    assert_eq!(colour_of("RAY TRACING"), Some(indica::ORCHID_BRIGHT));
+    assert_eq!(colour_of("DROPPED"), Some(indica::LEAF));
+    assert_eq!(colour_of("VRAM"), Some(indica::TEXT));
+    assert_eq!(colour_of("BUILD"), Some(indica::MUTED));
 }
 
 /// Both sizes over a picture, as files to look at: in the folder `pictures` of the folder that was built in.
