@@ -186,6 +186,7 @@ fn last_things(clean: bool) {
     }
     // Keep the presence/save-recovery order above unchanged; session stats is
     // last, bounded and non-fatal (warns on failure, never blocks the ending).
+    #[cfg(feature = "session-history")]
     crate::session_stats::finish(clean);
 }
 

@@ -197,6 +197,7 @@ fn set_up() -> Result<Option<usize>, String> {
     let game = game(&at)?;
     session::begins(&game, &at.data);
     let profile_id = player::profiles::active().map(|profile| profile.id);
+    #[cfg(feature = "session-history")]
     crate::session_stats::start(&at.own, profile_id.as_deref(), game.model, settings::output(), &at.data.join("settings.ini"));
     let host = darner_input::Host { image: image.clone(), game: at.game.clone(), frame: render::frames::now, world_drawn: render::frames::world_drawn, held_out: panels::open, first_look: achievements::pause::first_look, ask: panels::asked, tell: panels::brief, controls_ready: trainer::controls_ready, hold: trainer::hold_controls };
     // SAFETY: the program of this build, by the hash of the file it was made from; nothing of it has run, and this is its first thread.

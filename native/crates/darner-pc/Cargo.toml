@@ -10,6 +10,9 @@ publish.workspace = true
 [features]
 # The bench kit drives the program from outside (src/bench_remote): never in one for players.
 bench-remote = ["darner-input/bench-remote"]
+# Deferred session-history recorder. Off by default so builds exclude it
+# entirely; enable only for separately approved session-history work.
+session-history = []
 
 [dependencies]
 blake3.workspace = true
