@@ -569,8 +569,6 @@ mod game {
         world: bool,
         /// The trigger pressure note on loading into the world (toast.rs).
         pressure_note: crate::toast::Notice,
-        /// VODKA's keyboard mode was switched off this start: the note asking for a restart.
-        vodka_note: Option<crate::toast::Notice>,
         /// Until when the help box shows a note of ours (another waits: one box).
         note_until: u64,
         /// The pressure key's tap / hold state (meter.rs).
@@ -2109,22 +2107,6 @@ mod game {
         if world != k.world {
             k.world = world;
             k.log.line(if world { "WORLD loaded: there is a player character" } else { "WORLD gone (loading)" });
-        }
-        let vodka_due = k.vodka_note.as_mut().is_some_and(|n| n.due(world, state != "menu", now));
-        if let (true, Some(note)) = (vodka_due, k.vodka_note.as_mut()) {
-            // SAFETY: as for the pressure note below.
-            match unsafe { crate::toast::post(base, crate::vodka::RESTART_NOTE) } {
-                Ok(true) => {
-                    note.done();
-                    k.note_until = now + crate::toast::SHOW_MS;
-                    k.log.line(&alloc::format!("TOAST shown: {}", crate::vodka::RESTART_NOTE));
-                }
-                Ok(false) => {}
-                Err(e) => {
-                    note.done();
-                    k.log.line(&alloc::format!("TOAST not shown: {e}"));
-                }
-            }
         }
         if now >= k.note_until && k.pressure_note.due(world, state != "menu", now) && k.cfg.pressure_note {
             if let Some(key) = k.cfg.pressure_key {
@@ -4012,7 +3994,6 @@ mod game {
                 pressure_held: false,
                 world: false,
                 pressure_note: crate::toast::Notice::default(),
-                vodka_note: None,
                 note_until: 0,
                 pressure_toggle: crate::meter::Toggle::default(),
                 pressure_let_go: false,
@@ -4121,13 +4102,10 @@ mod game {
             };
             state.load_config(true);
             state.cfg_check_at = sys::now_ms() + 1000;
-            // VODKA's own keyboard mode (vodka.rs): once, from the file VODKA's launcher passed.
-            let (found, l) = crate::vodka::check(state.cfg.vodka);
+            // VODKA's own keyboard mode (vodka.rs): log-only warning; Indica Native never reads or writes its bindings file.
+            let (_, l) = crate::vodka::check(state.cfg.vodka);
             if !l.is_empty() {
                 state.log.line(&l);
-            }
-            if found == crate::vodka::Found::SwitchedOff {
-                state.vodka_note = Some(crate::toast::Notice::default());
             }
             state.log.flush();
             // The per-frame step runs from the game's input update (or its pad update) when that
