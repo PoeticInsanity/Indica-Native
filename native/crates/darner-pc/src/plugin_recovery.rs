@@ -222,7 +222,7 @@ pub(crate) fn health(roots: &Roots) -> StoreHealth {
     StoreHealth::Clean
 }
 
-fn validate_package(manifest: &PluginManifest, files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
+pub(crate) fn validate_package(manifest: &PluginManifest, files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
     validate_manifest_shape(manifest)?;
     if files.len() != manifest.files.len() {
         return Err("package file set does not match manifest pins".to_owned());
@@ -246,7 +246,7 @@ fn validate_package(manifest: &PluginManifest, files: &BTreeMap<String, Vec<u8>>
 
 /// Publish a synthetic/verified optional package under `<root>/mods/optional/<id>`
 /// using stage -> verify -> atomic rename with journal/rollback.
-pub fn publish_package(
+pub(crate) fn publish_package(
     roots: &Roots,
     manifest: &PluginManifest,
     files: &BTreeMap<String, Vec<u8>>,
