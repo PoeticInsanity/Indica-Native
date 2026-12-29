@@ -14,7 +14,10 @@ use darner_core::i18n::{format as tr_format, text as tr};
 use darner_hle::profiles::{self, Profile};
 
 use crate::preload_draw::{PendingPart, PendingScene, PendingTone, Script};
-use super::pending::{self, AppliedOutcome, LaunchPhase, PendingAction, PendingRequest, PendingResult, ResultStatus};
+use super::pending::{
+    self, AppliedOutcome, FOLLOW_UP_CONTINUE, FOLLOW_UP_DISCARD, FOLLOW_UP_QUIT, FOLLOW_UP_RETRY, LaunchPhase, PendingAction,
+    PendingRequest, PendingResult, ResultStatus,
+};
 
 pub(crate) enum Source {
     Invalid(String),
@@ -27,6 +30,9 @@ pub(crate) enum WindowResult {
     Retry,
     Quit,
     NoWindow(Option<Child>),
+    /// The old game child could not be safely stopped before Retry/Discard/Quit; the caller
+    /// must fail closed (no respawn, no clean quit as if nothing is running).
+    ChildStopFailed(String),
 }
 
 pub(crate) enum FallbackDecision {
@@ -319,13 +325,13 @@ fn activate(hwnd: windows_sys::Win32::Foundation::HWND, part: PendingPart) -> bo
                     unsafe { windows_sys::Win32::Graphics::Gdi::InvalidateRect(hwnd, std::ptr::null(), 0) };
                     return false;
                 }
-                RESULT.store(2, Ordering::Relaxed);
+                RESULT.store(FOLLOW_UP_DISCARD, Ordering::Relaxed);
             } else {
-                RESULT.store(1, Ordering::Relaxed);
+                RESULT.store(FOLLOW_UP_CONTINUE, Ordering::Relaxed);
             }
         }
-        PendingPart::Secondary => RESULT.store(3, Ordering::Relaxed),
-        PendingPart::Quit => RESULT.store(4, Ordering::Relaxed),
+        PendingPart::Secondary => RESULT.store(FOLLOW_UP_RETRY, Ordering::Relaxed),
+        PendingPart::Quit => RESULT.store(FOLLOW_UP_QUIT, Ordering::Relaxed),
         PendingPart::None => return false,
     }
     // SAFETY: our window; WM_DESTROY ends the loop.
@@ -342,11 +348,11 @@ fn closed_choice() -> Option<u8> {
     let guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(live) = guard.as_ref() else { return None };
     if live.invalid_error.is_some() || matches!(live.phase, Some(LaunchPhase::Failed { .. })) {
-        Some(4)
+        Some(FOLLOW_UP_QUIT)
     } else if matches!(live.phase, Some(LaunchPhase::Waiting) | None) {
         None
     } else {
-        Some(1)
+        Some(FOLLOW_UP_CONTINUE)
     }
 }
 
@@ -638,19 +644,28 @@ pub(crate) fn run(
     let made = window::show();
     let code = RESULT.load(Ordering::Relaxed);
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let child = guard.as_mut().and_then(|live| live.child.take());
+    let mut child = guard.as_mut().and_then(|live| live.child.take());
     *guard = None;
     drop(guard);
     if !made {
         return WindowResult::NoWindow(child);
     }
+    // Continue (applied/mismatch) leaves the child for the normal watch. Retry, Discard and
+    // continue, and Quit must not return while the old game process is still running: wait for
+    // its exit (bounded) and/or terminate it and observe the exit before the supervisor may
+    // respawn or exit. An unknown action code is treated like Quit and cleaned the same way.
+    if let Err(error) = pending::prepare_follow_up(code, child.as_mut(), pending::ChildStopPolicy::PRODUCTION, |tick| {
+        std::thread::sleep(tick)
+    }) {
+        return WindowResult::ChildStopFailed(error);
+    }
     match code {
-        1 => match child {
+        FOLLOW_UP_CONTINUE => match child {
             Some(child) => WindowResult::Continue(child),
             None => WindowResult::Quit,
         },
-        2 => WindowResult::DiscardAndContinue,
-        3 => WindowResult::Retry,
+        FOLLOW_UP_DISCARD => WindowResult::DiscardAndContinue,
+        FOLLOW_UP_RETRY => WindowResult::Retry,
         _ => WindowResult::Quit,
     }
 }
@@ -863,6 +878,38 @@ mod tests {
             assert!(invalid.lines.iter().any(|line| line.contains("Could not discard the queued request: access denied")), "{:?}", invalid.lines);
             assert_eq!(invalid.primary.as_deref(), Some("Discard pending and continue"));
         });
+    }
+
+    #[test]
+    fn waiting_close_is_ignored_and_terminal_close_choices_match_action_codes() {
+        let request = backup_request();
+        let live = |invalid_error: Option<String>, phase: Option<LaunchPhase>| Live {
+            config_dir: PathBuf::from("unused"),
+            profiles: profiles(),
+            log_path: None,
+            fallback_log: PathBuf::from("unused.log"),
+            invalid_error,
+            request: Some(request.clone()),
+            child: None,
+            phase,
+            discard_error: None,
+        };
+        // Waiting: close/escape is ignored (no buttons, no accidental continue/quit).
+        *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(live(None, Some(LaunchPhase::Waiting)));
+        assert_eq!(closed_choice(), None);
+        // Applied/mismatch: close/escape acts as Continue (child goes to watch).
+        let result = restore_result();
+        *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(live(None, Some(LaunchPhase::Applied(result.clone()))));
+        assert_eq!(closed_choice(), Some(FOLLOW_UP_CONTINUE));
+        *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(live(None, Some(LaunchPhase::Mismatch(result))));
+        assert_eq!(closed_choice(), Some(FOLLOW_UP_CONTINUE));
+        // Failure: close/escape acts as Quit (after child cleanup in run()).
+        *STATE.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(live(None, Some(LaunchPhase::Failed { error: "replaced".into(), child_ended: false })));
+        assert_eq!(closed_choice(), Some(FOLLOW_UP_QUIT));
+        *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(live(Some("bad pending".into()), None));
+        assert_eq!(closed_choice(), Some(FOLLOW_UP_QUIT));
+        *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     #[test]

@@ -40,7 +40,17 @@ pub(crate) static TEST_ROOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new((
 /// closed on a critical save-recovery guard or journal failure before applying any pending
 /// import, and on a failed/invalid queued save request (preserving the pending file).
 pub(crate) fn begins(data: &Path, game: &Path) -> Result<PathBuf, String> {
-    let pending_config = darner_core::paths::Roots::resolve().ok().map(|roots| roots.config_dir());
+    let pending_config = match darner_core::paths::Roots::resolve() {
+        Ok(roots) => Some(roots.config_dir()),
+        Err(error) => {
+            // Fail-safe visibility: without a resolvable isolated root there is no config
+            // area to read the queued request from. Log it clearly; normal startup continues
+            // exactly as before and the pending file (if one exists somewhere else) is never
+            // guessed or applied.
+            tracing::warn!("queued save request not checked: isolated root config directory unavailable: {error}");
+            None
+        }
+    };
     let wanted = std::env::var(PROFILE).ok().map(|id| id.trim().to_owned()).filter(|id| !id.is_empty());
     begins_for(data, game, pending_config.as_deref(), wanted.as_deref())
 }

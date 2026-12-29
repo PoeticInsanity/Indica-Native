@@ -24,10 +24,16 @@ pub(crate) const PENDING_FILE: &str = "save-pending.txt";
 pub(crate) const RESULT_FILE: &str = "save-pending-result.txt";
 /// The pending file is rejected above this size.
 pub(crate) const MAX_PENDING_BYTES: u64 = 512;
-/// The result record is rejected above this size.
-pub(crate) const MAX_RESULT_BYTES: u64 = 1024;
+/// The result record is bounded generously so long multibyte profile names and sanitized
+/// error messages (itself bounded with an explicit truncation marker) always fit; larger
+/// files are rejected safely by both the game and the launcher.
+pub(crate) const MAX_RESULT_BYTES: u64 = 4096;
 const FORMAT_VERSION: &str = "1";
 const MAX_ERROR_CHARS: usize = 240;
+const MAX_ERROR_BYTES: usize = 1024;
+const MAX_NAME_CHARS: usize = 64;
+const MAX_NAME_BYTES: usize = 192;
+const TRUNCATION_MARKER: &str = "...[truncated]";
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -163,7 +169,7 @@ fn sync_dir_best_effort(path: &Path) {
     }
 }
 
-fn clean_field(text: &str, max_chars: usize) -> String {
+fn sanitize_text(text: &str) -> String {
     let mut out = String::new();
     let mut last_space = false;
     for ch in text.chars() {
@@ -178,8 +184,33 @@ fn clean_field(text: &str, max_chars: usize) -> String {
         }
         out.push(ch);
     }
-    let trimmed = out.trim();
-    trimmed.chars().take(max_chars).collect()
+    out.trim().to_owned()
+}
+
+/// Sanitizes controls/whitespace and bounds by both characters and UTF-8 bytes. If either
+/// bound is exceeded, truncates on a UTF-8 character boundary and appends an explicit
+/// `TRUNCATION_MARKER` so callers can see that the field was shortened (no split code point,
+/// no silent drop, no invalid UTF-8).
+fn bounded_marked(text: &str, max_chars: usize, max_bytes: usize) -> String {
+    let clean = sanitize_text(text);
+    if clean.chars().count() <= max_chars && clean.len() <= max_bytes {
+        return clean;
+    }
+    let marker_chars = TRUNCATION_MARKER.chars().count();
+    let char_budget = max_chars.saturating_sub(marker_chars);
+    let byte_budget = max_bytes.saturating_sub(TRUNCATION_MARKER.len());
+    let mut end = 0usize;
+    let mut chars = 0usize;
+    for (idx, ch) in clean.char_indices() {
+        if chars >= char_budget || idx + ch.len_utf8() > byte_budget {
+            break;
+        }
+        chars += 1;
+        end = idx + ch.len_utf8();
+    }
+    let mut out = clean[..end].trim_end().to_owned();
+    out.push_str(TRUNCATION_MARKER);
+    out
 }
 
 fn ensure_config_dir(config_dir: &Path) -> Result<(), String> {
@@ -400,8 +431,8 @@ fn render_result(result: &PendingResult) -> Vec<u8> {
         format!("action={}", result.action.as_str()),
         format!("backup_id={}", result.backup_id.as_deref().unwrap_or("")),
         format!("created_unix_ns={}", result.created_unix_ns),
-        format!("active_profile_id={}", clean_field(&result.active_profile_id, 16)),
-        format!("active_profile_name={}", clean_field(&result.active_profile_name, 64)),
+        format!("active_profile_id={}", bounded_marked(&result.active_profile_id, 16, 16)),
+        format!("active_profile_name={}", bounded_marked(&result.active_profile_name, MAX_NAME_CHARS, MAX_NAME_BYTES)),
     ];
     match &result.status {
         ResultStatus::Applied(AppliedOutcome::Backup(info)) => {
@@ -427,7 +458,7 @@ fn render_result(result: &PendingResult) -> Vec<u8> {
             }
         }
         ResultStatus::Mismatch { .. } => {}
-        ResultStatus::Failed { error } => lines.push(format!("error={}", clean_field(error, MAX_ERROR_CHARS))),
+        ResultStatus::Failed { error } => lines.push(format!("error={}", bounded_marked(error, MAX_ERROR_CHARS, MAX_ERROR_BYTES))),
     }
     let mut text = lines.join("\n");
     text.push('\n');
@@ -463,12 +494,47 @@ fn parse_result(text: &str) -> Result<PendingResult, String> {
     };
     if status_text == "failed" {
         let error = fields.remove("error").ok_or_else(|| "missing error".to_owned())?;
+        if error.is_empty() {
+            return Err("empty error".into());
+        }
         if let Some(extra) = fields.keys().next() {
             return Err(format!("unknown field {extra}"));
         }
-        let action = PendingAction::parse(&action_text).unwrap_or(PendingAction::Backup);
-        let backup_id = (!backup_raw.is_empty()).then_some(backup_raw);
-        let created_unix_ns = created_raw.parse::<u128>().unwrap_or(0);
+        if !profiles::valid_id(&active_profile_id) {
+            return Err(format!("invalid active_profile_id {active_profile_id}"));
+        }
+        if active_profile_name.is_empty() {
+            return Err("empty active_profile_name".into());
+        }
+        let (action, backup_id, created_unix_ns) = if profile_id.is_empty() {
+            // Detached sentinel written for an invalid pending file (no valid profile echo
+            // exists): only the exact empty-echo shape is accepted.
+            if action_text != "backup" || !backup_raw.is_empty() || created_raw != "0" {
+                return Err("invalid failed result request echo".into());
+            }
+            (PendingAction::Backup, None, 0)
+        } else {
+            if !profiles::valid_id(&profile_id) {
+                return Err(format!("invalid profile_id {profile_id}"));
+            }
+            let action = PendingAction::parse(&action_text).ok_or_else(|| format!("invalid action {action_text}"))?;
+            let backup_id = match action {
+                PendingAction::Backup => {
+                    if !backup_raw.is_empty() {
+                        return Err("backup result must not name a backup id".into());
+                    }
+                    None
+                }
+                PendingAction::Restore => {
+                    if !save_recovery::valid_backup_id(&backup_raw) {
+                        return Err(format!("invalid backup_id {backup_raw}"));
+                    }
+                    Some(backup_raw)
+                }
+            };
+            let created_unix_ns = parse_u128("created_unix_ns", &created_raw)?;
+            (action, backup_id, created_unix_ns)
+        };
         return Ok(PendingResult {
             profile_id,
             action,
@@ -500,6 +566,9 @@ fn parse_result(text: &str) -> Result<PendingResult, String> {
     let created_unix_ns = parse_u128("created_unix_ns", &created_raw)?;
     if !profiles::valid_id(&active_profile_id) {
         return Err(format!("invalid active_profile_id {active_profile_id}"));
+    }
+    if active_profile_name.is_empty() {
+        return Err("empty active_profile_name".into());
     }
     let status = match status_text.as_str() {
         "mismatch" => {
@@ -590,7 +659,7 @@ fn failed_result(request: Option<&PendingRequest>, error: &str, playing: &Profil
         created_unix_ns: request.map(|r| r.created_unix_ns).unwrap_or(0),
         active_profile_id: playing.id.clone(),
         active_profile_name: playing.name.clone(),
-        status: ResultStatus::Failed { error: clean_field(error, MAX_ERROR_CHARS) },
+        status: ResultStatus::Failed { error: error.to_owned() },
     }
 }
 
@@ -667,7 +736,9 @@ fn apply_for_playing(config_dir: &Path, shared_data: &Path, playing: &Profile, r
         }
         Err(error) => {
             let result = failed_result(Some(request), &error, playing);
-            let _ = write_result(config_dir, &result);
+            if let Err(write_error) = write_result(config_dir, &result) {
+                tracing::warn!("save request: failed outcome could not be recorded: {write_error}");
+            }
             Err(error)
         }
     }
@@ -696,7 +767,9 @@ pub(crate) fn apply_before_session(config_dir: &Path, shared_data: &Path, playin
         }
         PendingRead::Invalid(error) => {
             let result = failed_result(None, &format!("invalid queued save request: {error}"), playing);
-            let _ = write_result(config_dir, &result);
+            if let Err(write_error) = write_result(config_dir, &result) {
+                tracing::warn!("save request: invalid-request outcome could not be recorded: {write_error}");
+            }
             Err(format!("invalid queued save request: {error}"))
         }
         PendingRead::Valid(request) => {
@@ -1038,6 +1111,164 @@ mod tests {
         assert_eq!(own, t.data);
         assert_eq!(read_result(&t.config).unwrap(), None);
         assert!(matches!(save_recovery::session_end(false), Some(Ok(None))));
+    }
+
+    #[test]
+    fn result_record_handles_long_multibyte_names_and_errors_within_widened_bound() {
+        let t = Scratch::new("long-result");
+        let request = PendingRequest {
+            profile_id: "main".into(),
+            action: PendingAction::Restore,
+            backup_id: Some("manual-0123456789abcdef".into()),
+            created_unix_ns: 1_790_000_000_000_000_000,
+        };
+        // Near the old 1024-B cap: 64 CJK name chars (192 B) + 240 CJK error chars (720 B).
+        let long_name = "汉".repeat(64);
+        let long_error = "错".repeat(240);
+        let failed = PendingResult {
+            profile_id: "main".into(),
+            action: PendingAction::Restore,
+            backup_id: Some("manual-0123456789abcdef".into()),
+            created_unix_ns: request.created_unix_ns,
+            active_profile_id: "main".into(),
+            active_profile_name: long_name.clone(),
+            status: ResultStatus::Failed { error: long_error.clone() },
+        };
+        let rendered = render_result(&failed);
+        assert!(rendered.len() > 1024, "fixture must exceed old 1024-B cap: {}", rendered.len());
+        assert!(rendered.len() as u64 <= MAX_RESULT_BYTES);
+        write_result(&t.config, &failed).unwrap();
+        let read = read_result(&t.config).unwrap().unwrap();
+        let ResultStatus::Failed { error } = &read.status else { panic!("failed result") };
+        assert_eq!(error, &long_error);
+        assert_eq!(read.active_profile_name, long_name);
+        assert!(read.matches_request(&request));
+
+        // Over field budgets: UTF-8 char-boundary truncation with explicit marker, never invalid UTF-8.
+        let over = PendingResult {
+            profile_id: "main".into(),
+            action: PendingAction::Restore,
+            backup_id: Some("manual-0123456789abcdef".into()),
+            created_unix_ns: request.created_unix_ns,
+            active_profile_id: "main".into(),
+            active_profile_name: "名".repeat(100),
+            status: ResultStatus::Failed { error: "字".repeat(400) },
+        };
+        write_result(&t.config, &over).unwrap();
+        let bytes = fs::read(t.config.join(RESULT_FILE)).unwrap();
+        assert!(bytes.len() as u64 <= MAX_RESULT_BYTES);
+        assert!(std::str::from_utf8(&bytes).is_ok());
+        let read = read_result(&t.config).unwrap().unwrap();
+        assert!(read.active_profile_name.ends_with(TRUNCATION_MARKER), "{}", read.active_profile_name);
+        assert!(read.active_profile_name.len() <= MAX_NAME_BYTES);
+        let ResultStatus::Failed { error } = &read.status else { panic!("failed result") };
+        assert!(error.ends_with(TRUNCATION_MARKER), "{error}");
+        assert!(error.chars().count() <= MAX_ERROR_CHARS);
+        assert!(error.len() <= MAX_ERROR_BYTES);
+        // Count of characters before the marker stays on a char boundary (valid UTF-8 string).
+        assert!(error.trim_end_matches(TRUNCATION_MARKER).chars().all(|ch| ch == '字'));
+
+        // Worst-case applied restore with maximum ids and multibyte name fits the widened bound.
+        let long_id = format!("manual-{}", "a".repeat(153));
+        assert_eq!(long_id.len(), 160);
+        let pre_id = format!("pre-{}", "b".repeat(156));
+        assert_eq!(pre_id.len(), 160);
+        let worst = PendingResult {
+            profile_id: "p123".into(),
+            action: PendingAction::Restore,
+            backup_id: Some(long_id.clone()),
+            created_unix_ns: u128::MAX,
+            active_profile_id: "p123".into(),
+            active_profile_name: "汉".repeat(64),
+            status: ResultStatus::Applied(AppliedOutcome::Restore {
+                backup_id: long_id,
+                files: usize::MAX,
+                bytes: u64::MAX,
+                pre_restore: Some(BackupSummary { id: pre_id, files: usize::MAX, bytes: u64::MAX, created_unix_ns: u128::MAX, pinned: true }),
+            }),
+        };
+        let bytes = render_result(&worst);
+        assert!(bytes.len() as u64 <= MAX_RESULT_BYTES, "worst-case {} <= {}", bytes.len(), MAX_RESULT_BYTES);
+        write_result(&t.config, &worst).unwrap();
+        assert!(read_result(&t.config).unwrap().is_some());
+    }
+
+    #[test]
+    fn failed_result_validation_matches_schema_and_long_multibyte_profile_failure_records() {
+        let _serial = TEST_ROOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let t = Scratch::new("long-failure");
+        let mut listed = profiles::load(&t.data);
+        let mut main = listed.remove(0);
+        main.name = "测试名字很长很长很长很长很长".chars().take(16).collect();
+        let expected_name = main.name.clone();
+        profiles::save(&t.data, &[main]).unwrap();
+        t.seed("live");
+        // Invalid pending failure record with a long multibyte active profile name writes/reads.
+        let path = t.config.join(PENDING_FILE);
+        fs::write(&path, b"not a pending request").unwrap();
+        let error = crate::player::begins_for(&t.data, &t.game, Some(&t.config), Some("main")).expect_err("invalid pending aborts");
+        assert!(error.contains("invalid queued save request"), "{error}");
+        assert_eq!(read(&path), b"not a pending request");
+        let result = read_result(&t.config).unwrap().expect("invalid-pending failure record written");
+        assert!(matches!(result.status, ResultStatus::Failed { .. }));
+        assert_eq!(result.active_profile_id, "main");
+        assert_eq!(result.active_profile_name, expected_name);
+        assert!(result.active_profile_name.chars().any(|ch| ch >= '\u{4e00}'));
+        assert_eq!(result.profile_id, "");
+
+        // Queued restore failure for a profile with a long multibyte name still records the
+        // failed outcome (no silent `let _ = write_result` data loss path) and preserves pending.
+        let second = profiles::add(&t.data).unwrap().unwrap();
+        let long_name: String = "错".repeat(16);
+        assert!(profiles::rename(&t.data, &second.id, &long_name).unwrap());
+        let t2 = Scratch::new("long-failure2");
+        fs::create_dir_all(profiles::folder(&t2.data, &second.id).join("saves")).unwrap();
+        put(&profiles::folder(&t2.data, &second.id).join("saves/slot.dat"), b"p2 save");
+        profiles::save(&t2.data, &profiles::load(&t.data)).unwrap();
+        let snapshot = save_recovery::create_backup(
+            &profiles::folder(&t2.data, &second.id),
+            &profiles::folder(&t2.data, &second.id).join(save_recovery::BACKUP_DIR),
+            BackupKind::Manual,
+        )
+        .unwrap();
+        fs::write(profiles::folder(&t2.data, &second.id).join(save_recovery::BACKUP_DIR).join(&snapshot.id).join("manifest"), "corrupt").unwrap();
+        let request = queue_restore(&t2.config, &second.id, &snapshot.id).unwrap();
+        let error = crate::player::begins_for(&t2.data, &t2.game, Some(&t2.config), Some(&second.id)).expect_err("corrupt backup aborts");
+        assert!(error.contains("save request refused to start"), "{error}");
+        assert_eq!(read_pending(&t2.config), PendingRead::Valid(request));
+        assert!(!profiles::folder(&t2.data, &second.id).join(".save-recovery/active").exists());
+        let result = read_result(&t2.config).unwrap().expect("failed result recorded");
+        assert!(matches!(result.status, ResultStatus::Failed { .. }));
+        assert_eq!(result.active_profile_name, long_name);
+        assert_eq!(result.profile_id, second.id);
+
+        // Schema validation of failed result echoes (invalid fields rejected safely).
+        let base = |profile: &str, action: &str, backup: &str, created: &str, active: &str, name: &str, error: &str| {
+            format!(
+                "version=1\nstatus=failed\nprofile_id={profile}\naction={action}\nbackup_id={backup}\ncreated_unix_ns={created}\nactive_profile_id={active}\nactive_profile_name={name}\nerror={error}\n"
+            )
+        };
+        assert!(parse_result(&base("", "backup", "", "0", "main", "Player 1", "invalid queued save request: bad")).is_ok());
+        for text in [
+            base("", "restore", "manual-1", "0", "main", "Player 1", "bad"),
+            base("", "backup", "manual-1", "0", "main", "Player 1", "bad"),
+            base("main", "restore", "", "1", "main", "Player 1", "bad"),
+            base("main", "restore", "../x", "1", "main", "Player 1", "bad"),
+            base("main", "backup", "manual-1", "1", "main", "Player 1", "bad"),
+            base("../x", "backup", "", "1", "main", "Player 1", "bad"),
+            base("p9999", "backup", "", "1", "main", "Player 1", "bad"),
+            base("main", "backup", "", "1", "p9999", "Player 1", "bad"),
+            base("main", "backup", "", "1", "main", "", "bad"),
+            base("main", "backup", "", "1", "main", "Player 1", ""),
+            base("main", "delete", "", "1", "main", "Player 1", "bad"),
+            base("main", "backup", "", "12x", "main", "Player 1", "bad"),
+        ] {
+            assert!(parse_result(&text).is_err(), "invalid failed result must be rejected: {text}");
+        }
+        // Deleted/renamed valid-form pNNN ids are accepted in failed and mismatch results.
+        assert!(parse_result(&base("p123", "restore", "manual-1", "9", "main", "Player 1", "disk full")).is_ok());
+        let mismatch = "version=1\nstatus=mismatch\nprofile_id=p123\naction=restore\nbackup_id=manual-1\ncreated_unix_ns=9\nactive_profile_id=main\nactive_profile_name=Player 1\n";
+        assert!(parse_result(mismatch).is_ok());
     }
 
     #[test]
