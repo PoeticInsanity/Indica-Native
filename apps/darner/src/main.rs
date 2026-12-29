@@ -447,13 +447,25 @@ mod tests {
     }
 
     #[test]
-    fn startup_has_no_automatic_sdk_offer_or_background_later_spawn() {
+    fn startup_offers_missing_sdks_with_explicit_consent_before_prep_and_has_no_background_later_spawn() {
         let native = include_str!("native.rs");
         let sdk = include_str!("sdk_offer.rs");
-        assert!(!native.contains("sdk_offer::at_start"));
+        let gate = native.find("first_run::gate(game)?").expect("first-run gate");
+        let still = native.find("still::ask(&program, parts::outdated(folder, parts::PARTS))").expect("still decision");
+        let offer = native.find("crate::sdk_offer::start_offer(game);").expect("explicit-consent SDK offer call");
+        let renew = native.find("if renew {").expect("renew/prepare branch");
+        let make = native.find("make(game, folder, &made_for, &job)").expect("pipeline preparation");
+        assert!(
+            gate < still && still < offer && offer < renew && renew < make,
+            "SDK offer must run after first-run choices and before preparation on both fast and renew paths"
+        );
         assert!(!native.contains("job.command(\"native-later\")"));
         assert!(!native.contains("prepare::stop_later"));
+        assert!(!native.contains("sdk_offer::at_start"));
         assert!(!sdk.contains("pub(crate) fn at_start"));
+        assert!(sdk.contains("pub(crate) fn start_offer("), "restored SDK offer entry point");
+        assert!(sdk.contains("answer_in_box("), "console-free explicit consent dialog");
+        assert!(sdk.contains("OfferResult::NoAnswer"), "missing UI/no answer must fetch nothing");
     }
 
     #[cfg(windows)]
