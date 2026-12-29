@@ -20,6 +20,7 @@ mod neural;
 mod online;
 pub(crate) mod overlay;
 mod picture;
+mod save_ui;
 mod share;
 mod textbox;
 mod tools;

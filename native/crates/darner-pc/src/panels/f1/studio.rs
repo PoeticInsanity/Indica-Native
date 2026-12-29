@@ -1,6 +1,6 @@
 //! F1 tools. Everything except an explicitly started measurement sleeps outside the menu.
 use super::*;
-use crate::panels::f1::{extra, picture, share, tools};
+use crate::panels::f1::{extra, picture, save_ui, share, tools};
 use crate::panels::f1::base::gpu::overlay::{display, perf};
 use std::{fs, path::PathBuf, time::Instant};
 
@@ -34,6 +34,8 @@ enum PageId {
     Plan,
     /// The last benchmark's results.
     Results,
+    /// Native save backups for the selected profile: browse, manual backup, restore.
+    Saves,
 }
 #[derive(Default)]
 pub(super) struct Studio {
@@ -68,6 +70,8 @@ pub(super) struct Studio {
     /// The results page's rows and the slot the result was saved to.
     results: Vec<(String, String)>,
     results_slot: Option<usize>,
+    /// Save management page state (loaded on open/re-enter, refresh, profile change, actions).
+    save: save_ui::SaveUi,
     names: Vec<String>,
     typing: String,
     gpu: String,
@@ -836,6 +840,10 @@ fn open(s: &mut State, page: PageId) {
             })
             .collect();
     }
+    if page == PageId::Saves {
+        let data = save_ui::shared_data();
+        edit(s).save.open(data);
+    }
     s.menu.look.shortcut = None;
     s.menu.look.bar = None;
     s.menu.look.open = None;
@@ -883,6 +891,7 @@ fn entries(s: &State, page: PageId) -> Vec<(String, String)> {
             row("Reset selected section", "Defaults"),
             row("Changed settings", "Review"),
             row("Settings profiles", "Manage"),
+            row(tr("save.title"), tr("save.home_value")),
             row("Menu scale", &format!("{}%", u.scale.max(80))),
             row("More actions", "Original toolbar"),
             row("Return to settings", "Back"),
@@ -938,6 +947,7 @@ fn entries(s: &State, page: PageId) -> Vec<(String, String)> {
             row("Back", ""),
         ],
         PageId::Rename => vec![row("Profile name", &format!("{}|", u.typing))],
+        PageId::Saves => u.save.entries(),
     }
 }
 fn pin(s: &mut State) {
@@ -1041,12 +1051,56 @@ fn profile_action(s: &mut State, i: usize, back: bool) {
         _ => {}
     }
 }
+fn save_help(s: &State, at: usize) -> String {
+    let u = ui(s);
+    let rows = u.save.rows();
+    let row = rows.get(at).copied().unwrap_or(save_ui::SaveRow::Back);
+    u.save.help(row, u.armed == Some(at))
+}
+fn saves_act(s: &mut State, a: u32, i: usize) {
+    let rows = ui(s).save.rows();
+    let Some(row) = rows.get(i).copied() else { return };
+    match row {
+        save_ui::SaveRow::Profile if a & (LEFT | RIGHT | CONFIRM) != 0 => {
+            let back = a & LEFT != 0;
+            edit(s).armed = None;
+            s.menu.note = None;
+            let _ = edit(s).save.select_profile(back);
+        }
+        save_ui::SaveRow::Refresh if a & CONFIRM != 0 => {
+            edit(s).armed = None;
+            edit(s).save.refresh();
+            s.menu.note = Some(tr("save.refreshed").to_owned());
+        }
+        save_ui::SaveRow::Create if a & CONFIRM != 0 => {
+            edit(s).armed = None;
+            let message = edit(s).save.create_manual();
+            s.menu.note = Some(message);
+        }
+        save_ui::SaveRow::Backup(index) if a & CONFIRM != 0 => {
+            if ui(s).armed == Some(i) {
+                edit(s).armed = None;
+                let message = edit(s).save.restore_selected(index);
+                s.menu.note = Some(message);
+                let len = entries(s, PageId::Saves).len();
+                let cursor = ui(s).cursor.min(len.saturating_sub(1));
+                edit(s).cursor = cursor;
+            } else {
+                edit(s).armed = Some(i);
+                s.menu.note = Some(tr("save.confirm_footer").to_owned());
+            }
+        }
+        save_ui::SaveRow::Back if a & CONFIRM != 0 => open(s, PageId::Home),
+        _ => {}
+    }
+}
 pub(super) fn act(s: &mut State, a: u32) {
     let Some(page) = ui(s).page else { return };
     if a & BACK != 0 {
         match page {
             PageId::Rename => open(s, PageId::Profiles),
             PageId::Plan | PageId::Results => open(s, PageId::Advisor),
+            PageId::Saves => open(s, PageId::Home),
             _ => leave(s),
         }
         return;
@@ -1078,8 +1132,12 @@ pub(super) fn act(s: &mut State, a: u32) {
     }
     if a & CONFIRM == 0
         && !(a & (LEFT | RIGHT) != 0
-            && (page == PageId::Profiles && i == 0 || page == PageId::Home && i == 8))
+            && (page == PageId::Profiles && i == 0 || page == PageId::Home && i == 9 || page == PageId::Saves && i == 0))
     {
+        return;
+    }
+    if page == PageId::Saves {
+        saves_act(s, a, i);
         return;
     }
     match page {
@@ -1108,7 +1166,8 @@ pub(super) fn act(s: &mut State, a: u32) {
             }
             6 => open(s, PageId::Changes),
             7 => open(s, PageId::Profiles),
-            8 => {
+            8 => open(s, PageId::Saves),
+            9 => {
                 let scale = ui(s).scale;
                 let next = if a & LEFT != 0 {
                     if scale <= 80 { 125 } else { scale - 5 }
@@ -1120,11 +1179,11 @@ pub(super) fn act(s: &mut State, a: u32) {
                 edit(s).scale = next;
                 menu::set_value(s, "menu_scale", Some(&next.to_string()));
             }
-            9 => {
+            10 => {
                 leave(s);
                 enter_full_bar(s, false);
             }
-            10 => leave(s),
+            11 => leave(s),
             _ => {}
         },
         PageId::Advisor if i < GOALS.len() => {
@@ -1222,6 +1281,7 @@ pub(super) fn decorate(s: &State, v: &mut View) {
     let at = u.cursor.min(data.len() - 1);
     let tab = match page {
         PageId::Plan | PageId::Results => 1,
+        PageId::Saves => 0,
         _ => PAGES.iter().position(|p| *p == page).unwrap_or(2),
     };
     v.tabs = TITLES.iter().map(|t| t.to_string()).collect();
@@ -1246,6 +1306,7 @@ pub(super) fn decorate(s: &State, v: &mut View) {
         PageId::Plan=>plan_help(s, at),
         PageId::Results=>tr("bench.results.help").to_owned(),
         PageId::Profiles=>"Six settings slots, separate from player saves. Loading imports shareable graphics and controls. Duplicate writes to the next slot. Existing slots require confirmation.".into(),
+        PageId::Saves=>save_help(s, at),
         PageId::Changes=>"Opening values are shown. Select one to restore it without changing other settings.".into(),
         PageId::Rename=>"Type letters, spaces or numbers. Enter saves. Esc cancels.".into(),
         PageId::About=>format!("{}\nUse F1 to return to the game. F3 displays performance statistics.",u.result),
@@ -1267,11 +1328,13 @@ pub(super) fn decorate(s: &State, v: &mut View) {
                 .map(|(i, st)| (format!("{}: {}", st.label, chain(st)), now == Some(PlanRow::Step(i))))
                 .collect()
         }
+        PageId::Saves if at == 0 => ui(s).save.profile_options(),
         _ => vec![],
     };
     let heading = match page {
         PageId::Plan => tr("bench.plan.title").to_owned(),
         PageId::Results => tr("bench.results.title").to_owned(),
+        PageId::Saves => tr("save.title").to_owned(),
         _ => TITLES[tab].into(),
     };
     v.lines = vec![Line::Heading(heading)];
@@ -1292,7 +1355,16 @@ pub(super) fn decorate(s: &State, v: &mut View) {
     v.choosing = None;
     v.top = None;
     v.search = None;
-    v.kinds = vec![dmenu::RowKind::Action; v.lines.len()];
+    v.kinds = if page == PageId::Saves {
+        std::iter::once(dmenu::RowKind::Action)
+            .chain(u.save.rows().into_iter().map(|row| match row {
+                save_ui::SaveRow::Backup(_) | save_ui::SaveRow::StoreError | save_ui::SaveRow::Empty => dmenu::RowKind::Plain,
+                _ => dmenu::RowKind::Action,
+            }))
+            .collect()
+    } else {
+        vec![dmenu::RowKind::Action; v.lines.len()]
+    };
     v.tags = vec![vec![]; v.lines.len()];
     v.notes.clear();
     v.waiting = None;
@@ -1376,6 +1448,30 @@ pub(in crate::panels::f1) fn shortcuts(s: &mut State, keys: &[u8], fresh: &[u8])
     show(s);
     true
 }
+#[cfg(test)]
+pub(in crate::panels::f1) fn saves_rows(s: &State) -> Option<Vec<(String, String)>> {
+    (ui(s).page == Some(PageId::Saves)).then(|| ui(s).save.entries())
+}
+
+#[cfg(test)]
+pub(in crate::panels::f1) fn saves_armed(s: &State) -> Option<usize> {
+    ui(s).armed
+}
+
+#[cfg(test)]
+pub(in crate::panels::f1) fn saves_help(s: &State) -> Option<String> {
+    if ui(s).page != Some(PageId::Saves) {
+        return None;
+    }
+    let len = entries(s, PageId::Saves).len();
+    Some(save_help(s, ui(s).cursor.min(len.saturating_sub(1))))
+}
+
+#[cfg(test)]
+pub(in crate::panels::f1) fn on_home(s: &State) -> bool {
+    ui(s).page == Some(PageId::Home)
+}
+
 fn backup(s: &State) {
     if !s.path.is_file() {
         return;

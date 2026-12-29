@@ -1,5 +1,8 @@
 use super::*;
 
+/// Serializes tests that drive the global F10 menu state and painted overlay.
+pub(super) static MENU_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// One picture as a PNG file, over a grey that stands for the game.
 fn png(path: &Path, output: [u32; 2], pane: &crate::panels::Pane) {
     let [w, h] = output;
@@ -526,6 +529,7 @@ fn the_header_and_docks_do_not_collide(output: [u32; 2], pictures: Option<&Path>
 fn the_menu_opens_changes_what_it_shows_and_closes() {
     // This test drives trainer_choice::set, which updates the global active trainer.
     let _active_guard = crate::optional_mods::TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _menu_guard = MENU_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let folder = std::env::temp_dir().join(format!("hustler-menu-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("menu_style.ini"), "language = en\n").unwrap();
@@ -814,4 +818,275 @@ fn a_small_card_starts_as_the_smaller_console_unless_the_player_chose() {
     assert_eq!(of(None, 10240), None);
     assert_eq!(of(None, 0), None);
     assert_eq!(of(Some("series-s"), 24576).as_deref(), Some("series-s"));
+}
+
+#[test]
+fn save_management_ui_actions_previews_and_existing_tools_remain() {
+    use crate::player::profiles;
+    use crate::player::save_recovery::{self, BackupKind};
+    let _menu_guard = MENU_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let folder = std::env::temp_dir().join(format!("indica-save-ui-menu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("menu_style.ini"), "language = en\n").unwrap();
+    let file = folder.join("settings.ini");
+    crate::settings::load(file.clone());
+    load(file.clone());
+
+    let data = save_ui::fixture::temp_root("ui-main");
+    save_ui::fixture::seed_saves(&data, "v1");
+    let second = profiles::add(&data).unwrap().unwrap();
+    let p2_folder = profiles::folder(&data, &second.id);
+    save_ui::fixture::seed_saves(&p2_folder, "p2");
+    let pre_import = save_ui::fixture::make_backup(&data, BackupKind::PreImport);
+    std::thread::sleep(std::time::Duration::from_millis(6));
+    let pre_restore = save_ui::fixture::make_backup(&data, BackupKind::PreRestore);
+    std::thread::sleep(std::time::Duration::from_millis(6));
+    let auto = save_ui::fixture::make_backup(&data, BackupKind::Auto);
+    std::thread::sleep(std::time::Duration::from_millis(6));
+    let manual = save_ui::fixture::make_backup(&data, BackupKind::Manual);
+    let manual = save_recovery::pin_backup(&data.join("save-backups"), &manual.id).unwrap();
+    std::fs::write(data.join("saves").join("save-slot-1.dat"), b"live-changed").unwrap();
+    let settings = data.join("saves").join("SettingsProfileSettings0");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("settings.dat"), b"settings-live").unwrap();
+    let store = data.join("save-backups");
+    let _data_guard = save_ui::use_test_data(&data);
+    assert_eq!(save_ui::shared_data().as_deref(), Some(data.as_path()));
+
+    let pictures = std::env::var_os("DARNER_TEST_SAVE_PICTURES").map(PathBuf::from);
+    if let Some(to) = &pictures {
+        std::fs::create_dir_all(to).unwrap();
+    }
+    let press = |what| {
+        input_with_state(what, 0, &[]);
+        input_with_state(0, 0, &[])
+    };
+    let paint = |w: u32, h: u32| {
+        assert!(look::show(state().as_ref().unwrap()), "Saves page paints at {w}x{h}");
+        menu::show(state().as_ref().unwrap());
+        overlay::painted((w, h)).expect("Saves page painted")
+    };
+    let down = |n: usize| {
+        for _ in 0..n {
+            look::act_on(state().as_mut().unwrap(), DOWN);
+        }
+    };
+    let up = |n: usize| {
+        for _ in 0..n {
+            look::act_on(state().as_mut().unwrap(), UP);
+        }
+    };
+    let home_then_saves = || {
+        look::act_on(state().as_mut().unwrap(), BACK);
+        assert!(look::studio::on_home(state().as_ref().unwrap()));
+        for _ in 0..8 {
+            look::act_on(state().as_mut().unwrap(), DOWN);
+        }
+        look::act_on(state().as_mut().unwrap(), CONFIRM);
+    };
+
+    assert!(overlay::painted((2560, 1440)).is_none());
+    assert!(press(TOGGLE) && menu_open());
+    look::click(state().as_mut().unwrap(), overlay::dmenu::Hit::More);
+    let home = paint(2560, 1440);
+    assert!(look::studio::on_home(state().as_ref().unwrap()) && final_home_has_save_row(&home));
+
+    // Open Save management from the Tools home row with the keyboard.
+    down(8);
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    let rows = look::studio::saves_rows(state().as_ref().unwrap()).expect("Save management page opens");
+    assert_eq!(rows.len(), 10);
+    assert_eq!(rows[0].0, "Profile");
+    assert!(rows[0].1.contains("Player 1") && rows[0].1.contains("(main)"), "{:?}", rows[0]);
+    assert_eq!(rows[1].1, "Inactive");
+    for (offset, info) in [&manual, &auto, &pre_restore, &pre_import].iter().enumerate() {
+        let (label, value) = &rows[4 + offset];
+        assert!(value.contains(&info.id), "{label} {value} missing {}", info.id);
+        assert!(value.contains("files") && value.contains("UTC"), "{label} {value}");
+    }
+    assert_eq!(rows[4].0, "Manual backup");
+    assert!(rows[4].1.contains("Pinned"));
+    assert_eq!(rows[5].0, "Automatic backup");
+    assert_eq!(rows[6].0, "Pre-restore backup");
+    assert_eq!(rows[7].0, "Pre-import backup");
+
+    // Full 2560x1440 list preview, with the newest backup selected (detail pane).
+    down(4);
+    let list_help = look::studio::saves_help(state().as_ref().unwrap()).unwrap();
+    assert!(list_help.split_whitespace().collect::<String>().contains(&manual.id));
+    assert!(list_help.contains("Pinned") && list_help.contains("8.5 KiB"));
+    let full = paint(2560, 1440);
+    assert!(full.texels.iter().any(|t| t >> 24 == 255) && full.at[0] + full.size[0] <= 2560 && full.at[1] + full.size[1] <= 1440);
+    if let Some(to) = &pictures {
+        png(&to.join("save-management-2560.png"), [2560, 1440], &full);
+    }
+
+    // Narrow left dock 1280x720 preview: select Pre-restore (row 6) so the scrolled dock shows
+    // the backup variants; then return to the newest Manual backup for the confirm preview.
+    down(2);
+    menu::set_value(state().as_mut().unwrap(), "menu_layout", Some("left"));
+    let docked = paint(1280, 720);
+    assert!(docked.at[0] + docked.size[0] <= 1280 && docked.at[1] + docked.size[1] <= 720);
+    if let Some(to) = &pictures {
+        png(&to.join("save-management-dock-1280.png"), [1280, 720], &docked);
+    }
+    menu::set_value(state().as_mut().unwrap(), "menu_layout", None);
+    up(2);
+    paint(2560, 1440);
+
+    // First Enter only arms: explicit replace/pre-restore explanation, no disk change yet.
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    assert_eq!(look::studio::saves_armed(state().as_ref().unwrap()), Some(4));
+    assert_eq!(
+        state().as_ref().unwrap().menu.note.as_deref(),
+        Some("Press Enter/A again to restore, or Esc/B to cancel")
+    );
+    let confirm_help = look::studio::saves_help(state().as_ref().unwrap()).unwrap();
+    assert!(confirm_help.contains("Confirm restore of Manual backup"), "{confirm_help}");
+    assert!(confirm_help.contains("Restoring replaces the current saves and storage for profile Player 1"), "{confirm_help}");
+    assert!(confirm_help.contains("Other profiles and settings are not changed"), "{confirm_help}");
+    assert!(confirm_help.contains("A pre-restore backup of current save data is created automatically first"), "{confirm_help}");
+    assert!(confirm_help.contains("Press Enter/A again to restore, or Esc/B to cancel"), "{confirm_help}");
+    assert_eq!(save_recovery::backups(&store).unwrap().len(), 4, "arming must not write");
+    assert_eq!(std::fs::read(data.join("saves").join("save-slot-1.dat")).unwrap(), b"live-changed");
+    let confirm = paint(2560, 1440);
+    if let Some(to) = &pictures {
+        png(&to.join("save-management-confirm-2560.png"), [2560, 1440], &confirm);
+    }
+
+    // Back cancels the armed restore, returns to Home, and changes nothing.
+    look::act_on(state().as_mut().unwrap(), BACK);
+    assert!(look::studio::on_home(state().as_ref().unwrap()));
+    assert_eq!(look::studio::saves_armed(state().as_ref().unwrap()), None);
+    assert_eq!(save_recovery::backups(&store).unwrap().len(), 4);
+    assert_eq!(std::fs::read(data.join("saves").join("save-slot-1.dat")).unwrap(), b"live-changed");
+
+    // Re-enter (re-read on open), then create a manual backup on explicit action only.
+    for _ in 0..8 {
+        look::act_on(state().as_mut().unwrap(), DOWN);
+    }
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    assert_eq!(look::studio::saves_rows(state().as_ref().unwrap()).unwrap().len(), 10);
+    assert_eq!(save_recovery::backups(&store).unwrap().len(), 4, "re-entering must not write");
+    down(3);
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    let after_manual = save_recovery::backups(&store).unwrap();
+    assert_eq!(after_manual.len(), 5);
+    assert_eq!(after_manual[0].kind, BackupKind::Manual);
+    let manual_note = state().as_ref().unwrap().menu.note.clone().unwrap();
+    assert!(manual_note.starts_with("Manual backup created:"), "{manual_note}");
+    assert!(manual_note.contains(&after_manual[0].id), "{manual_note}");
+    assert!(after_manual[0].created_unix_ns > manual.created_unix_ns);
+    assert_eq!(save_recovery::backups(&store).unwrap().iter().filter(|b| b.kind == BackupKind::Manual).count(), 2);
+
+    // Restore through the real two-step confirmation: pre-restore backup is made first and reported.
+    home_then_saves();
+    let rows = look::studio::saves_rows(state().as_ref().unwrap()).unwrap();
+    assert_eq!(rows.len(), 11);
+    let auto_row = rows.iter().position(|(_, value)| value.contains(&auto.id)).expect("auto backup row");
+    down(auto_row);
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    assert_eq!(look::studio::saves_armed(state().as_ref().unwrap()), Some(auto_row));
+    assert_eq!(save_recovery::backups(&store).unwrap().len(), 5, "arming must not restore");
+    assert_eq!(std::fs::read(data.join("saves").join("save-slot-1.dat")).unwrap(), b"live-changed");
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    let restored_note = state().as_ref().unwrap().menu.note.clone().unwrap();
+    assert!(restored_note.starts_with("Restore complete:"), "{restored_note}");
+    assert!(restored_note.contains(&auto.id), "{restored_note}");
+    assert!(restored_note.contains("Pre-restore backup created first:"), "{restored_note}");
+    let after_restore = save_recovery::backups(&store).unwrap();
+    assert_eq!(after_restore.len(), 6);
+    let newest_pre = after_restore
+        .iter()
+        .filter(|info| info.kind == BackupKind::PreRestore)
+        .max_by_key(|info| info.created_unix_ns)
+        .expect("new pre-restore backup");
+    assert!(restored_note.contains(&newest_pre.id), "{restored_note} missing {}", newest_pre.id);
+    assert!(restored_note.contains("files") && restored_note.contains("KiB") && restored_note.contains("UTC"));
+    let original_slot: Vec<u8> = {
+        let pattern = b"v1|";
+        (0..1024).map(|i| pattern[i % pattern.len()]).collect()
+    };
+    assert_eq!(std::fs::read(data.join("saves").join("save-slot-1.dat")).unwrap(), original_slot);
+    assert_eq!(
+        std::fs::read(data.join("saves").join("SettingsProfileSettings0").join("settings.dat")).unwrap(),
+        b"settings-live"
+    );
+    // Last result row keeps the full outcome with the pre-restore id.
+    let rows = look::studio::saves_rows(state().as_ref().unwrap()).unwrap();
+    assert_eq!(rows.len(), 12);
+    let last_row = rows.iter().position(|(label, _)| label == "Last result").unwrap();
+    assert_eq!(last_row, 10);
+    down((last_row + rows.len() - auto_row) % rows.len());
+    let outcome_help = look::studio::saves_help(state().as_ref().unwrap()).unwrap();
+    assert_eq!(
+        outcome_help.split_whitespace().collect::<String>(),
+        restored_note.split_whitespace().collect::<String>()
+    );
+    assert!(outcome_help.split_whitespace().collect::<String>().contains(&newest_pre.id));
+
+    // Empty store state on the second profile (chosen with LEFT/RIGHT on Profile row).
+    home_then_saves();
+    look::act_on(state().as_mut().unwrap(), RIGHT);
+    let empty_rows = look::studio::saves_rows(state().as_ref().unwrap()).unwrap();
+    assert!(empty_rows[0].1.contains("(p2)"), "{:?}", empty_rows[0]);
+    assert_eq!(empty_rows[4].0, "No backups yet");
+    assert_eq!(empty_rows[4].1, "Use Create manual backup to make the first one");
+    let empty = paint(2560, 1440);
+    if let Some(to) = &pictures {
+        png(&to.join("save-management-empty-2560.png"), [2560, 1440], &empty);
+    }
+    look::act_on(state().as_mut().unwrap(), LEFT);
+    let main_rows = look::studio::saves_rows(state().as_ref().unwrap()).unwrap();
+    assert!(main_rows[0].1.contains("(main)"), "{:?}", main_rows[0]);
+    assert_eq!(main_rows.len(), 12);
+
+    // Active-session refusal: guard warning before confirm, real fail-closed error, nothing changed.
+    let marker = save_ui::fixture::write_marker(&data, "pid=777777\ntoken=save-ui-preview\n");
+    let marker_bytes = std::fs::read(&marker).unwrap();
+    let live_bytes = std::fs::read(data.join("saves").join("save-slot-1.dat")).unwrap();
+    let backups_before_refusal = save_recovery::backups(&store).unwrap();
+    home_then_saves();
+    let rows = look::studio::saves_rows(state().as_ref().unwrap()).unwrap();
+    assert_eq!(rows[1].1, "Active — backup and restore will be refused during this game session");
+    down(4);
+    let armed_help = look::studio::saves_help(state().as_ref().unwrap()).unwrap();
+    assert!(armed_help.contains("Session guard is active: this action will be refused with the real error until the game session ends. Nothing will be changed."), "{armed_help}");
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    assert_eq!(look::studio::saves_armed(state().as_ref().unwrap()), Some(4));
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    let refused_note = state().as_ref().unwrap().menu.note.clone().unwrap();
+    assert!(refused_note.starts_with("Restore failed:"), "{refused_note}");
+    assert!(refused_note.contains("a game session is active; save restore refused"), "{refused_note}");
+    assert_eq!(std::fs::read(&marker).unwrap(), marker_bytes, "marker must remain untouched");
+    assert_eq!(std::fs::read(data.join("saves").join("save-slot-1.dat")).unwrap(), live_bytes);
+    assert_eq!(save_recovery::backups(&store).unwrap(), backups_before_refusal);
+    let rows_after_refusal = look::studio::saves_rows(state().as_ref().unwrap()).unwrap();
+    assert_eq!(rows_after_refusal.len(), rows.len(), "failed restore does not reload or drop rows");
+    // Show the refusal state with the Last result row selected.
+    let last_row = rows_after_refusal.len() - 2;
+    down((last_row + rows_after_refusal.len() - 4) % rows_after_refusal.len());
+    let refused_help = look::studio::saves_help(state().as_ref().unwrap()).unwrap();
+    assert_eq!(refused_help, refused_note);
+    let refusal = paint(2560, 1440);
+    if let Some(to) = &pictures {
+        png(&to.join("save-management-refusal-2560.png"), [2560, 1440], &refusal);
+    }
+
+    menu::set_value(state().as_mut().unwrap(), "menu_layout", None);
+    assert!(!press(TOGGLE) && !menu_open());
+    assert!(overlay::painted((2560, 1440)).is_none());
+    drop(_data_guard);
+    save_ui::fixture::cleanup(&data);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// The Tools home page has a clickable Save management row (entries row 8 = hit row 9).
+fn final_home_has_save_row(pane: &crate::panels::Pane) -> bool {
+    use overlay::dmenu::{Hit, hit_at};
+    let points = (0..pane.size[1]).step_by(4).flat_map(|y| (0..pane.size[0]).step_by(24).map(move |x| (x, y)));
+    points
+        .filter_map(|(x, y)| hit_at((pane.at[0] + x, pane.at[1] + y)))
+        .any(|hit| matches!(hit, Hit::Row { row: 9, .. }))
 }
