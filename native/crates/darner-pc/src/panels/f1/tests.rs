@@ -807,6 +807,283 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// Waits (bounded) for a condition on the test fake presence transport's log.
+fn wait_presence_log(
+    log: &std::sync::Mutex<crate::presence::test_support::FakeLog>,
+    mut done: impl FnMut(&crate::presence::test_support::FakeLog) -> bool,
+) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        if done(&log.lock().unwrap_or_else(|e| e.into_inner())) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// Restores the two presence environment overrides and stops/cleans the process-wide fake
+/// presence controller/session even if an assertion panics.
+struct PresenceTestGuard {
+    opt_in: Option<std::ffi::OsString>,
+    app_id: Option<std::ffi::OsString>,
+}
+
+impl PresenceTestGuard {
+    fn isolate() -> Self {
+        let opt_in = std::env::var_os("INDICA_DISCORD_PRESENCE");
+        let app_id = std::env::var_os("INDICA_DISCORD_APP_ID");
+        // SAFETY: this test holds MENU_STATE_LOCK and restores both variables in Drop; no
+        // other test mutates these presence variables.
+        unsafe {
+            std::env::remove_var("INDICA_DISCORD_PRESENCE");
+            std::env::remove_var("INDICA_DISCORD_APP_ID");
+        }
+        crate::presence::test_support::cleanup();
+        Self { opt_in, app_id }
+    }
+}
+
+impl Drop for PresenceTestGuard {
+    fn drop(&mut self) {
+        crate::presence::test_support::cleanup();
+        // SAFETY: restores the values saved under MENU_STATE_LOCK.
+        unsafe {
+            match self.opt_in.take() {
+                Some(value) => std::env::set_var("INDICA_DISCORD_PRESENCE", value),
+                None => std::env::remove_var("INDICA_DISCORD_PRESENCE"),
+            }
+            match self.app_id.take() {
+                Some(value) => std::env::set_var("INDICA_DISCORD_APP_ID", value),
+                None => std::env::remove_var("INDICA_DISCORD_APP_ID"),
+            }
+        }
+    }
+}
+
+#[test]
+fn presence_ui_row_persists_toggles_dormant_and_re_enables_with_fake() {
+    let _menu_guard = MENU_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _presence_guard = PresenceTestGuard::isolate();
+    let folder = std::env::temp_dir().join(format!("indica-presence-ui-menu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("menu_style.ini"), "language = en\n").unwrap();
+    let file = folder.join("settings.ini");
+    crate::settings::load(file.clone());
+    load(file.clone());
+    let menu_file = folder.join("menu_style.ini");
+    let kept = || std::fs::read_to_string(&menu_file).unwrap_or_default();
+    let fake = crate::presence::test_support::install_fake();
+    let pictures = std::env::var_os("DARNER_TEST_PRESENCE_PICTURES").map(PathBuf::from);
+    if let Some(to) = &pictures {
+        std::fs::create_dir_all(to).unwrap();
+    }
+    let output = [2560u32, 1440];
+    let press = |what| {
+        input_with_state(what, 0, &[]);
+        input_with_state(0, 0, &[])
+    };
+    let paint = |w: u32, h: u32| {
+        assert!(look::show(state().as_ref().unwrap()), "Presence page paints at {w}x{h}");
+        menu::show(state().as_ref().unwrap());
+        overlay::painted((w, h)).expect("Presence page painted")
+    };
+    let save_preview = |name: &str, w: u32, h: u32, dock: bool| {
+        let Some(to) = &pictures else { return };
+        if dock {
+            menu::set_value(state().as_mut().unwrap(), "menu_layout", Some("left"));
+        }
+        let pane = paint(w, h);
+        png(&to.join(name), [w, h], &pane);
+        if dock {
+            menu::set_value(state().as_mut().unwrap(), "menu_layout", None);
+        }
+        // Repaint the full layout so later captures/hit checks use it.
+        let _ = paint(output[0], output[1]);
+    };
+    let localized = |key: &str| i18n::text(key).to_owned();
+    let probe = || look::presence_ui_probe(state().as_mut().unwrap());
+    let snapshot = || look::presence_ui_snapshot(state().as_ref().unwrap());
+
+    assert!(overlay::painted((output[0], output[1])).is_none());
+    assert!(press(TOGGLE) && menu_open());
+
+    // Default is Off; the row is on the simple Advanced page (Tools sections merged), with
+    // the localized label/about/status, and is navigable with Up/Down like any row.
+    let first = probe();
+    assert!(first.selected, "Discord Rich Presence row is present and selected");
+    assert_eq!(first.row, 0, "presence row is the first row of the Integrations section");
+    assert!(first.tab >= 1, "presence row sits on its real Advanced/Tools page");
+    assert_eq!(first.values, (2, 0));
+    assert_eq!(first.label, localized("look.presence.label"));
+    assert_eq!(first.value, localized("menu.choice.off"));
+    assert_eq!(first.choices, [localized("menu.choice.off"), localized("menu.choice.on")]);
+    assert!(first.help_title.eq_ignore_ascii_case(&localized("look.presence.label")), "{:?}", first.help_title);
+    assert!(first.help_text.contains(&localized("look.presence.about")), "{:?}", first.help_text);
+    assert!(first.notes.iter().any(|note| note == &localized("look.presence.note.off")), "{:?}", first.notes);
+    assert!(!kept().contains("discord_presence ="), "default writes no opt-in key: {}", kept());
+    assert_eq!(fake.lock().unwrap().connects, 0, "default off never creates a transport/worker");
+    save_preview("presence-off-2560.png", output[0], output[1], false);
+    save_preview("presence-off-dock-1280.png", 1280, 720, true);
+
+    // Navigation through the real input action path: Down leaves the row, Up returns to it.
+    look::act_on(state().as_mut().unwrap(), DOWN);
+    assert!(!snapshot().selected, "Down moves off the presence row");
+    look::act_on(state().as_mut().unwrap(), UP);
+    assert!(snapshot().selected, "Up returns to the presence row");
+
+    // Enter toggles On; no app ID is configured -> persisted on, dormant, honest missing-ID
+    // note, and zero transport/worker/factory calls.
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    let missing = probe();
+    assert_eq!(missing.values, (2, 1));
+    assert_eq!(missing.value, localized("menu.choice.on"));
+    assert!(kept().contains("discord_presence = on"), "{}", kept());
+    assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some(localized("look.presence.note.missing_id").as_str()));
+    assert!(missing.notes.iter().any(|note| note == &localized("look.presence.note.missing_id")), "{:?}", missing.notes);
+    assert_eq!(fake.lock().unwrap().connects, 0, "missing ID stays dormant: no transport");
+    assert!(fake.lock().unwrap().activities.is_empty());
+    save_preview("presence-on-missing-id-2560.png", output[0], output[1], false);
+    save_preview("presence-on-missing-id-dock-1280.png", 1280, 720, true);
+
+    // Enter again turns it Off, persists off, and does not attempt a transport.
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    let off = probe();
+    assert_eq!(off.values, (2, 0));
+    assert_eq!(off.value, localized("menu.choice.off"));
+    assert!(kept().contains("discord_presence = off"), "{}", kept());
+    assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some(localized("look.presence.note.off").as_str()));
+    assert_eq!(fake.lock().unwrap().connects, 0);
+
+    // Right/Left also toggle the two-state row and persist the same key.
+    look::act_on(state().as_mut().unwrap(), RIGHT);
+    assert!(kept().contains("discord_presence = on"), "{}", kept());
+    assert_eq!(probe().values, (2, 1));
+    look::act_on(state().as_mut().unwrap(), LEFT);
+    assert!(kept().contains("discord_presence = off"), "{}", kept());
+    assert_eq!(probe().values, (2, 0));
+    assert_eq!(fake.lock().unwrap().connects, 0);
+
+    // Invalid app ID: On is persisted but stays dormant with the invalid-ID note and no transport.
+    menu::set_value(state().as_mut().unwrap(), "discord_app_id", Some("bad"));
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    let invalid = probe();
+    assert_eq!(invalid.values, (2, 1));
+    assert!(kept().contains("discord_presence = on") && kept().contains("discord_app_id = bad"), "{}", kept());
+    assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some(localized("look.presence.note.invalid_id").as_str()));
+    assert!(invalid.notes.iter().any(|note| note == &localized("look.presence.note.invalid_id")), "{:?}", invalid.notes);
+    assert_eq!(fake.lock().unwrap().connects, 0, "invalid ID stays dormant: no transport");
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    assert!(kept().contains("discord_presence = off"), "{}", kept());
+
+    // Valid custom app ID + fake transport: On starts the real process-wide controller via
+    // the reset/re-enable-safe API, waits for the fake activity, Off stops/clears, and On
+    // again re-enables a fresh worker/transport after the stop (controller reset).
+    let custom_id = "1585909274608013455";
+    menu::set_value(state().as_mut().unwrap(), "discord_app_id", Some(custom_id));
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    let configured = probe();
+    assert_eq!(configured.values, (2, 1));
+    assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some(localized("look.presence.note.started").as_str()));
+    assert!(configured.notes.iter().any(|note| note == &localized("look.presence.note.configured")), "{:?}", configured.notes);
+    assert!(kept().contains("discord_presence = on"), "{}", kept());
+    assert!(wait_presence_log(&fake, |log| log.activities.len() == 1), "fake transport received presence activity");
+    {
+        let log = fake.lock().unwrap();
+        assert_eq!(log.connects, 1);
+        assert!(log.activities[0].contains("\"details\":\"In game\"") && log.activities[0].contains("\"timestamps\":{\"start\":"));
+        assert!(!log.activities[0].contains("assets") && !log.activities[0].contains("state"));
+    }
+    save_preview("presence-on-configured-2560.png", output[0], output[1], false);
+    save_preview("presence-on-configured-dock-1280.png", 1280, 720, true);
+
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    assert!(kept().contains("discord_presence = off"), "{}", kept());
+    assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some(localized("look.presence.note.off").as_str()));
+    assert!(wait_presence_log(&fake, |log| log.clears == 1), "Off stops/clears once");
+    assert_eq!(fake.lock().unwrap().activities.len(), 1, "stopped session sends nothing more");
+
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    assert!(kept().contains("discord_presence = on"), "{}", kept());
+    assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some(localized("look.presence.note.started").as_str()));
+    assert!(wait_presence_log(&fake, |log| log.activities.len() == 2), "re-enable after stop starts a fresh worker/transport");
+    {
+        let log = fake.lock().unwrap();
+        assert!(log.connects >= 2, "fresh worker/transport connected after reset");
+        assert_eq!(log.clears, 1, "only the previous clean stop cleared");
+    }
+    // Leave the temp menu cleanly off and closed.
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    assert!(wait_presence_log(&fake, |log| log.clears == 2));
+    assert!(kept().contains("discord_presence = off"), "{}", kept());
+    assert!(!press(TOGGLE) && !menu_open());
+    drop(_presence_guard);
+    drop(_menu_guard);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn presence_locales_are_complete_and_keep_save_keys() {
+    const TAGS: [&str; 12] = ["cs", "de", "en", "es", "fr", "it", "pl", "pt-BR", "ru", "tr", "zh-CN", "zh-TW"];
+    const PRESENCE_KEYS: [&str; 11] = [
+        "look.presence.about",
+        "look.presence.label",
+        "look.presence.note.busy",
+        "look.presence.note.configured",
+        "look.presence.note.disabled",
+        "look.presence.note.failed",
+        "look.presence.note.invalid_id",
+        "look.presence.note.missing_id",
+        "look.presence.note.off",
+        "look.presence.note.started",
+        "look.section.presence",
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../locales");
+    for tag in TAGS {
+        let text = std::fs::read_to_string(root.join(format!("{tag}.json"))).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        let mut found = std::collections::BTreeMap::new();
+        let mut save_count = 0usize;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("\"save.") && trimmed.contains("\": ") {
+                save_count += 1;
+            }
+            for key in PRESENCE_KEYS {
+                let needle = format!("\"{key}\": ");
+                if let Some(rest) = trimmed.strip_prefix(&needle) {
+                    let rest = rest.strip_suffix(',').unwrap_or(rest);
+                    let value = rest.strip_prefix('"').and_then(|v| v.strip_suffix('"')).expect("quoted locale value");
+                    assert!(found.insert(key, value.to_owned()).is_none(), "{tag}: duplicate {key}");
+                }
+            }
+        }
+        assert_eq!(save_count, 107, "{tag}: existing save keys must be preserved");
+        for key in PRESENCE_KEYS {
+            let value = found.get(key).unwrap_or_else(|| panic!("{tag}: missing {key}"));
+            assert!(!value.is_empty(), "{tag}: empty {key}");
+            assert!(!value.contains('?') && !value.contains('\u{FFFD}'), "{tag}: corrupted {key}: {value}");
+            let lower = value.to_lowercase();
+            assert!(!lower.contains("darner") && !lower.contains("grand theft"), "{tag}: branded {key}: {value}");
+        }
+        let about = found["look.presence.about"].to_lowercase();
+        for phrase in ["discord_app_id", "indica_discord_app_id", "in game"] {
+            assert!(about.contains(phrase), "{tag}: about missing {phrase:?}: {}", found["look.presence.about"]);
+        }
+        assert!(found["look.presence.note.invalid_id"].contains("17-20"), "{tag}: invalid-ID note lost digit count");
+        if tag == "en" {
+            let about = &found["look.presence.about"];
+            for phrase in ["off by default", "No official app ID is bundled", "Only In game and elapsed time are sent", "no game title or private data"] {
+                assert!(about.contains(phrase), "English about missing {phrase:?}: {about}");
+            }
+        } else {
+            assert!(found["look.presence.about"].chars().any(|c| !c.is_ascii()), "{tag}: about must be translated");
+        }
+    }
+}
+
 #[test]
 fn a_small_card_starts_as_the_smaller_console_unless_the_player_chose() {
     let of = |kept: Option<&str>, mib: u64| console_of(kept.map(str::to_owned), mib << 20);
