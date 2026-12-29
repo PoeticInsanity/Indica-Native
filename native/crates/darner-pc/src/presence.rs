@@ -39,7 +39,14 @@
 //! waits. `crate::start` starts it at game-session start; `crate::system::ending` clears it
 //! on a clean exit/session ending. [`opt_out`] clears and stops it for a future runtime
 //! toggle (F10 UI/localization are a follow-up slice).
+//!
+//! Responses are parsed as bounded structured JSON with opcode and command/nonce checks;
+//! substring matching is never used. A handshake/connect timeout is a failure. A
+//! `SET_ACTIVITY` response timeout is explicitly *pending*, never success: the connection
+//! stays up, late ACK/ERROR frames are processed, and a retry is scheduled on the backoff
+//! cadence if still enabled.
 
+use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::io::AsRawHandle;
@@ -65,6 +72,11 @@ pub const PIPE_PREFIX: &str = r"\\.\pipe\discord-ipc-";
 
 const PIPE_INSTANCES: u8 = 10;
 const MAX_FRAME_BYTES: usize = 64 * 1024;
+const MAX_PIPE_BUFFER_BYTES: usize = MAX_FRAME_BYTES + 8 + 4096;
+const MAX_JSON_DEPTH: usize = 24;
+const MAX_POLL_EVENTS_PER_TICK: usize = 8;
+const HANDLER_LABEL_CHARS: usize = 64;
+const ERROR_MESSAGE_CHARS: usize = 160;
 const HANDSHAKE_WAIT: Duration = Duration::from_millis(500);
 const RESPONSE_WAIT: Duration = Duration::from_millis(120);
 const CONFIG_READ_LIMIT: u64 = 64 * 1024;
@@ -227,31 +239,606 @@ fn take_frame(buffer: &mut Vec<u8>) -> io::Result<Option<(u32, String)>> {
     Ok(Some((opcode, body)))
 }
 
-fn frame_is_ready(body: &str) -> bool {
-    body.contains("\"evt\"") && body.contains("\"READY\"")
+// ---- Structured bounded JSON parser (no dependencies) ------------------------------------------------------
+
+/// A parsed JSON value. Arrays/bools/null are validated and need not keep their payloads;
+/// objects keep their entries for field lookup (last duplicate wins, as in common parsers).
+#[derive(Debug, Clone, PartialEq)]
+enum Json {
+    Null,
+    Bool,
+    Number(String),
+    String(String),
+    Array,
+    Object(Vec<(String, Json)>),
 }
 
-fn frame_is_error(body: &str) -> bool {
-    body.contains("\"evt\"") && body.contains("\"ERROR\"")
+impl Json {
+    fn field(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Object(entries) => entries.iter().rev().find(|(name, _)| name == key).map(|(_, value)| value),
+            _ => None,
+        }
+    }
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn parse(text: &'a str) -> Result<Json, ()> {
+        let mut parser = Self { bytes: text.as_bytes(), pos: 0 };
+        parser.skip_ws();
+        let value = parser.value(0)?;
+        parser.skip_ws();
+        if parser.pos != parser.bytes.len() {
+            return Err(());
+        }
+        Ok(value)
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+            self.pos += 1;
+        }
+    }
+
+    fn value(&mut self, depth: usize) -> Result<Json, ()> {
+        if depth > MAX_JSON_DEPTH {
+            return Err(());
+        }
+        match self.peek().ok_or(())? {
+            b'n' => {
+                self.literal(b"null")?;
+                Ok(Json::Null)
+            }
+            b't' => {
+                self.literal(b"true")?;
+                Ok(Json::Bool)
+            }
+            b'f' => {
+                self.literal(b"false")?;
+                Ok(Json::Bool)
+            }
+            b'"' => Ok(Json::String(self.string()?)),
+            b'-' | b'0'..=b'9' => Ok(Json::Number(self.number()?)),
+            b'[' => self.array(depth),
+            b'{' => self.object(depth),
+            _ => Err(()),
+        }
+    }
+
+    fn literal(&mut self, word: &[u8]) -> Result<(), ()> {
+        let end = self.pos.checked_add(word.len()).ok_or(())?;
+        if self.bytes.get(self.pos..end) == Some(word) {
+            self.pos = end;
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+
+    fn hex4(&mut self) -> Result<u16, ()> {
+        let end = self.pos.checked_add(4).ok_or(())?;
+        let digits = self.bytes.get(self.pos..end).ok_or(())?;
+        let mut value = 0u16;
+        for &byte in digits {
+            let digit = match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'a'..=b'f' => byte - b'a' + 10,
+                b'A'..=b'F' => byte - b'A' + 10,
+                _ => return Err(()),
+            };
+            value = (value << 4) | u16::from(digit);
+        }
+        self.pos = end;
+        Ok(value)
+    }
+
+    fn string(&mut self) -> Result<String, ()> {
+        if self.peek() != Some(b'"') {
+            return Err(());
+        }
+        self.pos += 1;
+        let mut out = Vec::new();
+        loop {
+            let byte = self.peek().ok_or(())?;
+            self.pos += 1;
+            match byte {
+                b'"' => return String::from_utf8(out).map_err(|_| ()),
+                b'\\' => {
+                    let escaped = self.peek().ok_or(())?;
+                    self.pos += 1;
+                    match escaped {
+                        b'"' | b'\\' | b'/' => out.push(escaped),
+                        b'b' => out.push(0x08),
+                        b'f' => out.push(0x0c),
+                        b'n' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
+                        b'u' => {
+                            let first = self.hex4()?;
+                            let scalar = if (0xD800..=0xDBFF).contains(&first) {
+                                if self.peek() != Some(b'\\') {
+                                    return Err(());
+                                }
+                                self.pos += 1;
+                                if self.peek() != Some(b'u') {
+                                    return Err(());
+                                }
+                                self.pos += 1;
+                                let second = self.hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&second) {
+                                    return Err(());
+                                }
+                                0x1_0000 + (((u32::from(first) - 0xD800) << 10) | (u32::from(second) - 0xDC00))
+                            } else if (0xDC00..=0xDFFF).contains(&first) {
+                                return Err(());
+                            } else {
+                                u32::from(first)
+                            };
+                            let ch = char::from_u32(scalar).ok_or(())?;
+                            let mut encoded = [0u8; 4];
+                            out.extend_from_slice(ch.encode_utf8(&mut encoded).as_bytes());
+                        }
+                        _ => return Err(()),
+                    }
+                }
+                0x00..=0x1f => return Err(()),
+                _ => out.push(byte),
+            }
+        }
+    }
+
+    fn number(&mut self) -> Result<String, ()> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek().ok_or(())? {
+            b'0' => self.pos += 1,
+            b'1'..=b'9' => {
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(()),
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(());
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(());
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        std::str::from_utf8(&self.bytes[start..self.pos]).map(str::to_owned).map_err(|_| ())
+    }
+
+    fn array(&mut self, depth: usize) -> Result<Json, ()> {
+        self.pos += 1; // '['
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(Json::Array);
+        }
+        loop {
+            self.skip_ws();
+            let _ = self.value(depth + 1)?;
+            self.skip_ws();
+            match self.peek().ok_or(())? {
+                b',' => {
+                    self.pos += 1;
+                }
+                b']' => {
+                    self.pos += 1;
+                    return Ok(Json::Array);
+                }
+                _ => return Err(()),
+            }
+        }
+    }
+
+    fn object(&mut self, depth: usize) -> Result<Json, ()> {
+        self.pos += 1; // '{'
+        self.skip_ws();
+        let mut entries = Vec::new();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(Json::Object(entries));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err(());
+            }
+            self.pos += 1;
+            self.skip_ws();
+            let value = self.value(depth + 1)?;
+            entries.push((key, value));
+            self.skip_ws();
+            match self.peek().ok_or(())? {
+                b',' => {
+                    self.pos += 1;
+                }
+                b'}' => {
+                    self.pos += 1;
+                    return Ok(Json::Object(entries));
+                }
+                _ => return Err(()),
+            }
+        }
+    }
+}
+
+fn parse_json(text: &str) -> Result<Json, ()> {
+    JsonParser::parse(text)
+}
+
+fn bounded_label(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(HANDLER_LABEL_CHARS).collect()
+}
+
+/// Sanitizes untrusted Discord error text: control characters become spaces, long ASCII
+/// digit runs (Discord/app IDs) are redacted, and output is bounded.
+fn safe_message(text: &str) -> String {
+    let cleaned: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let mut out = String::new();
+    let mut chars = cleaned.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch.is_ascii_digit() {
+            let mut run = String::new();
+            run.push(ch);
+            while let Some(&next) = chars.peek() {
+                if next.is_ascii_digit() {
+                    run.push(next);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            if run.len() >= 13 {
+                out.push_str("[id]");
+            } else {
+                out.push_str(&run);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out.chars().take(ERROR_MESSAGE_CHARS).collect()
+}
+
+fn json_i64(value: &Json) -> Option<i64> {
+    match value {
+        Json::Number(text) => text.parse::<i64>().ok(),
+        Json::String(text) => text.parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+fn optional_string_field(json: &Json, key: &str) -> Result<Option<String>, PresenceFailure> {
+    match json.field(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(PresenceFailure::protocol(format!("Discord IPC field `{key}` is not a string or null"))),
+    }
+}
+
+fn extract_error_data(json: &Json) -> (Option<i64>, Option<String>) {
+    let Some(data) = json.field("data") else { return (None, None) };
+    let code = data.field("code").and_then(json_i64);
+    let message = match data.field("message") {
+        Some(Json::String(text)) => Some(safe_message(text)),
+        _ => None,
+    };
+    (code, message)
+}
+
+fn extract_close_fields(json: &Json) -> (Option<i64>, Option<String>) {
+    let data = json.field("data");
+    let code = json.field("code").and_then(json_i64).or_else(|| data.and_then(|d| d.field("code")).and_then(json_i64));
+    let message = match json.field("message").or_else(|| data.and_then(|d| d.field("message"))) {
+        Some(Json::String(text)) => Some(safe_message(text)),
+        _ => None,
+    };
+    (code, message)
+}
+
+/// A decoded Discord IPC server frame. Only op-1 FRAME and op-2 CLOSE are valid responses
+/// in this protocol; other opcodes fail as mismatched. `evt` is `None` for JSON null or a
+/// missing field (the normal `SET_ACTIVITY` success ack is `evt: null`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ServerFrame {
+    Ready { cmd: Option<String>, nonce: Option<String> },
+    Rejected { cmd: Option<String>, nonce: Option<String>, code: Option<i64>, message: Option<String> },
+    Frame { evt: Option<String>, cmd: Option<String>, nonce: Option<String> },
+    Close { code: Option<i64>, message: Option<String> },
+}
+
+fn parse_server_frame(opcode: u32, body: &str) -> Result<ServerFrame, PresenceFailure> {
+    if body.len() > MAX_FRAME_BYTES {
+        return Err(PresenceFailure::protocol("Discord IPC frame too long"));
+    }
+    match opcode {
+        1 => {
+            let json = parse_json(body).map_err(|()| PresenceFailure::protocol("malformed JSON in Discord IPC frame"))?;
+            if !matches!(json, Json::Object(_)) {
+                return Err(PresenceFailure::protocol("Discord IPC frame JSON is not an object"));
+            }
+            let cmd = optional_string_field(&json, "cmd")?;
+            let evt = optional_string_field(&json, "evt")?;
+            let nonce = optional_string_field(&json, "nonce")?;
+            let (code, message) = extract_error_data(&json);
+            match evt.as_deref() {
+                Some("READY") => Ok(ServerFrame::Ready { cmd, nonce }),
+                Some("ERROR") => Ok(ServerFrame::Rejected { cmd, nonce, code, message }),
+                _ => Ok(ServerFrame::Frame { evt, cmd, nonce }),
+            }
+        }
+        2 => {
+            let json = parse_json(body).map_err(|()| PresenceFailure::protocol("malformed JSON in Discord CLOSE frame"))?;
+            if !matches!(json, Json::Object(_)) {
+                return Err(PresenceFailure::protocol("Discord CLOSE frame JSON is not an object"));
+            }
+            let (code, message) = extract_close_fields(&json);
+            Ok(ServerFrame::Close { code, message })
+        }
+        other => Err(PresenceFailure::mismatched(format!("unexpected Discord IPC opcode {other}"))),
+    }
 }
 
 fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
+// ---- Structured failures / response classification ---------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureKind {
+    Io,
+    Timeout,
+    Protocol,
+    Rejected,
+    Closed,
+    Mismatched,
+}
+
+/// Bounded, sanitized record of the most recent protocol/transport failure. Stored in the
+/// worker status; logged with sanitized text and without app IDs or raw frames.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PresenceFailure {
+    kind: FailureKind,
+    cmd: Option<String>,
+    nonce: Option<String>,
+    code: Option<i64>,
+    message: Option<String>,
+}
+
+impl PresenceFailure {
+    fn protocol(message: impl Into<String>) -> Self {
+        Self { kind: FailureKind::Protocol, cmd: None, nonce: None, code: None, message: Some(safe_message(&message.into())) }
+    }
+
+    fn mismatched(message: impl Into<String>) -> Self {
+        Self { kind: FailureKind::Mismatched, cmd: None, nonce: None, code: None, message: Some(safe_message(&message.into())) }
+    }
+
+    fn mismatched_response(context: &str, cmd: Option<String>, nonce: Option<String>, code: Option<i64>, remote_message: Option<String>) -> Self {
+        let remote = remote_message.map(|text| format!("; remote: {}", safe_message(&text))).unwrap_or_default();
+        let detail = format!("{context} (cmd={:?}, nonce_present={}){remote}", cmd.as_deref().map(bounded_label), nonce.is_some());
+        Self {
+            kind: FailureKind::Mismatched,
+            cmd: cmd.map(|text| bounded_label(&text)),
+            nonce: nonce.map(|text| bounded_label(&text)),
+            code,
+            message: Some(safe_message(&detail)),
+        }
+    }
+
+    fn from_remote(remote: RemoteError) -> Self {
+        Self {
+            kind: FailureKind::Rejected,
+            cmd: remote.cmd.map(|text| bounded_label(&text)),
+            nonce: remote.nonce.map(|text| bounded_label(&text)),
+            code: remote.code,
+            message: remote.message.map(|text| safe_message(&text)),
+        }
+    }
+
+    fn from_io(context: &str, error: &io::Error) -> Self {
+        let kind = match error.kind() {
+            io::ErrorKind::TimedOut => FailureKind::Timeout,
+            io::ErrorKind::InvalidData => FailureKind::Protocol,
+            io::ErrorKind::PermissionDenied => FailureKind::Rejected,
+            io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::NotConnected
+            | io::ErrorKind::ConnectionReset => FailureKind::Closed,
+            _ => FailureKind::Io,
+        };
+        Self { kind, cmd: None, nonce: None, code: None, message: Some(safe_message(&format!("{context}: {error}"))) }
+    }
+}
+
+impl fmt::Display for PresenceFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self.kind {
+            FailureKind::Io => "I/O",
+            FailureKind::Timeout => "timeout",
+            FailureKind::Protocol => "protocol",
+            FailureKind::Rejected => "rejected",
+            FailureKind::Closed => "closed",
+            FailureKind::Mismatched => "mismatched",
+        };
+        write!(f, "{kind}")?;
+        if let Some(cmd) = &self.cmd {
+            write!(f, " cmd={cmd}")?;
+        }
+        if let Some(code) = self.code {
+            write!(f, " code={code}")?;
+        }
+        if let Some(message) = &self.message {
+            write!(f, ": {message}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for PresenceFailure {}
+
+fn failure_to_io(failure: PresenceFailure) -> io::Error {
+    let kind = match failure.kind {
+        FailureKind::Timeout => io::ErrorKind::TimedOut,
+        FailureKind::Rejected => io::ErrorKind::PermissionDenied,
+        FailureKind::Closed => io::ErrorKind::ConnectionAborted,
+        FailureKind::Protocol | FailureKind::Mismatched => io::ErrorKind::InvalidData,
+        FailureKind::Io => io::ErrorKind::Other,
+    };
+    io::Error::new(kind, failure)
+}
+
+fn cmd_matches(cmd: Option<&str>, expected: &str) -> bool {
+    cmd.is_none_or(|text| text.eq_ignore_ascii_case(expected))
+}
+
+fn nonce_matches(nonce: Option<&str>, expected: Option<&str>) -> bool {
+    match (nonce, expected) {
+        (None, None) => true,
+        (Some(actual), Some(expected)) => actual == expected,
+        _ => false,
+    }
+}
+
+/// Validates a response received before READY. A handshake timeout/ERROR/CLOSE or any
+/// non-READY frame is an error; READY must not carry a nonce and its `cmd`, when present,
+/// must be `DISPATCH`.
+fn classify_handshake(frame: ServerFrame) -> Result<(), PresenceFailure> {
+    match frame {
+        ServerFrame::Ready { cmd, nonce } => {
+            if cmd_matches(cmd.as_deref(), "DISPATCH") && nonce_matches(nonce.as_deref(), None) {
+                Ok(())
+            } else {
+                Err(PresenceFailure::mismatched_response("READY did not match the handshake", cmd, nonce, None, None))
+            }
+        }
+        ServerFrame::Rejected { cmd, nonce, code, message } => {
+            Err(PresenceFailure { kind: FailureKind::Rejected, cmd: cmd.map(|text| bounded_label(&text)), nonce: nonce.map(|text| bounded_label(&text)), code, message })
+        }
+        ServerFrame::Close { code, message } => Err(PresenceFailure { kind: FailureKind::Closed, cmd: None, nonce: None, code, message }),
+        ServerFrame::Frame { evt, cmd, nonce } => {
+            let context = match evt.as_deref() {
+                Some(event) => format!("unexpected event `{}` before READY", safe_message(event)),
+                None => "unexpected frame before READY".to_owned(),
+            };
+            Err(PresenceFailure::mismatched_response(&context, cmd, nonce, None, None))
+        }
+    }
+}
+
+/// Result of classifying an incoming frame after the handshake.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ActivityResponse {
+    Acked,
+    Rejected(RemoteError),
+}
+
+/// Validates a response to our op-1 `SET_ACTIVITY` command. A success ack has `evt` null
+/// or absent, no nonce, and `cmd` absent or `SET_ACTIVITY`; an ERROR frame must match the
+/// same command/no-nonce expectations to be treated as a rejection of this activity.
+/// Anything malformed, mismatched, or an unexpected event fails the connection safely.
+fn classify_activity(frame: ServerFrame) -> Result<ActivityResponse, PresenceFailure> {
+    match frame {
+        ServerFrame::Frame { evt: None, cmd, nonce } => {
+            if cmd_matches(cmd.as_deref(), "SET_ACTIVITY") && nonce_matches(nonce.as_deref(), None) {
+                Ok(ActivityResponse::Acked)
+            } else {
+                Err(PresenceFailure::mismatched_response("SET_ACTIVITY response mismatch", cmd, nonce, None, None))
+            }
+        }
+        ServerFrame::Frame { evt: Some(evt), cmd, nonce } => {
+            let context = format!("unexpected event `{}` for SET_ACTIVITY", safe_message(&evt));
+            Err(PresenceFailure::mismatched_response(&context, cmd, nonce, None, None))
+        }
+        ServerFrame::Rejected { cmd, nonce, code, message } => {
+            if cmd_matches(cmd.as_deref(), "SET_ACTIVITY") && nonce_matches(nonce.as_deref(), None) {
+                Ok(ActivityResponse::Rejected(RemoteError { code, message, cmd, nonce }))
+            } else {
+                Err(PresenceFailure::mismatched_response("ERROR response mismatch", cmd, nonce, code, message))
+            }
+        }
+        ServerFrame::Ready { cmd, nonce } => {
+            Err(PresenceFailure::mismatched_response("unexpected READY after handshake", cmd, nonce, None, None))
+        }
+        ServerFrame::Close { code, message } => Err(PresenceFailure { kind: FailureKind::Closed, cmd: None, nonce: None, code, message }),
+    }
+}
+
 // ---- Transport boundary ------------------------------------------------------------------------------------
 
+/// Bounded error detail reported by Discord (or a fake transport) for a rejected activity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteError {
+    pub code: Option<i64>,
+    pub message: Option<String>,
+    pub cmd: Option<String>,
+    pub nonce: Option<String>,
+}
+
+/// Outcome of sending one `SET_ACTIVITY` frame. A response timeout is [`Self::Pending`],
+/// never success; the caller must keep the connection open and either receive a late
+/// ACK/ERROR through [`Transport::poll_event`] or retry on its backoff schedule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendActivityResult {
+    Acked,
+    Pending,
+    Rejected(RemoteError),
+}
+
+/// A late or asynchronously received response on an established connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransportEvent {
+    Acked,
+    Rejected(RemoteError),
+}
+
 /// The local IPC boundary. Implementations must never be constructed for disabled/dormant
-/// configuration; production uses [`NamedPipeTransport`], tests use a fake.
+/// configuration; production uses [`NamedPipeTransport`], tests use a fake. All waits inside
+/// implementations are bounded so the single worker can obey stop signaling.
 pub trait Transport: Send + 'static {
-    /// Connect and complete the op-0 handshake with `app_id`; returns only after READY.
+    /// Connect and complete the op-0 handshake with `app_id`; returns only after a validated
+    /// READY. Timeouts, ERROR/CLOSE and malformed/mismatched frames are errors.
     fn connect(&mut self, app_id: &str) -> io::Result<()>;
-    /// Send the complete op-1 `SET_ACTIVITY` JSON body built from the session's fixed start.
-    fn send_activity(&mut self, activity_command_json: &str) -> io::Result<()>;
-    /// Send the op-2 clear frame (`{}`); used on clean exit and opt-out.
+    /// Write the complete op-1 `SET_ACTIVITY` JSON body built from the session's fixed start
+    /// and wait a bounded time for a matching response. Never treats silence as success.
+    fn send_activity(&mut self, activity_command_json: &str) -> io::Result<SendActivityResult>;
+    /// Non-blocking drain of one validated late response; `Ok(None)` when none is ready,
+    /// `Err` on EOF/protocol/mismatch/malformed/oversized frames.
+    fn poll_event(&mut self) -> io::Result<Option<TransportEvent>>;
+    /// Send the op-2 clear frame (`{}`) once; used on clean exit and opt-out.
     fn clear(&mut self) -> io::Result<()>;
-    /// Non-blocking health check; false makes the worker reconnect with the same start.
-    fn is_connected(&mut self) -> bool;
     /// Close the local connection if any (idempotent).
     fn close(&mut self);
 }
@@ -280,67 +867,31 @@ impl DiscordPipe {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        if available == 0 {
+        if available == 0 || self.buffer.len() >= MAX_PIPE_BUFFER_BYTES {
+            if self.buffer.len() >= MAX_PIPE_BUFFER_BYTES && available > 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "Discord IPC response too long"));
+            }
             return Ok(0);
         }
-        let want = (available as usize).min(4096);
+        let room = MAX_PIPE_BUFFER_BYTES - self.buffer.len();
+        let want = (available as usize).min(4096).min(room);
         let mut bytes = [0u8; 4096];
         let read = self.file.read(&mut bytes[..want])?;
         if read == 0 {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Discord IPC pipe closed"));
         }
         self.buffer.extend_from_slice(&bytes[..read]);
-        if self.buffer.len() > MAX_FRAME_BYTES + 8 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Discord IPC response too long"));
-        }
         Ok(read)
     }
 
     fn next_frame(&mut self) -> io::Result<Option<(u32, String)>> {
         take_frame(&mut self.buffer)
     }
-
-    fn wait_for_ready(&mut self) -> io::Result<()> {
-        let deadline = Instant::now() + HANDSHAKE_WAIT;
-        loop {
-            while let Some((_opcode, body)) = self.next_frame()? {
-                if frame_is_ready(&body) {
-                    return Ok(());
-                }
-                if frame_is_error(&body) {
-                    return Err(io::Error::other("Discord rejected the presence handshake"));
-                }
-            }
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "Discord presence handshake timed out"));
-            }
-            if self.pump()? == 0 {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
-    }
-
-    fn await_response(&mut self) -> io::Result<()> {
-        let deadline = Instant::now() + RESPONSE_WAIT;
-        loop {
-            while let Some((_opcode, body)) = self.next_frame()? {
-                if frame_is_error(&body) {
-                    return Err(io::Error::other("Discord rejected the presence activity"));
-                }
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                return Ok(());
-            }
-            if self.pump()? == 0 {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
-    }
 }
 
 /// Production transport: local Discord named pipes (`\\.\pipe\discord-ipc-0` .. `-9`).
-/// Constructing it does no I/O; all calls happen on the single presence worker thread.
+/// Constructing it does no I/O; all calls happen on the single presence worker thread and
+/// every wait is bounded (handshake 500 ms, activity response 120 ms, poll non-blocking).
 pub struct NamedPipeTransport {
     prefix: String,
     pipe: Option<DiscordPipe>,
@@ -349,6 +900,23 @@ pub struct NamedPipeTransport {
 impl NamedPipeTransport {
     pub fn new() -> Self {
         Self { prefix: PIPE_PREFIX.to_owned(), pipe: None }
+    }
+
+    fn wait_for_ready(pipe: &mut DiscordPipe) -> io::Result<()> {
+        let deadline = Instant::now() + HANDSHAKE_WAIT;
+        loop {
+            while let Some((opcode, body)) = pipe.next_frame()? {
+                let frame = parse_server_frame(opcode, &body).map_err(failure_to_io)?;
+                classify_handshake(frame).map_err(failure_to_io)?;
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "Discord presence handshake timed out"));
+            }
+            if pipe.pump()? == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 }
 
@@ -379,36 +947,52 @@ impl Transport for NamedPipeTransport {
             return Err(io::Error::new(io::ErrorKind::NotFound, "Discord IPC pipe is not available"));
         };
         pipe.write_frame(0, &handshake_json(app_id))?;
-        pipe.wait_for_ready()?;
+        Self::wait_for_ready(&mut pipe)?;
         self.pipe = Some(pipe);
         Ok(())
     }
 
-    fn send_activity(&mut self, activity_command_json: &str) -> io::Result<()> {
+    fn send_activity(&mut self, activity_command_json: &str) -> io::Result<SendActivityResult> {
         let Some(pipe) = self.pipe.as_mut() else {
             return Err(io::Error::new(io::ErrorKind::NotConnected, "Discord IPC is not connected"));
         };
         pipe.write_frame(1, activity_command_json)?;
-        pipe.await_response()
+        let deadline = Instant::now() + RESPONSE_WAIT;
+        loop {
+            while let Some((opcode, body)) = pipe.next_frame()? {
+                let frame = parse_server_frame(opcode, &body).map_err(failure_to_io)?;
+                match classify_activity(frame).map_err(failure_to_io)? {
+                    ActivityResponse::Acked => return Ok(SendActivityResult::Acked),
+                    ActivityResponse::Rejected(remote) => return Ok(SendActivityResult::Rejected(remote)),
+                }
+            }
+            if Instant::now() >= deadline {
+                // Explicitly pending/unknown, never a success ack. Keep the connection open
+                // so a late ACK/ERROR can be observed through poll_event.
+                return Ok(SendActivityResult::Pending);
+            }
+            if pipe.pump()? == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    fn poll_event(&mut self) -> io::Result<Option<TransportEvent>> {
+        let Some(pipe) = self.pipe.as_mut() else {
+            return Err(io::Error::new(io::ErrorKind::NotConnected, "Discord IPC is not connected"));
+        };
+        pipe.pump()?;
+        let Some((opcode, body)) = pipe.next_frame()? else { return Ok(None) };
+        let frame = parse_server_frame(opcode, &body).map_err(failure_to_io)?;
+        match classify_activity(frame).map_err(failure_to_io)? {
+            ActivityResponse::Acked => Ok(Some(TransportEvent::Acked)),
+            ActivityResponse::Rejected(remote) => Ok(Some(TransportEvent::Rejected(remote))),
+        }
     }
 
     fn clear(&mut self) -> io::Result<()> {
         let Some(pipe) = self.pipe.as_mut() else { return Ok(()) };
         pipe.write_frame(2, "{}")
-    }
-
-    fn is_connected(&mut self) -> bool {
-        let Some(pipe) = self.pipe.as_mut() else { return false };
-        if pipe.pump().is_err() {
-            return false;
-        }
-        loop {
-            match pipe.next_frame() {
-                Ok(Some(_)) => {}
-                Ok(None) => return true,
-                Err(_) => return false,
-            }
-        }
     }
 
     fn close(&mut self) {
@@ -422,7 +1006,7 @@ impl Transport for NamedPipeTransport {
 struct Timing {
     retry_initial: Duration,
     retry_max: Duration,
-    health_check: Duration,
+    poll_interval: Duration,
     stop_timeout: Duration,
 }
 
@@ -431,21 +1015,54 @@ impl Default for Timing {
         Self {
             retry_initial: Duration::from_secs(2),
             retry_max: Duration::from_secs(30),
-            health_check: Duration::from_secs(15),
-            stop_timeout: Duration::from_millis(600),
+            poll_interval: Duration::from_millis(250),
+            // Covers the bounded handshake (500 ms) + response (120 ms) waits with margin.
+            stop_timeout: Duration::from_millis(800),
         }
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ActivityPhase {
+    #[default]
+    None,
+    Pending,
+    Acked,
+    Rejected,
+}
+
+/// Observable worker state (also inspected by tests). `last_error` is the most recent
+/// bounded/sanitized failure; it is cleared on a successful connect/ACK.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct WorkerStatus {
+    connected: bool,
+    activity: ActivityPhase,
+    last_error: Option<PresenceFailure>,
+    connect_attempts: u32,
+    send_attempts: u32,
+}
+
 struct Shared {
-    /// `None`: keep running. `Some(clear)`: stop, sending the op-2 clear when connected if true.
+    /// `None`: keep running. `Some(clear)`: stop, sending the op-2 clear when connected and
+    /// an activity was actually attempted if true.
     stop: Mutex<Option<bool>>,
     wake: Condvar,
+    status: Mutex<WorkerStatus>,
 }
 
 impl Shared {
     fn stop_requested(&self) -> Option<bool> {
         *self.stop.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn update_status(&self, update: impl FnOnce(&mut WorkerStatus)) {
+        let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
+        update(&mut status);
+    }
+
+    #[cfg(test)]
+    fn status_snapshot(&self) -> WorkerStatus {
+        self.status.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
@@ -460,6 +1077,33 @@ fn wait_for_wake(shared: &Shared, duration: Duration) {
     let _ = shared.wake.wait_timeout(guard, duration);
 }
 
+fn advance_backoff(backoff: &mut Duration, timing: &Timing) -> Duration {
+    let delay = *backoff;
+    *backoff = backoff.saturating_mul(2).min(timing.retry_max);
+    delay
+}
+
+fn note_failure(shared: &Shared, warned: &mut bool, failure: PresenceFailure) {
+    shared.update_status(|status| status.last_error = Some(failure.clone()));
+    if !*warned {
+        *warned = true;
+        tracing::warn!("discord presence: Discord is not available; the game continues without presence");
+    }
+    tracing::debug!("discord presence: {failure}");
+}
+
+fn announce_acked(shared: &Shared, announced: &mut bool, backoff: &mut Duration, timing: &Timing) {
+    shared.update_status(|status| {
+        status.activity = ActivityPhase::Acked;
+        status.last_error = None;
+    });
+    *backoff = timing.retry_initial;
+    if !*announced {
+        *announced = true;
+        tracing::info!("discord presence: In game is shown");
+    }
+}
+
 fn run_worker(
     mut transport: Box<dyn Transport>,
     config: PresenceConfig,
@@ -469,83 +1113,171 @@ fn run_worker(
     timing: Timing,
     done: mpsc::Sender<()>,
 ) {
-    // Built once: reconnects and health refreshes never reset the elapsed timer.
+    // Built once: reconnects, pending retries and health refreshes never reset the timer.
     let command = set_activity_json(pid, started_unix);
     let mut connected = false;
-    let mut next_attempt = Instant::now();
+    let mut activity = ActivityPhase::None;
+    let mut next_connect = Instant::now();
+    let mut next_retry: Option<Instant> = None;
     let mut backoff = timing.retry_initial;
     let mut warned = false;
     let mut announced = false;
+
     loop {
         if let Some(clear) = shared.stop_requested() {
-            if clear && connected {
+            if clear && connected && activity != ActivityPhase::None {
                 if let Err(error) = transport.clear() {
-                    tracing::debug!("discord presence: clear on stop failed: {error}");
+                    let failure = PresenceFailure::from_io("clear", &error);
+                    shared.update_status(|status| status.last_error = Some(failure.clone()));
+                    tracing::debug!("discord presence: clear on stop failed: {failure}");
                 }
             }
             transport.close();
+            shared.update_status(|status| {
+                status.connected = false;
+                status.activity = ActivityPhase::None;
+            });
             let _ = done.send(());
             return;
         }
-        if connected {
-            if transport.is_connected() {
-                wait_for_wake(&shared, timing.health_check);
+
+        if !connected {
+            let now = Instant::now();
+            if now < next_connect {
+                wait_for_wake(&shared, next_connect - now);
                 continue;
             }
+            shared.update_status(|status| status.connect_attempts += 1);
+            match transport.connect(&config.app_id) {
+                Ok(()) => {
+                    connected = true;
+                    activity = ActivityPhase::None;
+                    next_retry = None;
+                    shared.update_status(|status| {
+                        status.connected = true;
+                        status.activity = ActivityPhase::None;
+                        status.last_error = None;
+                    });
+                    continue;
+                }
+                Err(error) => {
+                    transport.close();
+                    let failure = PresenceFailure::from_io("connect", &error);
+                    note_failure(&shared, &mut warned, failure);
+                    next_connect = Instant::now() + advance_backoff(&mut backoff, &timing);
+                    continue;
+                }
+            }
+        }
+
+        let mut disconnected = false;
+        for _ in 0..MAX_POLL_EVENTS_PER_TICK {
+            match transport.poll_event() {
+                Ok(Some(TransportEvent::Acked)) => {
+                    if activity != ActivityPhase::Acked {
+                        activity = ActivityPhase::Acked;
+                        next_retry = None;
+                        announce_acked(&shared, &mut announced, &mut backoff, &timing);
+                        tracing::debug!("discord presence: late or refresh ACK received");
+                    }
+                }
+                Ok(Some(TransportEvent::Rejected(remote))) => {
+                    let failure = PresenceFailure::from_remote(remote);
+                    activity = ActivityPhase::Rejected;
+                    let delay = advance_backoff(&mut backoff, &timing);
+                    next_retry = Some(Instant::now() + delay);
+                    shared.update_status(|status| status.activity = ActivityPhase::Rejected);
+                    note_failure(&shared, &mut warned, failure);
+                    tracing::debug!("discord presence: late ERROR received; retry scheduled in {} ms", delay.as_millis());
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    let failure = PresenceFailure::from_io("poll", &error);
+                    note_failure(&shared, &mut warned, failure);
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if disconnected {
             transport.close();
             connected = false;
-            next_attempt = Instant::now() + backoff;
-            backoff = backoff.saturating_mul(2).min(timing.retry_max);
+            activity = ActivityPhase::None;
+            next_retry = None;
+            next_connect = Instant::now() + advance_backoff(&mut backoff, &timing);
+            shared.update_status(|status| {
+                status.connected = false;
+                status.activity = ActivityPhase::None;
+            });
             continue;
         }
+
         let now = Instant::now();
-        if now < next_attempt {
-            wait_for_wake(&shared, next_attempt - now);
-            continue;
-        }
-        if let Err(error) = transport.connect(&config.app_id) {
-            transport.close();
-            if !warned {
-                warned = true;
-                tracing::warn!("discord presence: Discord is not available; the game continues without presence");
-                tracing::debug!("discord presence: connection failed: {error}");
-            } else {
-                tracing::debug!("discord presence: connection retry failed: {error}");
+        let should_send = activity == ActivityPhase::None || (activity != ActivityPhase::Acked && next_retry.is_some_and(|at| now >= at));
+        if should_send {
+            shared.update_status(|status| status.send_attempts += 1);
+            match transport.send_activity(&command) {
+                Ok(SendActivityResult::Acked) => {
+                    activity = ActivityPhase::Acked;
+                    next_retry = None;
+                    announce_acked(&shared, &mut announced, &mut backoff, &timing);
+                }
+                Ok(SendActivityResult::Pending) => {
+                    activity = ActivityPhase::Pending;
+                    let delay = advance_backoff(&mut backoff, &timing);
+                    next_retry = Some(Instant::now() + delay);
+                    shared.update_status(|status| status.activity = ActivityPhase::Pending);
+                    // Explicitly unknown: no ACK was received, so the timer is not reset and a retry is scheduled.
+                    tracing::debug!("discord presence: activity response pending; retry scheduled in {} ms", delay.as_millis());
+                }
+                Ok(SendActivityResult::Rejected(remote)) => {
+                    let failure = PresenceFailure::from_remote(remote);
+                    activity = ActivityPhase::Rejected;
+                    let delay = advance_backoff(&mut backoff, &timing);
+                    next_retry = Some(Instant::now() + delay);
+                    shared.update_status(|status| status.activity = ActivityPhase::Rejected);
+                    note_failure(&shared, &mut warned, failure);
+                    tracing::debug!("discord presence: activity rejected; retry scheduled in {} ms", delay.as_millis());
+                }
+                Err(error) => {
+                    let failure = PresenceFailure::from_io("activity", &error);
+                    note_failure(&shared, &mut warned, failure);
+                    transport.close();
+                    connected = false;
+                    activity = ActivityPhase::None;
+                    next_retry = None;
+                    next_connect = Instant::now() + advance_backoff(&mut backoff, &timing);
+                    shared.update_status(|status| {
+                        status.connected = false;
+                        status.activity = ActivityPhase::None;
+                    });
+                    continue;
+                }
             }
-            next_attempt = Instant::now() + backoff;
-            backoff = backoff.saturating_mul(2).min(timing.retry_max);
-            continue;
         }
-        if shared.stop_requested().is_some() {
-            transport.close();
-            let _ = done.send(());
-            return;
-        }
-        if let Err(error) = transport.send_activity(&command) {
-            transport.close();
-            if !warned {
-                warned = true;
-                tracing::warn!("discord presence: Discord is not available; the game continues without presence");
-                tracing::debug!("discord presence: activity could not be sent: {error}");
-            } else {
-                tracing::debug!("discord presence: activity retry failed: {error}");
+
+        let wait = match activity {
+            ActivityPhase::Acked => timing.poll_interval,
+            ActivityPhase::Pending | ActivityPhase::Rejected => {
+                let until_retry = next_retry.map_or(timing.poll_interval, |at| at.saturating_duration_since(Instant::now()));
+                until_retry.min(timing.poll_interval)
             }
-            next_attempt = Instant::now() + backoff;
-            backoff = backoff.saturating_mul(2).min(timing.retry_max);
+            ActivityPhase::None => Duration::ZERO,
+        };
+        if wait.is_zero() {
             continue;
         }
-        connected = true;
-        backoff = timing.retry_initial;
-        if !announced {
-            announced = true;
-            tracing::info!("discord presence: In game is shown");
-        }
-        wait_for_wake(&shared, timing.health_check);
+        wait_for_wake(&shared, wait);
     }
 }
 
 /// One running worker. Stopping is idempotent and bounded: the caller waits at most
 /// `timing.stop_timeout` for the worker acknowledgement and never blocks unboundedly.
+/// Production transport calls are themselves bounded (non-blocking poll, 500 ms handshake,
+/// 120 ms response wait), so the worker exits after at most one such bounded call when the
+/// stop flag is set. If a blocking OS pipe write/stall or an unresponsive transport ever
+/// outlives the timeout, the handle is detached rather than blocking game exit; the worker
+/// still observes the stop flag as soon as the call returns, and process termination ends it.
 struct PresenceSession {
     shared: Arc<Shared>,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -556,7 +1288,7 @@ struct PresenceSession {
 
 impl PresenceSession {
     fn spawn(config: PresenceConfig, transport: Box<dyn Transport>, started_unix: u64, pid: u32, timing: Timing) -> io::Result<Self> {
-        let shared = Arc::new(Shared { stop: Mutex::new(None), wake: Condvar::new() });
+        let shared = Arc::new(Shared { stop: Mutex::new(None), wake: Condvar::new(), status: Mutex::new(WorkerStatus::default()) });
         let (done_tx, done_rx) = mpsc::channel();
         let worker_shared = Arc::clone(&shared);
         let handle = std::thread::Builder::new().name("indica-discord-presence".to_owned()).spawn(move || {
@@ -588,7 +1320,8 @@ impl PresenceSession {
                 let _ = handle.join();
             }
         } else {
-            // Bounded exit: never wait indefinitely on a stalled local pipe; process exit ends it.
+            // Bounded exit: never wait indefinitely on a stalled local pipe; the stop flag is
+            // already set and the worker exits on its next check. Process exit is the final bound.
             self.worker.take();
         }
     }
@@ -628,6 +1361,11 @@ impl PresenceController {
     #[cfg(test)]
     fn is_active(&self) -> bool {
         self.session.is_some()
+    }
+
+    #[cfg(test)]
+    fn status(&self) -> Option<WorkerStatus> {
+        self.session.as_ref().map(|session| session.shared.status_snapshot())
     }
 
     fn start(
@@ -707,8 +1445,8 @@ pub fn start(settings_path: &Path) {
     }
 }
 
-/// Called at session ending. Clean exits clear the activity; unclean exits stop without
-/// waiting beyond the bounded shutdown timeout.
+/// Called at session ending. Clean exits clear the activity exactly once; unclean exits
+/// stop without clear. Both are bounded and non-fatal.
 pub fn session_ending(clean: bool) {
     let Some(lock) = GLOBAL.get() else { return };
     let stopped = lock.lock().unwrap_or_else(PoisonError::into_inner).stop(clean);
@@ -729,6 +1467,7 @@ pub fn opt_out() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const TEST_ID: &str = "1585909274608013455";
@@ -748,9 +1487,16 @@ mod tests {
         Timing {
             retry_initial: Duration::from_millis(2),
             retry_max: Duration::from_millis(8),
-            health_check: Duration::from_millis(5),
+            poll_interval: Duration::from_millis(2),
             stop_timeout: Duration::from_millis(500),
         }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum FakeSendBehavior {
+        Ack,
+        Pending,
+        Rejected(RemoteError),
     }
 
     #[derive(Default)]
@@ -761,17 +1507,32 @@ mod tests {
         closes: usize,
         online: bool,
         connect_failures_left: u32,
+        connect_error_kind: Option<io::ErrorKind>,
+        send_behaviors: VecDeque<FakeSendBehavior>,
+        events: VecDeque<TransportEvent>,
+        poll_failures_left: u32,
+        poll_error_kind: Option<io::ErrorKind>,
+        clear_failures_left: u32,
     }
 
     type FakeShared = Arc<(Mutex<FakeLog>, Condvar)>;
 
     struct FakeTransport {
         log: FakeShared,
+        drop_signal: Option<mpsc::Sender<()>>,
     }
 
     impl FakeTransport {
         fn new(log: &FakeShared) -> Self {
-            Self { log: Arc::clone(log) }
+            Self { log: Arc::clone(log), drop_signal: None }
+        }
+    }
+
+    impl Drop for FakeTransport {
+        fn drop(&mut self) {
+            if let Some(signal) = self.drop_signal.take() {
+                let _ = signal.send(());
+            }
         }
     }
 
@@ -782,15 +1543,16 @@ mod tests {
             log.connects.push(app_id.to_owned());
             if log.connect_failures_left > 0 {
                 log.connect_failures_left -= 1;
+                let kind = log.connect_error_kind.unwrap_or(io::ErrorKind::NotFound);
                 wake.notify_all();
-                return Err(io::Error::new(io::ErrorKind::NotFound, "Discord is not running"));
+                return Err(io::Error::new(kind, "configured connect failure"));
             }
             log.online = true;
             wake.notify_all();
             Ok(())
         }
 
-        fn send_activity(&mut self, activity_command_json: &str) -> io::Result<()> {
+        fn send_activity(&mut self, activity_command_json: &str) -> io::Result<SendActivityResult> {
             let (lock, wake) = &*self.log;
             let mut log = lock.lock().unwrap();
             if !log.online {
@@ -798,20 +1560,44 @@ mod tests {
                 return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"));
             }
             log.activities.push(activity_command_json.to_owned());
+            let behavior = log.send_behaviors.pop_front().unwrap_or(FakeSendBehavior::Ack);
             wake.notify_all();
-            Ok(())
+            Ok(match behavior {
+                FakeSendBehavior::Ack => SendActivityResult::Acked,
+                FakeSendBehavior::Pending => SendActivityResult::Pending,
+                FakeSendBehavior::Rejected(error) => SendActivityResult::Rejected(error),
+            })
+        }
+
+        fn poll_event(&mut self) -> io::Result<Option<TransportEvent>> {
+            let (lock, wake) = &*self.log;
+            let mut log = lock.lock().unwrap();
+            if !log.online {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"));
+            }
+            if log.poll_failures_left > 0 {
+                log.poll_failures_left -= 1;
+                let kind = log.poll_error_kind.unwrap_or(io::ErrorKind::InvalidData);
+                return Err(io::Error::new(kind, "configured poll failure"));
+            }
+            let event = log.events.pop_front();
+            if event.is_some() {
+                wake.notify_all();
+            }
+            Ok(event)
         }
 
         fn clear(&mut self) -> io::Result<()> {
             let (lock, wake) = &*self.log;
             let mut log = lock.lock().unwrap();
             log.clears += 1;
+            if log.clear_failures_left > 0 {
+                log.clear_failures_left -= 1;
+                wake.notify_all();
+                return Err(io::Error::other("configured clear failure"));
+            }
             wake.notify_all();
             Ok(())
-        }
-
-        fn is_connected(&mut self) -> bool {
-            self.log.0.lock().unwrap().online
         }
 
         fn close(&mut self) {
@@ -843,6 +1629,19 @@ mod tests {
             }
             let (next, _) = wake.wait_timeout(guard, left).unwrap();
             guard = next;
+        }
+    }
+
+    fn wait_until(mut condition: impl FnMut() -> bool, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if condition() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -1006,9 +1805,9 @@ mod tests {
         assert_eq!(&set_frame[8..], command.as_bytes());
         let clear_frame = encode_frame(2, "{}");
         assert_eq!(&clear_frame, &[2, 0, 0, 0, 2, 0, 0, 0, b'{', b'}']);
-        assert!(frame_is_ready(r#"{"evt":"READY","data":{}}"#));
-        assert!(!frame_is_ready(r#"{"evt":"ERROR"}"#));
-        assert!(frame_is_error(r#"{"evt":"ERROR","data":{"message":"bad"}}"#));
+        // Structured parsing replaces substring READY/ERROR matching.
+        assert_eq!(parse_server_frame(1, r#"{"evt":"READY"}"#).unwrap(), ServerFrame::Ready { cmd: None, nonce: None });
+        assert!(matches!(parse_server_frame(1, r#"{"evt":"ERROR"}"#).unwrap(), ServerFrame::Rejected { .. }));
     }
 
     #[test]
@@ -1027,6 +1826,11 @@ mod tests {
         let mut too_long = (MAX_FRAME_BYTES as u32 + 1).to_le_bytes().to_vec();
         too_long.splice(0..0, 1u32.to_le_bytes());
         assert!(take_frame(&mut too_long).is_err());
+        // Malformed UTF-8 body is rejected without panicking.
+        let mut bad_utf8 = Vec::from(1u32.to_le_bytes());
+        bad_utf8.extend_from_slice(&2u32.to_le_bytes());
+        bad_utf8.extend_from_slice(&[0xff, 0xfe]);
+        assert!(take_frame(&mut bad_utf8).is_err());
     }
 
     #[test]
@@ -1037,7 +1841,7 @@ mod tests {
         let transport = NamedPipeTransport::new();
         assert_eq!(transport.prefix, PIPE_PREFIX);
         assert!(transport.pipe.is_none());
-        // No connect/send/clear is called here; tests never open a real pipe.
+        // No connect/send/poll/clear is called here; tests never open a real pipe.
     }
 
     #[test]
@@ -1063,12 +1867,17 @@ mod tests {
         assert_eq!(once.load(Ordering::SeqCst), 1);
         assert!(controller.is_active());
         assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
         {
             let state = log.0.lock().unwrap();
             assert_eq!(state.connects, vec![app_id.to_owned()]);
             assert_eq!(state.activities, vec![set_activity_json(PID, START)]);
             assert_eq!(state.clears, 0);
         }
+        let status = controller.status().unwrap();
+        assert_eq!(status.activity, ActivityPhase::Acked);
+        assert_eq!(status.last_error, None);
+        assert_eq!(status.send_attempts, 1);
         assert!(controller.stop(true), "the live session is stopped");
         assert!(!controller.is_active());
         {
@@ -1101,7 +1910,7 @@ mod tests {
         assert_eq!(outcome, LaunchOutcome::Started);
         assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
         let expected = set_activity_json(PID, START);
-        // Simulate Discord closing the pipe: the worker detects it on the health check and reconnects.
+        // Simulate Discord closing the pipe: the next non-blocking poll reports the close and reconnects.
         {
             let (lock, wake) = &*log;
             let mut state = lock.lock().unwrap();
@@ -1185,5 +1994,545 @@ mod tests {
         assert_eq!(resolve_gate_from_path_with(&settings, &none_env), PresenceGate::Disabled);
         assert!(!menu.exists(), "resolution does not create menu_style.ini");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    // ---- Hardening tests: structured protocol, timeouts, late frames, bounded lifecycle ------------------------
+
+    #[test]
+    fn structured_json_parser_is_strict_and_bounded() {
+        assert_eq!(parse_json("null").unwrap(), Json::Null);
+        assert_eq!(parse_json("true").unwrap(), Json::Bool);
+        assert_eq!(parse_json(" false ").unwrap(), Json::Bool);
+        assert_eq!(parse_json(" 123 ").unwrap(), Json::Number("123".into()));
+        let object = parse_json(r#"{"cmd":"SET_ACTIVITY","args":{"pid":1,"flag":true,"none":null,"arr":[1,2,{}]}}"#).unwrap();
+        assert_eq!(object.field("cmd"), Some(&Json::String("SET_ACTIVITY".into())));
+        assert_eq!(object.field("missing"), None);
+        let escaped = parse_json(r#"{"evt":"REA\u0044Y","s":"a\n\"\\\/\b\f\r\t","u":"\uD83D\uDE00"}"#).unwrap();
+        assert_eq!(escaped.field("evt"), Some(&Json::String("READY".into())));
+        assert_eq!(escaped.field("s"), Some(&Json::String("a\n\"\\/\u{8}\u{c}\r\t".into())));
+        assert_eq!(escaped.field("u"), Some(&Json::String("\u{1F600}".into())));
+        // Duplicate keys: last wins, matching common JSON object semantics.
+        assert_eq!(parse_json(r#"{"evt":"ERROR","evt":"READY"}"#).unwrap().field("evt"), Some(&Json::String("READY".into())));
+
+        for bad in [
+            "",
+            " ",
+            "{",
+            "}",
+            "[1,]",
+            "{\"a\":1,}",
+            "{\"a\":}",
+            "{a:1}",
+            "\"unterminated",
+            "\"bad\\x\"",
+            "\"line\nbreak\"",
+            "\"\\u12\"",
+            "\"\\uD800\"",
+            "\"\\uDC00\"",
+            "01",
+            "-",
+            "1.",
+            "1e",
+            "true false",
+            "nul",
+            "{\"a\":1}x",
+            "[1 2]",
+            "\u{feff}{}",
+        ] {
+            assert!(parse_json(bad).is_err(), "{bad:?}");
+        }
+        let too_deep = format!("{}0{}", "[".repeat(MAX_JSON_DEPTH + 1), "]".repeat(MAX_JSON_DEPTH + 1));
+        assert!(parse_json(&too_deep).is_err(), "depth limit rejects without unbounded recursion");
+        let at_limit = format!("{}0{}", "[".repeat(MAX_JSON_DEPTH), "]".repeat(MAX_JSON_DEPTH));
+        assert!(parse_json(&at_limit).is_ok());
+    }
+
+    #[test]
+    fn server_frames_are_opcode_and_structure_aware() {
+        let ready = parse_server_frame(1, r#"{"cmd":"DISPATCH","data":{"v":1},"evt":"READY","nonce":null}"#).unwrap();
+        assert_eq!(ready, ServerFrame::Ready { cmd: Some("DISPATCH".into()), nonce: None });
+        assert_eq!(classify_handshake(ready), Ok(()));
+
+        let rejected = parse_server_frame(
+            1,
+            r#"{"cmd":"SET_ACTIVITY","data":{"code":4000,"message":"bad app"},"evt":"ERROR","nonce":null}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            rejected,
+            ServerFrame::Rejected { cmd: Some("SET_ACTIVITY".into()), nonce: None, code: Some(4000), message: Some("bad app".into()) }
+        );
+        assert_eq!(
+            classify_activity(rejected).unwrap(),
+            ActivityResponse::Rejected(RemoteError { code: Some(4000), message: Some("bad app".into()), cmd: Some("SET_ACTIVITY".into()), nonce: None })
+        );
+
+        // Substring traps: an ERROR whose message says READY is still an ERROR, and vice versa.
+        let error_with_ready_text = parse_server_frame(1, r#"{"evt":"ERROR","data":{"message":"READY"}}"#).unwrap();
+        assert!(matches!(error_with_ready_text, ServerFrame::Rejected { code: None, .. }));
+        assert!(classify_handshake(error_with_ready_text).is_err());
+        let ready_with_error_text = parse_server_frame(1, r#"{"evt":"READY","data":{"message":"ERROR"}}"#).unwrap();
+        assert_eq!(ready_with_error_text, ServerFrame::Ready { cmd: None, nonce: None });
+        assert_eq!(classify_handshake(ready_with_error_text), Ok(()));
+        assert_eq!(
+            parse_server_frame(1, r#"{"evt":"READY_EXTRA"}"#).unwrap(),
+            ServerFrame::Frame { evt: Some("READY_EXTRA".into()), cmd: None, nonce: None }
+        );
+        assert_eq!(
+            parse_server_frame(1, r#"{"foo":"READY"}"#).unwrap(),
+            ServerFrame::Frame { evt: None, cmd: None, nonce: None }
+        );
+
+        // Normal SET_ACTIVITY ack has evt null or absent; command matches when present.
+        for body in [
+            r#"{"cmd":"SET_ACTIVITY","data":{},"evt":null,"nonce":null}"#,
+            r#"{"cmd":"SET_ACTIVITY","nonce":null}"#,
+            "{}",
+        ] {
+            let frame = parse_server_frame(1, body).unwrap();
+            assert_eq!(classify_activity(frame).unwrap(), ActivityResponse::Acked, "{body}");
+        }
+
+        // CLOSE (op 2) is valid JSON with optional code/message; other opcodes are mismatched.
+        assert_eq!(parse_server_frame(2, "{}").unwrap(), ServerFrame::Close { code: None, message: None });
+        assert_eq!(
+            parse_server_frame(2, r#"{"code":4000,"message":"going away"}"#).unwrap(),
+            ServerFrame::Close { code: Some(4000), message: Some("going away".into()) }
+        );
+        assert_eq!(
+            parse_server_frame(2, r#"{"data":{"code":4001,"message":"nested"}}"#).unwrap(),
+            ServerFrame::Close { code: Some(4001), message: Some("nested".into()) }
+        );
+
+        for (opcode, body) in [
+            (1, "not json"),
+            (1, "[]"),
+            (1, r#"{"evt":5}"#),
+            (1, r#"{"cmd":5}"#),
+            (1, r#"{"nonce":{}}"#),
+            (1, r#"{"evt":"READY","nonce":5}"#),
+            (2, "not json"),
+            (2, "[]"),
+            (0, r#"{"evt":"READY"}"#),
+            (3, "{}"),
+            (99, "{}"),
+        ] {
+            assert!(parse_server_frame(opcode, body).is_err(), "{opcode}: {body}");
+        }
+        let oversized = format!("{{\"pad\":\"{}\"}}", "a".repeat(MAX_FRAME_BYTES));
+        assert!(parse_server_frame(1, &oversized).is_err());
+        let exact_limit = format!("{{\"pad\":\"{}\"}}", "a".repeat(MAX_FRAME_BYTES - 10));
+        assert_eq!(exact_limit.len(), MAX_FRAME_BYTES);
+        assert!(parse_server_frame(1, &exact_limit).is_ok());
+
+        // Untrusted remote error text is sanitized, bounded, and long digit runs are redacted.
+        let raw = format!(
+            r#"{{"evt":"ERROR","cmd":"SET_ACTIVITY","data":{{"code":4000,"message":"bad 1234567890123456789 {}"}}}}"#,
+            "x".repeat(500)
+        );
+        match parse_server_frame(1, &raw).unwrap() {
+            ServerFrame::Rejected { message: Some(message), code: Some(4000), .. } => {
+                assert!(message.contains("[id]") && !message.contains("1234567890123456789"));
+                assert!(message.chars().count() <= ERROR_MESSAGE_CHARS);
+            }
+            other => panic!("unexpected parse: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mismatched_nonce_or_command_fails_safely() {
+        let ready_with_nonce = ServerFrame::Ready { cmd: Some("DISPATCH".into()), nonce: Some("n1".into()) };
+        let failure = classify_handshake(ready_with_nonce).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::Mismatched);
+        assert_eq!(failure.nonce.as_deref(), Some("n1"));
+        let ready_wrong_cmd = ServerFrame::Ready { cmd: Some("WRONG".into()), nonce: None };
+        assert_eq!(classify_handshake(ready_wrong_cmd).unwrap_err().kind, FailureKind::Mismatched);
+        assert_eq!(classify_handshake(ServerFrame::Ready { cmd: None, nonce: None }), Ok(()));
+        let close = ServerFrame::Close { code: Some(4000), message: Some("bye".into()) };
+        assert_eq!(classify_handshake(close).unwrap_err().kind, FailureKind::Closed);
+
+        for frame in [
+            ServerFrame::Frame { evt: None, cmd: Some("OTHER".into()), nonce: None },
+            ServerFrame::Frame { evt: None, cmd: Some("SET_ACTIVITY".into()), nonce: Some("n1".into()) },
+            ServerFrame::Frame { evt: None, cmd: None, nonce: Some("n1".into()) },
+            ServerFrame::Frame { evt: Some("DISPATCH".into()), cmd: Some("SET_ACTIVITY".into()), nonce: None },
+            ServerFrame::Frame { evt: Some("DISPATCH".into()), cmd: None, nonce: None },
+            ServerFrame::Ready { cmd: Some("DISPATCH".into()), nonce: None },
+        ] {
+            let failure = classify_activity(frame).unwrap_err();
+            assert_eq!(failure.kind, FailureKind::Mismatched, "{failure}");
+        }
+        let wrong_cmd = ServerFrame::Rejected { cmd: Some("OTHER".into()), nonce: None, code: Some(4000), message: Some("x".into()) };
+        assert_eq!(classify_activity(wrong_cmd).unwrap_err().kind, FailureKind::Mismatched);
+        let wrong_nonce = ServerFrame::Rejected { cmd: Some("SET_ACTIVITY".into()), nonce: Some("n1".into()), code: Some(4000), message: None };
+        assert_eq!(classify_activity(wrong_nonce).unwrap_err().kind, FailureKind::Mismatched);
+        let activity_close = ServerFrame::Close { code: Some(4000), message: None };
+        assert_eq!(classify_activity(activity_close).unwrap_err().kind, FailureKind::Closed);
+    }
+
+    #[test]
+    fn handshake_timeout_is_not_success_and_retries_without_sending_activity() {
+        let timing = Timing {
+            retry_initial: Duration::from_millis(80),
+            retry_max: Duration::from_millis(160),
+            poll_interval: Duration::from_millis(2),
+            stop_timeout: Duration::from_millis(500),
+        };
+        let log: FakeShared = Arc::new((
+            Mutex::new(FakeLog { connect_failures_left: 2, connect_error_kind: Some(io::ErrorKind::TimedOut), ..FakeLog::default() }),
+            Condvar::new(),
+        ));
+        let transport = Box::new(FakeTransport::new(&log)) as Box<dyn Transport>;
+        let mut controller = PresenceController::new();
+        assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, timing).unwrap(), LaunchOutcome::Started);
+        assert!(wait_for(&log, |log| log.connects.len() == 1, Duration::from_secs(2)));
+        assert!(
+            wait_until(
+                || controller.status().is_some_and(|s| s.last_error.as_ref().is_some_and(|f| f.kind == FailureKind::Timeout)),
+                Duration::from_secs(2)
+            ),
+            "handshake timeout is recorded as a failure before the retry"
+        );
+        assert_eq!(controller.status().unwrap().activity, ActivityPhase::None);
+        assert!(log.0.lock().unwrap().activities.is_empty(), "no activity is sent before READY");
+        assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(3)), "retries until handshake succeeds");
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
+        {
+            let state = log.0.lock().unwrap();
+            assert_eq!(state.connects.len(), 3, "two handshake timeouts then success");
+            assert_eq!(state.activities, vec![set_activity_json(PID, START)]);
+        }
+        let status = controller.status().unwrap();
+        assert_eq!(status.last_error, None);
+        assert_eq!(status.send_attempts, 1);
+        assert!(controller.stop(true));
+        assert_eq!(log.0.lock().unwrap().clears, 1);
+    }
+
+    #[test]
+    fn activity_timeout_is_pending_and_retries_same_start_until_acked() {
+        let log: FakeShared = Arc::new((
+            Mutex::new(FakeLog {
+                send_behaviors: VecDeque::from([FakeSendBehavior::Pending, FakeSendBehavior::Pending, FakeSendBehavior::Ack]),
+                ..FakeLog::default()
+            }),
+            Condvar::new(),
+        ));
+        let transport = Box::new(FakeTransport::new(&log)) as Box<dyn Transport>;
+        let mut controller = PresenceController::new();
+        assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, test_timing()).unwrap(), LaunchOutcome::Started);
+        assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Pending), Duration::from_secs(2)));
+        let expected = set_activity_json(PID, START);
+        assert!(wait_for(&log, |log| log.activities.len() == 2, Duration::from_secs(2)), "pending response retries");
+        assert!(wait_for(&log, |log| log.activities.len() == 3, Duration::from_secs(2)), "second pending retries again");
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
+        {
+            let state = log.0.lock().unwrap();
+            assert_eq!(state.connects.len(), 1, "pending retries reuse the same connection");
+            assert_eq!(state.activities.len(), 3);
+            assert!(state.activities.iter().all(|activity| activity == &expected), "elapsed start is unchanged across timeout retries");
+        }
+        let status = controller.status().unwrap();
+        assert_eq!(status.activity, ActivityPhase::Acked);
+        assert_eq!(status.send_attempts, 3);
+        assert_eq!(status.last_error, None);
+        assert!(controller.stop(true));
+        assert_eq!(log.0.lock().unwrap().clears, 1);
+    }
+
+    #[test]
+    fn late_error_is_recorded_and_schedules_retry_then_ack_clears_it() {
+        let timing = Timing {
+            retry_initial: Duration::from_millis(100),
+            retry_max: Duration::from_millis(200),
+            poll_interval: Duration::from_millis(2),
+            stop_timeout: Duration::from_millis(500),
+        };
+        let log: FakeShared = Arc::new((
+            Mutex::new(FakeLog { send_behaviors: VecDeque::from([FakeSendBehavior::Pending]), ..FakeLog::default() }),
+            Condvar::new(),
+        ));
+        let transport = Box::new(FakeTransport::new(&log)) as Box<dyn Transport>;
+        let mut controller = PresenceController::new();
+        assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, timing).unwrap(), LaunchOutcome::Started);
+        assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Pending), Duration::from_secs(2)));
+        // A late ERROR arrives after the bounded send wait already returned Pending.
+        {
+            let (lock, wake) = &*log;
+            let mut state = lock.lock().unwrap();
+            state.events.push_back(TransportEvent::Rejected(RemoteError {
+                code: Some(4000),
+                message: Some("late rejection for 1234567890123456789".into()),
+                cmd: Some("SET_ACTIVITY".into()),
+                nonce: None,
+            }));
+            wake.notify_all();
+        }
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Rejected), Duration::from_secs(2)));
+        let status = controller.status().unwrap();
+        let failure = status.last_error.as_ref().expect("late ERROR recorded");
+        assert_eq!(failure.kind, FailureKind::Rejected);
+        assert_eq!(failure.code, Some(4000));
+        assert_eq!(failure.cmd.as_deref(), Some("SET_ACTIVITY"));
+        let message = failure.message.as_deref().unwrap_or("");
+        assert!(message.contains("[id]") && !message.contains("1234567890123456789"), "remote message sanitized: {message}");
+        {
+            let state = log.0.lock().unwrap();
+            assert_eq!(state.activities.len(), 1, "no immediate send while backoff wait is pending");
+            assert_eq!(state.connects.len(), 1, "late ERROR does not drop the connection");
+        }
+        // Next scheduled attempt is ACKed; the error record clears and the start is unchanged.
+        assert!(wait_for(&log, |log| log.activities.len() == 2, Duration::from_secs(3)), "retry after late ERROR");
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
+        let status = controller.status().unwrap();
+        assert_eq!(status.last_error, None);
+        assert_eq!(status.send_attempts, 2);
+        {
+            let state = log.0.lock().unwrap();
+            assert_eq!(state.connects.len(), 1);
+            assert!(state.activities.iter().all(|activity| activity == &set_activity_json(PID, START)));
+        }
+        assert!(controller.stop(true));
+        assert_eq!(log.0.lock().unwrap().clears, 1);
+    }
+
+    #[test]
+    fn late_ack_after_timeout_acknowledges_without_extra_send() {
+        let timing = Timing {
+            retry_initial: Duration::from_millis(80),
+            retry_max: Duration::from_millis(160),
+            poll_interval: Duration::from_millis(2),
+            stop_timeout: Duration::from_millis(500),
+        };
+        let log: FakeShared = Arc::new((
+            Mutex::new(FakeLog { send_behaviors: VecDeque::from([FakeSendBehavior::Pending]), ..FakeLog::default() }),
+            Condvar::new(),
+        ));
+        let transport = Box::new(FakeTransport::new(&log)) as Box<dyn Transport>;
+        let mut controller = PresenceController::new();
+        assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, timing).unwrap(), LaunchOutcome::Started);
+        assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Pending), Duration::from_secs(2)));
+        {
+            let (lock, wake) = &*log;
+            let mut state = lock.lock().unwrap();
+            state.events.push_back(TransportEvent::Acked);
+            wake.notify_all();
+        }
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
+        assert_eq!(controller.status().unwrap().last_error, None);
+        // Wait past the originally scheduled retry: the late ACK cancelled it.
+        std::thread::sleep(Duration::from_millis(130));
+        {
+            let state = log.0.lock().unwrap();
+            assert_eq!(state.activities.len(), 1, "late ACK prevents the pending retry");
+            assert_eq!(state.connects.len(), 1);
+        }
+        assert_eq!(controller.status().unwrap().send_attempts, 1);
+        assert!(controller.stop(true));
+        assert_eq!(log.0.lock().unwrap().clears, 1);
+    }
+
+    #[test]
+    fn poll_protocol_failure_is_recorded_then_reconnects_with_same_start() {
+        let timing = Timing {
+            retry_initial: Duration::from_millis(80),
+            retry_max: Duration::from_millis(160),
+            poll_interval: Duration::from_millis(80),
+            stop_timeout: Duration::from_millis(500),
+        };
+        let log: FakeShared = Arc::new((Mutex::new(FakeLog::default()), Condvar::new()));
+        let transport = Box::new(FakeTransport::new(&log)) as Box<dyn Transport>;
+        let mut controller = PresenceController::new();
+        assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, timing).unwrap(), LaunchOutcome::Started);
+        assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        // The worker is now in its poll-interval wait; arm a protocol failure for the next poll.
+        {
+            let mut state = log.0.lock().unwrap();
+            state.poll_failures_left = 1;
+            state.poll_error_kind = Some(io::ErrorKind::InvalidData);
+        }
+        assert!(
+            wait_until(
+                || controller.status().is_some_and(|s| !s.connected && s.last_error.as_ref().is_some_and(|f| f.kind == FailureKind::Protocol)),
+                Duration::from_secs(2)
+            ),
+            "malformed poll frame recorded as protocol failure"
+        );
+        assert!(wait_for(&log, |log| log.activities.len() == 2, Duration::from_secs(2)), "reconnects after protocol failure");
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.connected && s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
+        {
+            let state = log.0.lock().unwrap();
+            assert!(state.connects.len() >= 2, "reconnected after protocol error");
+            assert!(state.activities.iter().all(|activity| activity == &set_activity_json(PID, START)));
+        }
+        assert_eq!(controller.status().unwrap().last_error, None);
+        assert!(controller.stop(true));
+        assert_eq!(log.0.lock().unwrap().clears, 1);
+    }
+
+    #[test]
+    fn clean_stop_clears_once_for_pending_and_rejected_but_not_unclean() {
+        // Pending activity: clean stop still sends exactly one clear.
+        let log: FakeShared = Arc::new((
+            Mutex::new(FakeLog { send_behaviors: VecDeque::from([FakeSendBehavior::Pending, FakeSendBehavior::Pending]), ..FakeLog::default() }),
+            Condvar::new(),
+        ));
+        let transport = Box::new(FakeTransport::new(&log)) as Box<dyn Transport>;
+        let mut controller = PresenceController::new();
+        assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, test_timing()).unwrap(), LaunchOutcome::Started);
+        assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Pending), Duration::from_secs(2)));
+        assert!(controller.stop(true));
+        assert_eq!(log.0.lock().unwrap().clears, 1);
+        assert!(!controller.stop(true));
+        assert_eq!(log.0.lock().unwrap().clears, 1, "repeated stop never double-clears");
+
+        // Immediately rejected activity: clean stop still clears once.
+        let log: FakeShared = Arc::new((
+            Mutex::new(FakeLog {
+                send_behaviors: VecDeque::from([FakeSendBehavior::Rejected(RemoteError {
+                    code: Some(4000),
+                    message: Some("bad activity".into()),
+                    cmd: Some("SET_ACTIVITY".into()),
+                    nonce: None,
+                })]),
+                ..FakeLog::default()
+            }),
+            Condvar::new(),
+        ));
+        let transport = Box::new(FakeTransport::new(&log)) as Box<dyn Transport>;
+        let mut controller = PresenceController::new();
+        assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, test_timing()).unwrap(), LaunchOutcome::Started);
+        assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Rejected), Duration::from_secs(2)));
+        assert_eq!(controller.status().unwrap().last_error.as_ref().map(|f| f.kind), Some(FailureKind::Rejected));
+        assert!(controller.stop(true));
+        assert_eq!(log.0.lock().unwrap().clears, 1);
+
+        // Unclean stop never clears.
+        let (log, transport) = new_fake();
+        let mut controller = PresenceController::new();
+        assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, test_timing()).unwrap(), LaunchOutcome::Started);
+        assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(controller.stop(false));
+        assert_eq!(log.0.lock().unwrap().clears, 0, "unclean exit must not send clear");
+    }
+
+    #[test]
+    fn clear_failure_on_stop_is_nonfatal_and_single_attempt() {
+        let (log, transport) = new_fake();
+        let mut controller = PresenceController::new();
+        assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, test_timing()).unwrap(), LaunchOutcome::Started);
+        assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        log.0.lock().unwrap().clear_failures_left = 1;
+        let started = Instant::now();
+        assert!(controller.stop(true));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let state = log.0.lock().unwrap();
+        assert_eq!(state.clears, 1, "clear is attempted once on clean stop, even if the write fails");
+        assert!(state.closes >= 1);
+        assert!(!state.online);
+    }
+
+    #[test]
+    fn pending_retries_back_off_instead_of_busy_looping() {
+        let log: FakeShared = Arc::new((
+            Mutex::new(FakeLog {
+                send_behaviors: std::iter::repeat_n(FakeSendBehavior::Pending, 10_000).collect(),
+                ..FakeLog::default()
+            }),
+            Condvar::new(),
+        ));
+        let transport = Box::new(FakeTransport::new(&log)) as Box<dyn Transport>;
+        let timing = Timing {
+            retry_initial: Duration::from_millis(5),
+            retry_max: Duration::from_millis(20),
+            poll_interval: Duration::from_millis(1),
+            stop_timeout: Duration::from_millis(500),
+        };
+        let mut controller = PresenceController::new();
+        assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, timing).unwrap(), LaunchOutcome::Started);
+        std::thread::sleep(Duration::from_millis(110));
+        let attempts = log.0.lock().unwrap().activities.len();
+        assert!(attempts >= 2, "pending activity is retried: {attempts}");
+        assert!(attempts < 38, "exponential backoff avoids a busy loop: {attempts}");
+        assert!(controller.stop(true));
+        assert_eq!(log.0.lock().unwrap().clears, 1);
+    }
+
+    #[test]
+    fn blocked_transport_stop_is_bounded_and_worker_exits_when_released() {
+        struct BlockingTransport {
+            entered: mpsc::Sender<()>,
+            dropped: mpsc::Sender<()>,
+            gate: Arc<(Mutex<bool>, Condvar)>,
+            clears: Arc<AtomicUsize>,
+        }
+        impl Transport for BlockingTransport {
+            fn connect(&mut self, _app_id: &str) -> io::Result<()> {
+                let _ = self.entered.send(());
+                let (lock, wake) = &*self.gate;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = wake.wait(released).unwrap();
+                }
+                Err(io::Error::new(io::ErrorKind::TimedOut, "blocked connect released by test"))
+            }
+            fn send_activity(&mut self, _activity_command_json: &str) -> io::Result<SendActivityResult> {
+                Err(io::Error::other("no activity can be sent before a handshake completes"))
+            }
+            fn poll_event(&mut self) -> io::Result<Option<TransportEvent>> {
+                Ok(None)
+            }
+            fn clear(&mut self) -> io::Result<()> {
+                self.clears.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn close(&mut self) {}
+        }
+        impl Drop for BlockingTransport {
+            fn drop(&mut self) {
+                let _ = self.dropped.send(());
+            }
+        }
+
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let clears = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (dropped_tx, dropped_rx) = mpsc::channel();
+        let transport = BlockingTransport {
+            entered: entered_tx,
+            dropped: dropped_tx,
+            gate: Arc::clone(&gate),
+            clears: Arc::clone(&clears),
+        };
+        let timing = Timing {
+            retry_initial: Duration::from_millis(10),
+            retry_max: Duration::from_millis(20),
+            poll_interval: Duration::from_millis(2),
+            stop_timeout: Duration::from_millis(30),
+        };
+        let mut controller = PresenceController::new();
+        assert_eq!(
+            controller.start(ready_gate(TEST_ID), move || Box::new(transport) as Box<dyn Transport>, START, PID, timing).unwrap(),
+            LaunchOutcome::Started
+        );
+        assert!(entered_rx.recv_timeout(Duration::from_secs(1)).is_ok(), "worker entered blocked connect");
+        let started = Instant::now();
+        assert!(controller.stop(true), "session exists and stop is requested");
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(400), "stop returns within its bounded timeout, not the blocked call: {elapsed:?}");
+        assert_eq!(clears.load(Ordering::SeqCst), 0, "no activity was ever shown; no clear");
+        // Release the blocked transport call: the worker observes the already-set stop flag and exits.
+        {
+            let (lock, wake) = &*gate;
+            *lock.lock().unwrap() = true;
+            wake.notify_all();
+        }
+        assert!(dropped_rx.recv_timeout(Duration::from_secs(1)).is_ok(), "worker exits and drops the transport once released");
+        assert_eq!(clears.load(Ordering::SeqCst), 0);
     }
 }
