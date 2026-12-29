@@ -44,8 +44,9 @@ const OTHERS: [(&str, &str); 6] = [
 ];
 
 /// The colours of the small one's shade, at its corners (top left, top right, bottom left, bottom right); the first is the usual one.
+/// The default ("black") uses the Indica dark/violet tokens (#07040D, #1A0E26, #0A0612, #120B1D); the option names stay unchanged.
 const COLOURS: [(&str, [Colour; 4]); 10] = [
-    ("black", [[0, 0, 0], [22, 22, 26], [0, 0, 0], [8, 8, 10]]),
+    ("black", [[7, 4, 13], [26, 14, 38], [10, 6, 18], [18, 11, 29]]),
     ("plum", [[90, 46, 99], [146, 77, 138], [69, 36, 86], [91, 37, 101]]),
     ("graphite", [[38, 40, 44], [62, 65, 70], [30, 32, 35], [44, 46, 50]]),
     ("navy", [[14, 24, 58], [32, 52, 104], [10, 18, 44], [18, 30, 70]]),
