@@ -613,7 +613,8 @@ stuttered for half a minute. So, as other games of the PC do it, everything is c
 
   `render.pipelines` is made on the player's PC at a start (`darner pipeline-list <out>` by hand): from the list `darner.exe` carries and those the runs
   here wrote. The one it carries is handed in when it is built (`DARNER_NATIVE_LIST`) and has the hashes of the programs and the states the engine draws
-  with, no program. `darner pipeline-list <out> --carry --from <list>` makes it: each pipeline once, sorted, all padding nought. It has 99,168, and all of
+  with, no program. `darner pipeline-list <out> --carry --from <list>` makes it: each pipeline once, sorted, all padding nought. The build validates
+  the handed-in file with the same `--carry` rules and rejects an empty or non-canonical list. It has 99,168, and all of
   the 83,498 that the engine created in a run here (12-24). In a build without it the game has to have been in its world once; until then only the
   pipelines of compute are compiled before play. A run lists the shadow maps' pipelines of one map size alone. The
   engine multiplies the clamp and slope of their depth bias, four values each, by 1024 / the size, and the command makes the other sizes' pipelines with

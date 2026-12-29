@@ -19,132 +19,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-const TAG: &[u8; 8] = b"VICPSOS1";
-const COMPUTE: u8 = 5;
-const LAYOUT: u32 = 12;
-const RASTERIZER: u32 = 10;
-
-/// The length of a part's own data: D3D12's structures, without the padding of the stream they stood in. `None`: the port's reader has no such part.
-fn len_of(kind: u32) -> Option<usize> {
-    Some(match kind {
-        8 => 328,
-        9 | 13 | 14 | 16 => 4,
-        RASTERIZER => 44,
-        11 => 52,
-        15 => 36,
-        17 => 8,
-        21 => 56,
-        _ => return None,
-    })
-}
-
-/// Bytes of a part that mean nothing: the padding inside its structure.
-fn blank(kind: u32, data: &mut [u8]) {
-    match kind {
-        8 => (0..8).for_each(|target| data[8 + 40 * target + 37..8 + 40 * target + 40].fill(0)),
-        11 | 21 => data[18..20].fill(0),
-        _ => {}
-    }
-}
-
-struct Reader<'a>(&'a [u8]);
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let (head, rest) = self.0.split_at_checked(n)?;
-        self.0 = rest;
-        Some(head)
-    }
-
-    fn word(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-}
-
-/// A pipeline in the one form.
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct Record {
-    bytes: Vec<u8>,
-    /// So many of them name its programs.
-    programs: usize,
-    /// Where the rasterizer's data begins, if it has one.
-    rasterizer: Option<usize>,
-}
-
-impl Record {
-    /// `None`: the port's reader would refuse it, and the whole list with it.
-    fn read(words: &[u8]) -> Option<Record> {
-        let mut r = Reader(words);
-        let count = r.take(1)?[0];
-        let mut bytes = vec![count];
-        let mut stages = HashSet::new();
-        for _ in 0..count {
-            let program = r.take(9)?;
-            if !matches!(program[0], 0 | 1 | COMPUTE | 7) || !stages.insert(program[0]) {
-                return None;
-            }
-            bytes.extend(program);
-        }
-        if stages.is_empty() || (stages.contains(&COMPUTE) && stages.len() > 1) {
-            return None;
-        }
-        let programs = bytes.len();
-        bytes.extend(r.take(1)?);
-        let mut rasterizer = None;
-        while !r.0.is_empty() {
-            let (kind, len) = (r.word()?, r.word()? as usize);
-            let mut data = r.take(len)?.to_vec();
-            if kind == LAYOUT {
-                layout_is_whole(&data)?;
-            } else {
-                let own = len_of(kind)?;
-                // (As the port's reader has it.)
-                if len < own || len > own.next_multiple_of(8) + 4 {
-                    return None;
-                }
-                data.truncate(own);
-                blank(kind, &mut data);
-            }
-            bytes.extend(kind.to_le_bytes());
-            bytes.extend((data.len() as u32).to_le_bytes());
-            if kind == RASTERIZER {
-                rasterizer = Some(bytes.len());
-            }
-            bytes.extend(data);
-        }
-        Some(Record { bytes, programs, rasterizer })
-    }
-
-    /// The depth bias: constant, clamp and slope, the last two as they are in memory.
-    fn bias(&self) -> Option<(u32, [u32; 2])> {
-        let at = self.rasterizer? + 12;
-        let [constant, clamp, slope] = [0, 4, 8].map(|n| u32::from_le_bytes(self.bytes[at + n..at + n + 4].try_into().expect("four bytes")));
-        Some((constant, [clamp, slope]))
-    }
-
-    fn with_bias(&self, [clamp, slope]: [u32; 2]) -> Record {
-        let mut other = self.clone();
-        if let Some(at) = self.rasterizer {
-            other.bytes[at + 16..at + 20].copy_from_slice(&clamp.to_le_bytes());
-            other.bytes[at + 20..at + 24].copy_from_slice(&slope.to_le_bytes());
-        }
-        other
-    }
-
-    fn programs(&self) -> &[u8] {
-        &self.bytes[..self.programs]
-    }
-}
-
-fn layout_is_whole(data: &[u8]) -> Option<()> {
-    let mut r = Reader(data);
-    for _ in 0..r.word()? {
-        let name = r.word()? as usize;
-        r.take(name)?;
-        r.take(24)?;
-    }
-    r.0.is_empty().then_some(())
-}
+use crate::pipeline_list_format::{Record, TAG};
 
 /// The pipelines of a list, and how many of it cannot be read. (The last one may have been cut short with the run that wrote it.)
 fn read(path: &Path) -> Result<(Vec<Record>, usize)> {
@@ -153,15 +28,7 @@ fn read(path: &Path) -> Result<(Vec<Record>, usize)> {
 }
 
 fn parse(data: &[u8]) -> Result<(Vec<Record>, usize)> {
-    let Some(rest) = data.strip_prefix(TAG) else { bail!("no list of pipelines") };
-    let (mut r, mut all, mut refused) = (Reader(rest), Vec::new(), 0);
-    while let Some(words) = r.word().and_then(|len| r.take(len as usize)) {
-        match Record::read(words) {
-            Some(record) => all.push(record),
-            None => refused += 1,
-        }
-    }
-    Ok((all, refused))
+    crate::pipeline_list_format::parse(data).map_err(anyhow::Error::msg)
 }
 
 /// What the engine makes the depth bias of a shadow map's pipelines from.
@@ -295,16 +162,7 @@ pub(crate) fn to_carry(from: &[PathBuf], out: &Path) -> Result<usize> {
 
 /// The pipelines of a list to carry; an error if a byte of it is anything but the one form, or one stands there twice.
 fn clean(data: &[u8]) -> Result<Vec<Record>> {
-    let (all, refused) = parse(data)?;
-    let mut bytes = TAG.to_vec();
-    for record in &all {
-        bytes.extend((record.bytes.len() as u32).to_le_bytes());
-        bytes.extend(&record.bytes);
-    }
-    if refused > 0 || bytes != data || !all.is_sorted_by(|a, b| a.bytes < b.bytes) {
-        bail!("it is not as `darner pipeline-list --carry` makes it");
-    }
-    Ok(all)
+    crate::pipeline_list_format::clean(data).map_err(anyhow::Error::msg)
 }
 
 /// (Through another name, so a file that is there is whole.)
@@ -386,6 +244,7 @@ pub(crate) fn run(out: &Path, from: Vec<PathBuf>, game: Option<PathBuf>, against
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pipeline_list_format::RASTERIZER;
 
     const BIASES: Biases = Biases { slopes: [1.0, 2.0, 3.0, 3.0], clamps: [0.5, 0.25, 0.5, 0.75], sizes: [1024, 1536, 1280, 2048, 4096] };
 
@@ -495,9 +354,21 @@ mod tests {
     }
 
     #[test]
+    fn only_a_clean_nonempty_list_can_be_carried() {
+        let valid = list(&[words(1, [0, 0], 0, 0)]);
+        assert_eq!(crate::pipeline_list_format::validate_carry(&valid).unwrap(), 1);
+        assert_eq!(crate::pipeline_list_format::validate_carry(&list(&[])).unwrap_err(), "it has no pipelines");
+        assert!(crate::pipeline_list_format::validate_carry(b"no tag").is_err());
+        let dirty = list(&[words(1, [0, 0], 7, 0)]);
+        assert_eq!(crate::pipeline_list_format::validate_carry(&dirty).unwrap_err(), "it is not as `darner pipeline-list --carry` makes it");
+        let duplicate = list(&[words(1, [0, 0], 0, 0), words(1, [0, 0], 0, 0)]);
+        assert!(crate::pipeline_list_format::validate_carry(&duplicate).is_err());
+    }
+
+    #[test]
     fn the_list_this_build_carries_is_clean() {
         if let Some(given) = crate::native::given_list().unwrap() {
-            assert!(!clean(&given).unwrap().is_empty());
+            assert!(crate::pipeline_list_format::validate_carry(&given).unwrap() > 0);
         }
     }
 

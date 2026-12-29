@@ -22,6 +22,7 @@ mod native;
 mod nvprofile;
 mod play_log;
 mod pipeline_list;
+mod pipeline_list_format;
 #[cfg(windows)]
 mod preload_draw;
 mod preload_ui;
