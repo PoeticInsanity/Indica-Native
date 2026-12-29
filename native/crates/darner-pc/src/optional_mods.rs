@@ -39,6 +39,20 @@
 //! across restricted `LoadLibraryExW` plus post-load module path/file identity
 //! checks); parent-directory rename/ACL residuals, Authenticode, the multi-file
 //! Kerosene/ViceHook host chain and live load verification remain future gates.
+//!
+//! Package formats: legacy `indica-optional-plugin-v1` stays accepted with its
+//! original flat single-component filenames and 1..=16 file cap. The additive
+//! `indica-optional-plugin-v2` format supports normalized forward-slash nested
+//! relative paths (for example `Kerosene/locales/en.ini`) with explicit bounds:
+//! 1..=512 files, at most 8 path components, at most 160 ASCII bytes per
+//! component, at most 240 bytes per relative path, 128 MiB per file, 512 MiB
+//! total declared package bytes, and a 256 KiB manifest cap. Both formats
+//! reject absolute/drive/UNC paths, backslashes, traversal/dot/empty components,
+//! ADS/colon, wildcards, control characters, trailing dot/space, Windows
+//! reserved device names, duplicate/case-colliding paths and file/directory
+//! prefix conflicts. All stores/staging remain under `<root>/mods/optional`;
+//! nested packages are verified fail-closed and production Kerosene stays
+//! unverified/unavailable.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -52,7 +66,10 @@ use crate::plugin_recovery;
 
 pub const OPTIONAL_DIR: &str = "optional";
 pub const MANIFEST_FILE: &str = "manifest.txt";
+/// Legacy flat manifest format: single-component filenames, 1..=16 files.
 pub const MANIFEST_FORMAT: &str = "indica-optional-plugin-v1";
+/// Additive nested manifest format: normalized forward-slash relative paths with bounded caps.
+pub const MANIFEST_FORMAT_V2: &str = "indica-optional-plugin-v2";
 pub const KEROSENE_ID: &str = "kerosene";
 pub const KEROSENE_VERSION: &str = "0.14.1-alpha";
 pub const KEROSENE_CREDITS_GATE: &str =
@@ -60,8 +77,14 @@ pub const KEROSENE_CREDITS_GATE: &str =
 pub const F4_VK: u8 = 0x73;
 pub const DEFAULT_KEROSENE_MENU_KEY: u8 = F4_VK;
 
-const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 const MAX_FILES: usize = 16;
+pub(crate) const MAX_FILES_V2: usize = 512;
+pub(crate) const MAX_PATH_DEPTH_V2: usize = 8;
+pub(crate) const MAX_COMPONENT_BYTES_V2: usize = 160;
+pub(crate) const MAX_RELATIVE_PATH_BYTES_V2: usize = 240;
+pub(crate) const MAX_PACKAGE_BYTES_V2: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_DIRS_V2: usize = MAX_FILES_V2;
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_REASON_CHARS: usize = 240;
 
@@ -494,14 +517,14 @@ pub fn production_no_mods() -> bool {
 }
 
 #[cfg(windows)]
-fn metadata_is_reparse(meta: &std::fs::Metadata) -> bool {
+pub(crate) fn metadata_is_reparse(meta: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 #[cfg(not(windows))]
-fn metadata_is_reparse(meta: &std::fs::Metadata) -> bool {
+pub(crate) fn metadata_is_reparse(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
@@ -581,8 +604,10 @@ impl PluginIo for FsIo {
 
 /// Loader request supplied only after the gate verified an allowlisted package,
 /// its manifest pins and the entry bytes. `containment_root` is the isolated
-/// root containing the published store, and `entry_path` is the published
-/// entry under `file_name` with the verified manifest `size` and `sha256`.
+/// root containing the published store, `entry_path` is the published entry
+/// (possibly nested under the plugin directory for v2 packages), `file_name`
+/// is the single final path component expected by the handle-locked loader,
+/// and `size`/`sha256` are the verified manifest pins.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginLoadRequest {
     pub containment_root: PathBuf,
@@ -661,8 +686,8 @@ fn windows_reserved_name(name: &str) -> bool {
     matches!(
         stem.as_str(),
         "CON" | "PRN" | "AUX" | "NUL"
-            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
-            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+            | "COM0" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT0" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
     )
 }
 
@@ -678,6 +703,75 @@ pub fn safe_file_name(name: &str) -> bool {
     matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
 }
 
+/// One nested relative-path component: ASCII alphanumeric plus `.`, `_`, `-`;
+/// no empty/dot/leading-dot/trailing-dot/space, no reserved Windows device name.
+fn safe_relative_component(component: &str) -> bool {
+    !component.is_empty()
+        && component.len() <= MAX_COMPONENT_BYTES_V2
+        && component != "."
+        && component != ".."
+        && !component.starts_with('.')
+        && !component.ends_with('.')
+        && !component.ends_with(' ')
+        && component.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && !windows_reserved_name(component)
+}
+
+/// Normalized forward-slash relative package path (v2): bounded total length,
+/// component count and component length; rejects absolute/UNC/drive/root paths,
+/// backslashes, traversal/dot/empty components, ADS/colon, wildcards,
+/// whitespace/control characters, trailing dots and reserved device names.
+pub fn safe_relative_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.len() > MAX_RELATIVE_PATH_BYTES_V2
+        || path.starts_with('/')
+        || path.ends_with('/')
+        || path.contains('\\')
+        || path.contains(':')
+        || path.contains("//")
+        || path.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let mut components = 0usize;
+    for component in path.split('/') {
+        components += 1;
+        if components > MAX_PATH_DEPTH_V2 || !safe_relative_component(component) {
+            return false;
+        }
+    }
+    components > 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PackageLimits {
+    pub(crate) nested: bool,
+    pub(crate) max_files: usize,
+    pub(crate) max_depth: usize,
+    pub(crate) max_total_bytes: Option<u64>,
+}
+
+const LEGACY_LIMITS: PackageLimits =
+    PackageLimits { nested: false, max_files: MAX_FILES, max_depth: 1, max_total_bytes: None };
+const NESTED_LIMITS: PackageLimits = PackageLimits {
+    nested: true,
+    max_files: MAX_FILES_V2,
+    max_depth: MAX_PATH_DEPTH_V2,
+    max_total_bytes: Some(MAX_PACKAGE_BYTES_V2),
+};
+
+pub(crate) fn package_limits(format: &str) -> Result<PackageLimits, String> {
+    match format {
+        MANIFEST_FORMAT => Ok(LEGACY_LIMITS),
+        MANIFEST_FORMAT_V2 => Ok(NESTED_LIMITS),
+        other => Err(format!("unsupported manifest format '{}'", sanitize_reason(other))),
+    }
+}
+
+fn pin_name_allowed(limits: PackageLimits, name: &str) -> bool {
+    if limits.nested { safe_relative_path(name) } else { safe_file_name(name) }
+}
+
 pub fn safe_plugin_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -691,19 +785,40 @@ fn is_hex_digest(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn validate_files(files: &[PluginFilePin], entry: &str) -> Result<(), String> {
-    if files.is_empty() || files.len() > MAX_FILES {
-        return Err(format!("files count must be 1..={MAX_FILES}"));
+fn validate_files(files: &[PluginFilePin], entry: &str, limits: PackageLimits) -> Result<(), String> {
+    if files.is_empty() || files.len() > limits.max_files {
+        return Err(format!("files count must be 1..={}", limits.max_files));
     }
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen_files = std::collections::BTreeSet::new();
+    let mut dir_spellings: BTreeMap<String, String> = BTreeMap::new();
+    let mut total_bytes = 0u64;
     for pin in files {
-        if !safe_file_name(&pin.name) {
+        if !pin_name_allowed(limits, &pin.name) {
             return Err(format!("unsafe or invalid filename '{}'", sanitize_reason(&pin.name)));
+        }
+        if pin.name.eq_ignore_ascii_case(MANIFEST_FILE) {
+            return Err(format!("filename '{MANIFEST_FILE}' is reserved for the manifest"));
         }
         // Case-insensitive dedup: Windows folders treat Helper.dll and helper.dll
         // as the same file, so pins must not alias each other.
-        if !seen.insert(pin.name.to_ascii_lowercase()) {
+        if !seen_files.insert(pin.name.to_ascii_lowercase()) {
             return Err(format!("duplicate file pin '{}'", pin.name));
+        }
+        if limits.nested {
+            let parts: Vec<&str> = pin.name.split('/').collect();
+            for depth in 1..parts.len() {
+                let prefix = parts[..depth].join("/");
+                let lower = prefix.to_ascii_lowercase();
+                match dir_spellings.get(&lower) {
+                    Some(spelling) if spelling != &prefix => {
+                        return Err(format!("case-colliding directory component in '{}'", sanitize_reason(&pin.name)));
+                    }
+                    Some(_) => {}
+                    None => {
+                        dir_spellings.insert(lower, prefix);
+                    }
+                }
+            }
         }
         if pin.size == 0 || pin.size > MAX_FILE_BYTES {
             return Err(format!("invalid size for '{}'", pin.name));
@@ -711,22 +826,29 @@ fn validate_files(files: &[PluginFilePin], entry: &str) -> Result<(), String> {
         if !is_hex_digest(&pin.sha256) {
             return Err(format!("invalid SHA-256 pin for '{}'", pin.name));
         }
+        if let Some(limit) = limits.max_total_bytes {
+            total_bytes = total_bytes.checked_add(pin.size).ok_or_else(|| "package total size overflow".to_owned())?;
+            if total_bytes > limit {
+                return Err(format!("package total size exceeds {limit} bytes"));
+            }
+        }
     }
-    if !safe_file_name(entry) || !files.iter().any(|p| p.name == entry) {
+    if dir_spellings.keys().any(|dir| seen_files.contains(dir)) {
+        return Err("file pin conflicts with a directory path".to_owned());
+    }
+    if !pin_name_allowed(limits, entry) || !files.iter().any(|p| p.name == entry) {
         return Err("entry must be one of the pinned files".to_owned());
     }
     Ok(())
 }
 
 pub(crate) fn validate_manifest_shape(manifest: &PluginManifest) -> Result<(), String> {
-    if manifest.format != MANIFEST_FORMAT {
-        return Err(format!("unsupported manifest format '{}'", sanitize_reason(&manifest.format)));
-    }
+    let limits = package_limits(&manifest.format)?;
     if !safe_plugin_id(&manifest.id) {
         return Err("invalid plugin id".to_owned());
     }
-    if !safe_piece(&manifest.version, 64) || !safe_piece(&manifest.entry, 160) {
-        return Err("invalid version or entry".to_owned());
+    if !safe_piece(&manifest.version, 64) {
+        return Err("invalid version".to_owned());
     }
     if manifest.guest_build.len() < 8
         || manifest.guest_build.len() > 128
@@ -737,7 +859,7 @@ pub(crate) fn validate_manifest_shape(manifest: &PluginManifest) -> Result<(), S
     if !is_hex_digest(&manifest.proof) {
         return Err("compatibility proof must be a 64-hex SHA-256 digest".to_owned());
     }
-    validate_files(&manifest.files, &manifest.entry)
+    validate_files(&manifest.files, &manifest.entry, limits)
 }
 
 fn validate_allowlist_entry(entry: &AllowlistEntry) -> Result<(), String> {
@@ -756,7 +878,9 @@ fn validate_allowlist_entry(entry: &AllowlistEntry) -> Result<(), String> {
     if !is_hex_digest(&entry.proof) {
         return Err("invalid allowlist compatibility proof".to_owned());
     }
-    validate_files(&entry.files, &entry.entry)
+    // Allowlist entries have no format field; validate against the v2 superset
+    // (flat legacy names remain valid) and require exact matching to a manifest.
+    validate_files(&entry.files, &entry.entry, NESTED_LIMITS)
 }
 
 fn same_files(a: &[PluginFilePin], b: &[PluginFilePin]) -> bool {
@@ -764,6 +888,16 @@ fn same_files(a: &[PluginFilePin], b: &[PluginFilePin]) -> bool {
         files.iter().map(|f| (f.name.clone(), (f.size, f.sha256.clone()))).collect()
     };
     norm(a) == norm(b)
+}
+
+fn manifests_equivalent(a: &PluginManifest, b: &PluginManifest) -> bool {
+    a.format == b.format
+        && a.id == b.id
+        && a.version == b.version
+        && a.guest_build == b.guest_build
+        && a.proof == b.proof
+        && a.entry == b.entry
+        && same_files(&a.files, &b.files)
 }
 
 pub(crate) fn manifest_matches_allowlist(manifest: &PluginManifest, entry: &AllowlistEntry) -> Result<(), String> {
@@ -869,6 +1003,148 @@ pub(crate) fn render_manifest(manifest: &PluginManifest) -> Result<String, Strin
     Ok(text)
 }
 
+/// Files and directories found in a verified package tree (relative paths use
+/// normalized forward slashes; `manifest.txt` at the root is listed in `files`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TreeScan {
+    pub(crate) files: std::collections::BTreeSet<String>,
+    pub(crate) dirs: std::collections::BTreeSet<String>,
+}
+
+fn scan_tree_dir(
+    dir: &Path,
+    rel_dir: &str,
+    limits: PackageLimits,
+    max_dirs: usize,
+    out: &mut TreeScan,
+) -> Result<(), String> {
+    let entries = std::fs::read_dir(dir).map_err(|_| "package directory could not be listed".to_owned())?;
+    for entry in entries {
+        let entry = entry.map_err(|_| "package directory entry could not be read".to_owned())?;
+        let raw = entry.file_name();
+        let name = raw.to_str().ok_or_else(|| "package directory has a non-UTF-8 entry name".to_owned())?;
+        let rel = if rel_dir.is_empty() { name.to_owned() } else { format!("{rel_dir}/{name}") };
+        if rel.len() > MAX_RELATIVE_PATH_BYTES_V2 {
+            return Err("package tree entry path exceeds length limit".to_owned());
+        }
+        let depth = rel.split('/').count();
+        if depth > limits.max_depth {
+            return Err("package tree exceeds maximum depth".to_owned());
+        }
+        if depth > 1 && !limits.nested {
+            return Err(format!("package source entry '{}' is not a regular file", sanitize_reason(name)));
+        }
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path).map_err(|_| "package entry could not be inspected".to_owned())?;
+        if metadata_is_reparse(&meta) {
+            return Err(format!("package tree contains a reparse point: '{}'", sanitize_reason(&rel)));
+        }
+        if meta.is_dir() {
+            if !limits.nested {
+                return Err(format!("package source entry '{}' is not a regular file", sanitize_reason(name)));
+            }
+            if out.dirs.len() >= max_dirs {
+                return Err("package directory has too many subdirectories".to_owned());
+            }
+            out.dirs.insert(rel.clone());
+            scan_tree_dir(&path, &rel, limits, max_dirs, out)?;
+        } else if meta.is_file() {
+            if out.files.len() >= limits.max_files.saturating_add(1) {
+                return Err("package directory has too many files".to_owned());
+            }
+            out.files.insert(rel);
+        } else {
+            return Err(format!("package source entry '{}' is not a regular file", sanitize_reason(name)));
+        }
+    }
+    Ok(())
+}
+
+/// Scans a real (non-reparse) package tree and verifies its exact file and
+/// directory set against the manifest pins (plus optional/required root
+/// `manifest.txt`). Bounded by the format's file/depth/component caps.
+pub(crate) fn scan_and_match_tree(root: &Path, manifest: &PluginManifest, require_manifest: bool) -> Result<(), String> {
+    validate_manifest_shape(manifest)?;
+    let limits = package_limits(&manifest.format)?;
+    let root_meta = std::fs::symlink_metadata(root).map_err(|_| "package directory is missing or unreadable".to_owned())?;
+    if metadata_is_reparse(&root_meta) {
+        return Err("package directory is a reparse point (symlink/junction)".to_owned());
+    }
+    if !root_meta.is_dir() {
+        return Err("package path is not a directory".to_owned());
+    }
+    let mut scan = TreeScan::default();
+    let max_dirs = if limits.nested { MAX_DIRS_V2 } else { 0 };
+    scan_tree_dir(root, "", limits, max_dirs, &mut scan)?;
+    let manifest_present = scan.files.contains(MANIFEST_FILE);
+    if require_manifest && !manifest_present {
+        return Err(format!("package directory is missing '{MANIFEST_FILE}'"));
+    }
+    let mut expected_files: std::collections::BTreeSet<String> = manifest.files.iter().map(|p| p.name.clone()).collect();
+    if manifest_present {
+        expected_files.insert(MANIFEST_FILE.to_owned());
+    }
+    if scan.files != expected_files {
+        if scan.files.iter().any(|file| !expected_files.contains(file)) {
+            return Err("package directory contains a file not in manifest pins".to_owned());
+        }
+        return Err("package directory file set does not match manifest pins".to_owned());
+    }
+    let mut expected_dirs = std::collections::BTreeSet::new();
+    if limits.nested {
+        for pin in &manifest.files {
+            let parts: Vec<&str> = pin.name.split('/').collect();
+            for depth in 1..parts.len() {
+                expected_dirs.insert(parts[..depth].join("/"));
+            }
+        }
+    }
+    if scan.dirs != expected_dirs {
+        if scan.dirs.iter().any(|dir| !expected_dirs.contains(dir)) {
+            return Err("package directory contains a directory not required by manifest pins".to_owned());
+        }
+        return Err("package directory set does not match manifest pins".to_owned());
+    }
+    Ok(())
+}
+
+/// Creates only the contained parent directories for a validated relative
+/// package path under `base` (no symlink/junction, no escape, no reparse).
+pub(crate) fn create_contained_parents(base: &Path, rel: &str) -> Result<PathBuf, String> {
+    if !safe_relative_path(rel) {
+        return Err("unsafe relative package path".to_owned());
+    }
+    let parts: Vec<&str> = rel.split('/').collect();
+    let (file_name, dirs) = parts.split_last().ok_or_else(|| "empty relative package path".to_owned())?;
+    let mut current = base.to_path_buf();
+    for part in dirs {
+        current.push(part);
+        if !current.starts_with(base) || !safe_relative_component(part) {
+            return Err("package path escapes the staging directory".to_owned());
+        }
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if metadata_is_reparse(&meta) || !meta.is_dir() {
+                    return Err("package parent path is not a plain directory".to_owned());
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                std::fs::create_dir(&current).map_err(|e| format!("cannot create package subdirectory: {e}"))?;
+                let meta = std::fs::symlink_metadata(&current).map_err(|_| "cannot inspect created package subdirectory".to_owned())?;
+                if metadata_is_reparse(&meta) || !meta.is_dir() {
+                    return Err("created package subdirectory is unsafe".to_owned());
+                }
+            }
+            Err(_) => return Err("package parent directory could not be inspected".to_owned()),
+        }
+    }
+    let destination = current.join(file_name);
+    if !destination.starts_with(base) {
+        return Err("package destination escapes the staging directory".to_owned());
+    }
+    Ok(destination)
+}
+
 /// Root-local optional plugin directory: `<root>/mods/optional/<plugin>`.
 pub fn optional_root(roots: &Roots) -> PathBuf {
     roots.mods_dir().join(OPTIONAL_DIR)
@@ -900,8 +1176,10 @@ pub struct InstallerContext<'a> {
 /// Caller-supplied package source for [`install_verified_package`]: a manifest
 /// plus either an in-memory file map or a bounded source directory. A directory
 /// must contain only the pinned files (and may contain a matching `manifest.txt`,
-/// which is checked); no extra/alias entries, subdirectories, symlinks or
-/// junctions are accepted. The manifest is always supplied explicitly.
+/// which is checked); v2 packages may contain exactly the nested directories
+/// required by their pins. Extra/alias entries, unexpected/empty directories,
+/// symlinks and junctions are rejected. The manifest is always supplied
+/// explicitly.
 pub enum PackageSource<'a> {
     Files {
         manifest: &'a PluginManifest,
@@ -980,54 +1258,34 @@ fn read_source_directory(manifest: &PluginManifest, root: &Path) -> Result<BTree
     if metadata_is_reparse(&meta) || !meta.is_dir() {
         return Err("package source root must be a real directory (no reparse point)".to_owned());
     }
-    let mut seen = std::collections::BTreeSet::new();
-    let mut entries_seen = 0usize;
+    scan_and_match_tree(root, manifest, false).map_err(|why| format!("unsafe or invalid package source tree: {why}"))?;
     let mut io = FsIo;
-    for entry in std::fs::read_dir(root).map_err(|_| "package source directory could not be listed".to_owned())? {
-        let entry = entry.map_err(|_| "package source directory entry could not be read".to_owned())?;
-        entries_seen += 1;
-        if entries_seen > MAX_FILES + 1 {
-            return Err("package source directory has too many entries".to_owned());
+    let manifest_copy = root.join(MANIFEST_FILE);
+    if std::fs::symlink_metadata(&manifest_copy).is_ok() {
+        // Optional manifest copy in the directory must match the explicit
+        // manifest argument exactly (parsed shape, pins and proof).
+        let bytes = io
+            .read_limited(&manifest_copy, MAX_MANIFEST_BYTES)
+            .map_err(|_| "package source manifest.txt could not be read within bounds".to_owned())?;
+        let text = String::from_utf8(bytes).map_err(|_| "package source manifest.txt is not valid UTF-8".to_owned())?;
+        let parsed = parse_manifest(&text).map_err(|why| format!("package source manifest.txt is invalid: {why}"))?;
+        if !manifests_equivalent(&parsed, manifest) {
+            return Err("package source manifest.txt does not match the supplied manifest".to_owned());
         }
-        let raw = entry.file_name();
-        let name = raw.to_str().ok_or_else(|| "package source directory has a non-UTF-8 filename".to_owned())?;
-        let path = entry.path();
-        let file_meta = std::fs::symlink_metadata(&path).map_err(|_| "package source entry could not be inspected".to_owned())?;
-        if metadata_is_reparse(&file_meta) || !file_meta.is_file() {
-            return Err(format!("package source entry '{}' is not a regular file", sanitize_reason(name)));
-        }
-        if name == MANIFEST_FILE {
-            // Optional manifest copy in the directory must match the explicit
-            // manifest argument exactly (parsed shape, pins and proof).
-            let bytes = io.read_limited(&path, MAX_MANIFEST_BYTES).map_err(|_| "package source manifest.txt could not be read within bounds".to_owned())?;
-            let text = String::from_utf8(bytes).map_err(|_| "package source manifest.txt is not valid UTF-8".to_owned())?;
-            let parsed = parse_manifest(&text).map_err(|why| format!("package source manifest.txt is invalid: {why}"))?;
-            if parsed != *manifest {
-                return Err("package source manifest.txt does not match the supplied manifest".to_owned());
-            }
-            continue;
-        }
-        if !manifest.files.iter().any(|pin| pin.name == name) {
-            return Err(format!("unexpected file or case alias '{}' in package source directory", sanitize_reason(name)));
-        }
-        if !seen.insert(name.to_owned()) {
-            return Err(format!("duplicate source entry '{}'", sanitize_reason(name)));
-        }
-    }
-    if seen.len() != manifest.files.len() {
-        return Err("package source directory file set does not match manifest pins".to_owned());
     }
     let mut files = BTreeMap::new();
     for pin in &manifest.files {
         let path = root.join(&pin.name);
-        if path.parent() != Some(root) {
+        if !path.starts_with(root) {
             return Err(format!("package source path escapes source root for '{}'", pin.name));
         }
         let len = source_regular_file(&path, root, &pin.name)?;
         if len != pin.size {
             return Err(format!("package size mismatch for '{}'", pin.name));
         }
-        let bytes = io.read_limited(&path, pin.size).map_err(|_| format!("package source file '{}' could not be read within bounds", pin.name))?;
+        let bytes = io
+            .read_limited(&path, pin.size)
+            .map_err(|_| format!("package source file '{}' could not be read within bounds", pin.name))?;
         if bytes.len() as u64 != pin.size {
             return Err(format!("package size mismatch for '{}'", pin.name));
         }
@@ -1198,12 +1456,22 @@ pub fn evaluate_and_maybe_load(
             manifest.guest_build
         ));
     }
+    let limits = match package_limits(&manifest.format) {
+        Ok(limits) => limits,
+        Err(why) => return unavailable(&format!("invalid plugin manifest: {why}")),
+    };
+    if let Err(why) = io.verify_contained(&dir, &optional_base) {
+        return unavailable(&format!("unsafe plugin directory: {why}"));
+    }
+    if let Err(why) = scan_and_match_tree(&dir, &manifest, true) {
+        return unavailable(&format!("invalid plugin package tree: {why}"));
+    }
     for pin in &entry.files {
-        if !safe_file_name(&pin.name) {
+        if !pin_name_allowed(limits, &pin.name) {
             return unavailable("unsafe allowlist filename");
         }
         let path = dir.join(&pin.name);
-        if path.parent() != Some(dir.as_path()) || !path.starts_with(&optional_base) {
+        if !path.starts_with(&dir) || !path.starts_with(&optional_base) {
             return unavailable("plugin file path escapes the isolated optional store");
         }
         if let Err(why) = io.verify_contained(&path, &optional_base) {
@@ -1227,6 +1495,9 @@ pub fn evaluate_and_maybe_load(
     let Some(entry_pin) = entry.files.iter().find(|pin| pin.name == entry.entry) else {
         return unavailable("allowlisted entry pin is missing");
     };
+    let Some(entry_file_name) = Path::new(&entry.entry).file_name().and_then(|name| name.to_str()) else {
+        return unavailable("allowlisted entry has no safe file name");
+    };
     // Re-verify containment and pinned entry bytes immediately before the loader
     // call so an entry swapped after the loop is rejected without a loader call.
     if let Err(why) = io.verify_contained(&entry_path, &optional_base) {
@@ -1245,7 +1516,7 @@ pub fn evaluate_and_maybe_load(
     let request = PluginLoadRequest {
         containment_root: roots.root().to_path_buf(),
         entry_path: entry_path.clone(),
-        file_name: entry.entry.clone(),
+        file_name: entry_file_name.to_owned(),
         size: entry_pin.size,
         sha256: entry_pin.sha256.clone(),
     };
@@ -1584,6 +1855,18 @@ mod tests {
         }
     }
 
+    struct RequestRecorder {
+        requests: Rc<RefCell<Vec<PluginLoadRequest>>>,
+        fail: bool,
+    }
+
+    impl PluginLoader for RequestRecorder {
+        fn load(&mut self, request: &PluginLoadRequest) -> Result<(), String> {
+            self.requests.borrow_mut().push(request.clone());
+            if self.fail { Err("synthetic request loader failure".to_owned()) } else { Ok(()) }
+        }
+    }
+
     #[cfg(windows)]
     #[derive(Clone, Debug)]
     struct HardenedLockProbe {
@@ -1701,6 +1984,12 @@ mod tests {
         }
     }
 
+    fn synthetic_manifest_v2(id: &str, files: &[(&str, &[u8])], entry: &str) -> PluginManifest {
+        let mut manifest = synthetic_manifest(id, files, entry);
+        manifest.format = MANIFEST_FORMAT_V2.to_owned();
+        manifest
+    }
+
     fn allowlist_for(m: &PluginManifest) -> AllowlistEntry {
         AllowlistEntry::verified(&m.id, &m.version, &m.guest_build, &m.proof, &m.entry, m.files.clone())
     }
@@ -1710,7 +1999,11 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(MANIFEST_FILE), render_manifest(m).unwrap()).unwrap();
         for (name, bytes) in files {
-            fs::write(dir.join(name), bytes).unwrap();
+            let path = dir.join(name);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(path, bytes).unwrap();
         }
     }
 
@@ -2451,7 +2744,11 @@ mod tests {
         let root = base.join(name);
         fs::create_dir_all(&root).unwrap();
         for (file, bytes) in files {
-            fs::write(root.join(file), bytes).unwrap();
+            let path = root.join(file);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(path, bytes).unwrap();
         }
         root
     }
@@ -2947,5 +3244,586 @@ mod tests {
         assert!(!optional_root(&roots2).exists());
         let _ = fs::remove_dir_all(&base);
         let _ = fs::remove_dir_all(&base2);
+    }
+
+    // ---- Nested v2 package tests (synthetic files/temp roots only) ----
+
+    #[test]
+    fn nested_v2_manifest_roundtrips_and_legacy_v1_stays_flat() {
+        let legacy_files: &[(&str, &[u8])] = &[("helper.dll", b"h"), ("plugin.asi", b"p")];
+        let legacy = synthetic_manifest(KEROSENE_ID, legacy_files, "plugin.asi");
+        assert_eq!(legacy.format, MANIFEST_FORMAT);
+        let legacy_text = render_manifest(&legacy).unwrap();
+        assert_eq!(parse_manifest(&legacy_text).unwrap(), legacy);
+        assert!(validate_manifest_shape(&legacy).is_ok());
+
+        let nested_files: &[(&str, &[u8])] = &[
+            ("ViceHook.dll", b"adapter"),
+            ("Kerosene/settings.ini", b"settings"),
+            ("Kerosene/locales/en.ini", b"locale"),
+            ("Kerosene/themes/sub/indica.ini", b"theme"),
+            ("shared/ViceHook.ini", b"seed"),
+        ];
+        let nested = synthetic_manifest_v2(KEROSENE_ID, nested_files, "ViceHook.dll");
+        assert_eq!(nested.format, MANIFEST_FORMAT_V2);
+        let text = render_manifest(&nested).unwrap();
+        assert!(text.starts_with("format = indica-optional-plugin-v2\n"), "{text}");
+        // render_manifest writes pins sorted by name; parsed manifest has that order.
+        let mut sorted_nested = nested.clone();
+        sorted_nested.files.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(parse_manifest(&text).unwrap(), sorted_nested);
+        assert!(validate_manifest_shape(&nested).is_ok());
+        // Nested entry is also valid in v2 when pinned.
+        let mut nested_entry = nested.clone();
+        nested_entry.entry = "Kerosene/locales/en.ini".to_owned();
+        assert!(validate_manifest_shape(&nested_entry).is_ok());
+        let entry_text = render_manifest(&nested_entry).unwrap();
+        let mut sorted_entry = nested_entry.clone();
+        sorted_entry.files.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(parse_manifest(&entry_text).unwrap(), sorted_entry);
+
+        // Legacy v1 stays flat-only: nested pin/entry and >16 files are rejected.
+        let mut v1_nested = nested.clone();
+        v1_nested.format = MANIFEST_FORMAT.to_owned();
+        assert!(validate_manifest_shape(&v1_nested).unwrap_err().contains("unsafe or invalid filename"));
+        let mut v1_entry_nested = legacy.clone();
+        v1_entry_nested.entry = "sub/plugin.asi".to_owned();
+        assert!(validate_manifest_shape(&v1_entry_nested).is_err());
+        let mut v1_too_many = legacy.clone();
+        v1_too_many.files = (0..17)
+            .map(|i| PluginFilePin { name: format!("f{i}.bin"), size: 1, sha256: sha256_hex(b"x") })
+            .collect();
+        v1_too_many.entry = "f0.bin".to_owned();
+        assert!(validate_manifest_shape(&v1_too_many).unwrap_err().contains("files count must be 1..=16"));
+
+        // Reserved manifest.txt pin is rejected in both formats.
+        let mut reserved_v1 = legacy.clone();
+        reserved_v1.files.push(PluginFilePin { name: MANIFEST_FILE.to_owned(), size: 1, sha256: sha256_hex(b"x") });
+        assert!(validate_manifest_shape(&reserved_v1).is_err());
+        let mut reserved_v2 = nested.clone();
+        reserved_v2.files.push(PluginFilePin { name: MANIFEST_FILE.to_owned(), size: 1, sha256: sha256_hex(b"x") });
+        assert!(validate_manifest_shape(&reserved_v2).is_err());
+
+        let mut unknown = nested.clone();
+        unknown.format = "indica-optional-plugin-v0".to_owned();
+        assert!(validate_manifest_shape(&unknown).unwrap_err().contains("unsupported manifest format"));
+        // Nested allowlist entries validate (they have no format field; v2 superset).
+        let allow = AllowlistEntry::verified(
+            &nested.id,
+            &nested.version,
+            &nested.guest_build,
+            &nested.proof,
+            &nested.entry,
+            nested.files.clone(),
+        );
+        assert!(validate_allowlist_entry(&allow).is_ok());
+    }
+
+    #[test]
+    fn nested_relative_path_rules_caps_and_conflicts_are_bounded() {
+        for good in [
+            "a",
+            "Kerosene/locales/en.ini",
+            "Kerosene/themes/indica-purple-haze/indica.ini",
+            "a/b/c/d/e/f/g/h",
+        ] {
+            assert!(safe_relative_path(good), "rejected valid path {good:?}");
+        }
+        assert!(safe_relative_path(&"a".repeat(MAX_COMPONENT_BYTES_V2)));
+        assert!(!safe_relative_path(&"a".repeat(MAX_COMPONENT_BYTES_V2 + 1)));
+        let path240 = format!("{}/{}/{}", "a".repeat(78), "b".repeat(78), "c".repeat(82));
+        assert_eq!(path240.len(), 240);
+        assert!(safe_relative_path(&path240));
+        assert!(!safe_relative_path(&format!("{path240}d")));
+        assert!(!safe_relative_path("a/b/c/d/e/f/g/h/i"));
+
+        let bad = [
+            "",
+            "/a",
+            "a/",
+            "//a",
+            "//server/share/a.ini",
+            "a//b",
+            "a\\b",
+            "\\\\server\\share\\a.ini",
+            "C:/a",
+            "C:a",
+            "a:b",
+            "a/../b",
+            "../a",
+            "./a",
+            "a/.",
+            "a/..",
+            "a /b",
+            "a/b ",
+            "a./b",
+            ".hidden",
+            "a/.hidden",
+            "a/*",
+            "a/?",
+            "a/\"b",
+            "a/<b",
+            "a/>b",
+            "a/|b",
+            "CON",
+            "a/con.txt",
+            "NUL.txt",
+            "a/COM1.ini",
+            "a/LPT9",
+            "a/COM0",
+            "a/\0b",
+            "a/\tb",
+            "Kerosene/ /x",
+        ];
+        for bad in bad {
+            assert!(!safe_relative_path(bad), "accepted invalid path {bad:?}");
+        }
+
+        // 512-file v2 cap accepted; 513 rejected.
+        let mut files = Vec::new();
+        for i in 0..MAX_FILES_V2 {
+            files.push(PluginFilePin { name: format!("dir{}/file{i}.bin", i / 16), size: 1, sha256: sha256_hex(b"x") });
+        }
+        let capped = PluginManifest {
+            format: MANIFEST_FORMAT_V2.to_owned(),
+            id: KEROSENE_ID.to_owned(),
+            version: KEROSENE_VERSION.to_owned(),
+            guest_build: BUILD.to_owned(),
+            proof: proof(),
+            entry: files[0].name.clone(),
+            files: files.clone(),
+        };
+        assert!(validate_manifest_shape(&capped).is_ok(), "512-file v2 manifest should be accepted");
+        let mut too_many = capped.clone();
+        too_many.files.push(PluginFilePin { name: "dir0/overflow.bin".to_owned(), size: 1, sha256: sha256_hex(b"y") });
+        assert!(validate_manifest_shape(&too_many).unwrap_err().contains("files count"));
+
+        // Worst-case 512 pins at max path length still render/parse within the 256 KiB manifest cap.
+        let prefix = format!("{}/{}/", "a".repeat(78), "b".repeat(78));
+        let worst_files: Vec<PluginFilePin> = (0..MAX_FILES_V2)
+            .map(|i| PluginFilePin {
+                name: format!("{}{}{:08}", prefix, "c".repeat(74), i),
+                size: 1,
+                sha256: sha256_hex(b"x"),
+            })
+            .collect();
+        assert!(worst_files.iter().all(|pin| pin.name.len() == 240));
+        let mut worst = capped.clone();
+        worst.files = worst_files;
+        worst.entry = worst.files[0].name.clone();
+        assert!(validate_manifest_shape(&worst).is_ok());
+        let worst_text = render_manifest(&worst).unwrap();
+        assert!(worst_text.len() <= MAX_MANIFEST_BYTES as usize, "worst-case manifest {} bytes", worst_text.len());
+        assert_eq!(parse_manifest(&worst_text).unwrap().files.len(), MAX_FILES_V2);
+        let oversized = format!("format = {MANIFEST_FORMAT_V2}\n{}", "#".repeat(MAX_MANIFEST_BYTES as usize));
+        assert!(parse_manifest(&oversized).unwrap_err().contains("size limit"));
+
+        // Total declared size cap: 4 x 128 MiB accepted, 5 x 110 MiB rejected.
+        let mut at_cap = capped.clone();
+        at_cap.files = (0..4)
+            .map(|i| PluginFilePin { name: format!("f{i}.bin"), size: MAX_FILE_BYTES, sha256: sha256_hex(b"x") })
+            .collect();
+        at_cap.entry = "f0.bin".to_owned();
+        assert!(validate_manifest_shape(&at_cap).is_ok());
+        let mut over = capped.clone();
+        over.files = (0..5)
+            .map(|i| PluginFilePin { name: format!("f{i}.bin"), size: 110 * 1024 * 1024, sha256: sha256_hex(b"x") })
+            .collect();
+        over.entry = "f0.bin".to_owned();
+        assert!(validate_manifest_shape(&over).unwrap_err().contains("total size"));
+
+        let conflict_cases: Vec<Vec<PluginFilePin>> = vec![
+            vec![
+                PluginFilePin { name: "Kerosene/A.ini".into(), size: 1, sha256: sha256_hex(b"a") },
+                PluginFilePin { name: "kerosene/a.ini".into(), size: 1, sha256: sha256_hex(b"b") },
+            ],
+            vec![
+                PluginFilePin { name: "Kerosene/a.ini".into(), size: 1, sha256: sha256_hex(b"a") },
+                PluginFilePin { name: "kerosene/b.ini".into(), size: 1, sha256: sha256_hex(b"b") },
+            ],
+            vec![
+                PluginFilePin { name: "Kerosene".into(), size: 1, sha256: sha256_hex(b"a") },
+                PluginFilePin { name: "Kerosene/a.ini".into(), size: 1, sha256: sha256_hex(b"b") },
+            ],
+            vec![PluginFilePin { name: "Kerosene/../evil.ini".into(), size: 1, sha256: sha256_hex(b"a") }],
+            vec![PluginFilePin { name: "Kerosene/ads:stream.ini".into(), size: 1, sha256: sha256_hex(b"a") }],
+            vec![PluginFilePin { name: "Kerosene/CON.ini".into(), size: 1, sha256: sha256_hex(b"a") }],
+            vec![PluginFilePin { name: "C:/absolute.ini".into(), size: 1, sha256: sha256_hex(b"a") }],
+        ];
+        for files in conflict_cases {
+            let m = PluginManifest { files, ..capped.clone() };
+            assert!(validate_manifest_shape(&m).is_err(), "unsafe/conflicting pin set accepted");
+        }
+        let mut missing_entry = capped.clone();
+        missing_entry.entry = "dir0/not-pinned.bin".to_owned();
+        assert!(validate_manifest_shape(&missing_entry).is_err());
+        let mut zero_files = capped.clone();
+        zero_files.files.clear();
+        zero_files.entry = "entry.bin".to_owned();
+        assert!(validate_manifest_shape(&zero_files).is_err());
+    }
+
+    #[test]
+    fn nested_v2_gate_validates_exact_tree_pins_and_entry_before_load() {
+        let (base, roots) = temp_root("nested-gate");
+        let outside = base.join("outside.txt");
+        fs::write(&outside, b"outside-do-not-touch").unwrap();
+        let files: &[(&str, &[u8])] = &[
+            ("ViceHook.dll", b"adapter-entry-bytes"),
+            ("Kerosene/settings.ini", b"settings-bytes"),
+            ("Kerosene/locales/en.ini", b"locale-bytes"),
+            ("Kerosene/themes/indica.ini", b"theme-bytes"),
+            ("shared/ViceHook.ini", b"seed-bytes"),
+        ];
+        let m = synthetic_manifest_v2(KEROSENE_ID, files, "ViceHook.dll");
+        write_package(&roots, &m, files);
+        let allow = vec![allowlist_for(&m)];
+        let dir = plugin_dir(&roots, KEROSENE_ID).unwrap();
+        let before = snapshot_tree(&optional_root(&roots));
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let mut io = FsIo;
+        let mut loader = RequestRecorder { requests: requests.clone(), fail: false };
+        let out = evaluate_and_maybe_load(&roots, TrainerPreference::Kerosene, BUILD, &allow, false, &mut io, &mut loader);
+        assert!(matches!(out, GateOutcome::Loaded { .. }), "{out:?}");
+        {
+            let reqs = requests.borrow();
+            assert_eq!(reqs.len(), 1);
+            assert_eq!(reqs[0].entry_path, dir.join("ViceHook.dll"));
+            assert_eq!(reqs[0].file_name, "ViceHook.dll");
+            assert_eq!(reqs[0].containment_root, roots.root());
+        }
+        assert_eq!(snapshot_tree(&optional_root(&roots)), before, "gate load must not mutate the store");
+        assert_eq!(fs::read(&outside).unwrap(), b"outside-do-not-touch");
+
+        let binary_reads = |reads: &[PathBuf]| reads.iter().filter(|p| !p.ends_with(MANIFEST_FILE)).count();
+
+        // Extra nested file is rejected before binary reads/loader.
+        let extra = dir.join("Kerosene/extra.txt");
+        fs::write(&extra, b"extra").unwrap();
+        let (out, reads, calls) = run_gate(&roots, TrainerPreference::Kerosene, BUILD, &allow, false);
+        assert!(matches!(&out, GateOutcome::Unavailable { reason } if reason.contains("invalid plugin package tree")), "{out:?}");
+        assert_eq!(binary_reads(&reads), 0, "extra nested file must not trigger binary reads: {reads:?}");
+        assert!(calls.is_empty());
+        fs::remove_file(&extra).unwrap();
+
+        // Extra empty directory is rejected before binary reads/loader.
+        let empty = dir.join("Kerosene/empty");
+        fs::create_dir_all(&empty).unwrap();
+        let (out, reads, calls) = run_gate(&roots, TrainerPreference::Kerosene, BUILD, &allow, false);
+        assert!(matches!(out, GateOutcome::Unavailable { .. }), "{out:?}");
+        assert_eq!(binary_reads(&reads), 0, "{reads:?}");
+        assert!(calls.is_empty());
+        fs::remove_dir(&empty).unwrap();
+
+        // Missing nested pinned file fails closed with zero loader calls.
+        fs::remove_file(dir.join("Kerosene/locales/en.ini")).unwrap();
+        let (out, reads, calls) = run_gate(&roots, TrainerPreference::Kerosene, BUILD, &allow, false);
+        assert!(matches!(out, GateOutcome::Unavailable { .. }), "{out:?}");
+        assert_eq!(binary_reads(&reads), 0, "{reads:?}");
+        assert!(calls.is_empty());
+        write_package(&roots, &m, files);
+
+        // Tampered nested helper bytes (same size, wrong hash) are detected and never reach the loader.
+        fs::write(dir.join("Kerosene/settings.ini"), b"tampered-settX").unwrap();
+        let (out, reads, calls) = run_gate(&roots, TrainerPreference::Kerosene, BUILD, &allow, false);
+        assert!(matches!(&out, GateOutcome::Unavailable { reason } if reason.contains("SHA-256 mismatch")), "{out:?}");
+        assert!(reads.iter().any(|p| p.ends_with("Kerosene/settings.ini")));
+        assert!(calls.is_empty());
+        write_package(&roots, &m, files);
+
+        // Nested entry swap after verification is rejected before load.
+        let target = dir.join("Kerosene/locales/en.ini");
+        let mut swapped = m.clone();
+        swapped.entry = "Kerosene/locales/en.ini".to_owned();
+        let allow_swap = vec![allowlist_for(&swapped)];
+        write_package(&roots, &swapped, files);
+        let swap_reads = Rc::new(RefCell::new(0usize));
+        let swap_calls = Rc::new(RefCell::new(Vec::new()));
+        let mut swap_io = SwapIo { inner: FsIo, target, reads: swap_reads.clone() };
+        let mut swap_loader = RecordingLoader { calls: swap_calls.clone(), fail: false };
+        let out = evaluate_and_maybe_load(&roots, TrainerPreference::Kerosene, BUILD, &allow_swap, false, &mut swap_io, &mut swap_loader);
+        assert!(matches!(&out, GateOutcome::Unavailable { reason } if reason.contains("changed before load")), "{out:?}");
+        assert!(swap_calls.borrow().is_empty());
+        assert_eq!(*swap_reads.borrow(), 2, "nested entry must be re-read immediately before load");
+
+        // Off/Native/DARNER_NO_MODS/unverified production: zero reads/calls with nested package present.
+        write_package(&roots, &m, files);
+        for (pref, allow_list, no_mods, expect) in [
+            (TrainerPreference::Off, &allow, false, "not_requested"),
+            (TrainerPreference::Native, &allow, false, "not_requested"),
+            (TrainerPreference::Kerosene, &allow, true, "disabled"),
+            (TrainerPreference::Kerosene, &production_allowlist(), false, "unavailable"),
+        ] {
+            let (out, reads, calls) = run_gate(&roots, pref, BUILD, allow_list, no_mods);
+            match expect {
+                "not_requested" => assert!(matches!(out, GateOutcome::NotRequested { .. }), "{out:?}"),
+                "disabled" => assert!(matches!(out, GateOutcome::Disabled { .. }), "{out:?}"),
+                _ => assert!(matches!(out, GateOutcome::Unavailable { .. }), "{out:?}"),
+            }
+            assert!(reads.is_empty(), "{pref:?}/{no_mods}: reads={reads:?}");
+            assert!(calls.is_empty(), "{pref:?}/{no_mods}: calls={calls:?}");
+        }
+        // Production allowlist/gate remain unverified/unavailable; synthetic load does not enable anything.
+        assert!(!production_allowlist()[0].verified);
+        assert!(!production_kerosene_gate().available());
+        assert!(matches!(evaluate_production(&roots, TrainerPreference::Kerosene), GateOutcome::Unavailable { .. }));
+        assert_eq!(fs::read(&outside).unwrap(), b"outside-do-not-touch");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nested_entry_routes_through_handle_locked_fake_loader_with_basename() {
+        let (base, roots) = temp_root("nested-hardened");
+        let files: &[(&str, &[u8])] = &[
+            ("ViceHook.dll", b"adapter-bytes"),
+            ("Kerosene/entry.dll", b"nested-entry-bytes"),
+            ("Kerosene/locales/en.ini", b"locale-bytes"),
+        ];
+        let m = synthetic_manifest_v2(KEROSENE_ID, files, "Kerosene/entry.dll");
+        write_package(&roots, &m, files);
+        let allow = vec![allowlist_for(&m)];
+        let entry = plugin_dir(&roots, KEROSENE_ID).unwrap().join("Kerosene/entry.dll");
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let probes = Rc::new(RefCell::new(None));
+        let unloads = Rc::new(RefCell::new(0));
+        let mut loader = HardenedFakeLoader {
+            backend: HardenedFakeBackend {
+                reported_path: entry.clone(),
+                calls: calls.clone(),
+                probes: probes.clone(),
+                unloads: unloads.clone(),
+            },
+        };
+        let mut io = FsIo;
+        let out = evaluate_and_maybe_load(&roots, TrainerPreference::Kerosene, BUILD, &allow, false, &mut io, &mut loader);
+        assert!(matches!(out, GateOutcome::Loaded { .. }), "{out:?}");
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, fs::canonicalize(&entry).unwrap());
+        let probe = probes.borrow().clone().expect("fake loader called");
+        assert!(probe.read_allowed && probe.write_denied && probe.delete_denied && probe.rename_denied);
+        assert_eq!(*unloads.borrow(), 0);
+        fs::OpenOptions::new().write(true).open(&entry).expect("handle closed after success");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nested_junction_in_published_store_fails_closed_before_reads_or_load() {
+        let (base, roots) = temp_root("nested-junction");
+        let files: &[(&str, &[u8])] = &[("entry.bin", b"entry"), ("Kerosene/a.ini", b"a")];
+        let m = synthetic_manifest_v2(KEROSENE_ID, files, "entry.bin");
+        write_package(&roots, &m, files);
+        let allow = vec![allowlist_for(&m)];
+        let outside = base.join("outside-dir");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), b"outside-sentinel").unwrap();
+        let link = plugin_dir(&roots, KEROSENE_ID).unwrap().join("Kerosene").join("link");
+        if !try_junction(&link, &outside) {
+            let _ = fs::remove_dir_all(&base);
+            panic!("could not create nested test junction (mklink /J failed)");
+        }
+        let (out, reads, calls) = run_gate(&roots, TrainerPreference::Kerosene, BUILD, &allow, false);
+        assert!(matches!(out, GateOutcome::Unavailable { .. }), "nested junction package accepted: {out:?}");
+        assert!(reads.is_empty(), "reads followed nested junction: {reads:?}");
+        assert!(calls.is_empty(), "loader called through nested junction: {calls:?}");
+        assert!(matches!(plugin_recovery::health(&roots), plugin_recovery::StoreHealth::Corrupt(_)));
+        assert!(recover_optional_store(&roots).is_err());
+        assert_eq!(fs::read(outside.join("secret.txt")).unwrap(), b"outside-sentinel");
+        let _ = fs::remove_dir(&link);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn nested_v2_install_publishes_exact_tree_and_upgrade_removes_old_nested_files() {
+        let _serial = install_test_serial();
+        let (base, roots) = temp_root("nested-install-ok");
+        let outside = base.join("outside.txt");
+        fs::write(&outside, b"outside-sentinel").unwrap();
+        let files1: &[(&str, &[u8])] = &[
+            ("ViceHook.dll", b"adapter-v1"),
+            ("ViceHook.ini", b"seed-v1"),
+            ("Kerosene/settings.ini", b"settings-v1"),
+            ("Kerosene/locales/en.ini", b"locale-v1"),
+            ("Kerosene/themes/sub/indica.ini", b"theme-v1"),
+            ("Kerosene/obsolete.txt", b"old-only-v1"),
+        ];
+        let m1 = synthetic_manifest_v2(KEROSENE_ID, files1, "ViceHook.dll");
+        let entry1 = allowlist_for(&m1);
+        let allow1 = vec![entry1.clone()];
+        let ctx1 = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow1, no_mods: false };
+        let map1 = owned_files(files1);
+        let source1 = PackageSource::Files { manifest: &m1, files: &map1 };
+        let published = install_verified_package(&ctx1, &entry1, &source1).unwrap();
+        assert_eq!(published, plugin_dir(&roots, KEROSENE_ID).unwrap());
+        assert_eq!(plugin_recovery::health(&roots), plugin_recovery::StoreHealth::Clean);
+        for (name, bytes) in files1 {
+            assert_eq!(fs::read(published.join(name)).unwrap(), *bytes, "published {name}");
+        }
+        assert!(scan_and_match_tree(&published, &m1, true).is_ok());
+        let opt = optional_root(&roots);
+        assert!(!opt.join(".journal").exists() && !opt.join(".journal.tmp").exists());
+        assert!(!opt.join(".staging").exists() && !opt.join(".backup").exists());
+
+        // Upgrade through a nested Directory source with matching manifest copy.
+        let files2: &[(&str, &[u8])] = &[
+            ("ViceHook.dll", b"adapter-v2"),
+            ("ViceHook.ini", b"seed-v2"),
+            ("Kerosene/settings.ini", b"settings-v2"),
+            ("Kerosene/locales/en.ini", b"locale-v2"),
+            ("Kerosene/themes/sub/indica.ini", b"theme-v2"),
+            ("Kerosene/pricedown/icon.png", b"png-v2"),
+        ];
+        let mut m2 = synthetic_manifest_v2(KEROSENE_ID, files2, "Kerosene/pricedown/icon.png");
+        m2.version = "1.1.0".to_owned();
+        let entry2 = allowlist_for(&m2);
+        let allow2 = vec![entry2.clone()];
+        let src_root = write_source_dir(&base, "nested-source", files2);
+        fs::write(src_root.join(MANIFEST_FILE), render_manifest(&m2).unwrap()).unwrap();
+        let before_source = snapshot_tree(&src_root);
+        let ctx2 = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow2, no_mods: false };
+        let source2 = PackageSource::Directory { manifest: &m2, root: &src_root };
+        let published = install_verified_package(&ctx2, &entry2, &source2).unwrap();
+        assert_eq!(plugin_recovery::health(&roots), plugin_recovery::StoreHealth::Clean);
+        for (name, bytes) in files2 {
+            assert_eq!(fs::read(published.join(name)).unwrap(), *bytes, "upgraded {name}");
+        }
+        assert!(!published.join("Kerosene/obsolete.txt").exists(), "old nested file left after upgrade");
+        assert!(scan_and_match_tree(&published, &m2, true).is_ok());
+        assert_eq!(snapshot_tree(&src_root), before_source, "nested source directory was modified");
+        assert_eq!(fs::read(&outside).unwrap(), b"outside-sentinel");
+
+        // Installed synthetic nested package neither verifies nor enables production Kerosene.
+        assert!(!production_allowlist()[0].verified);
+        assert!(!production_kerosene_gate().available());
+        assert!(matches!(evaluate_production(&roots, TrainerPreference::Kerosene), GateOutcome::Unavailable { .. }));
+        let map2 = owned_files(files2);
+        let prod_source = PackageSource::Files { manifest: &m2, files: &map2 };
+        let err = install_production_package(&roots, &prod_source).unwrap_err();
+        assert!(err.contains("not live-verified"), "{err}");
+        assert_eq!(plugin_recovery::health(&roots), plugin_recovery::StoreHealth::Clean);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn nested_v2_install_refusals_leave_existing_store_untouched() {
+        let _serial = install_test_serial();
+        let (base, roots) = temp_root("nested-install-refuse");
+        let outside = base.join("outside.txt");
+        fs::write(&outside, b"outside-sentinel").unwrap();
+        let good_files: &[(&str, &[u8])] = &[("entry.bin", b"synthetic entry"), ("Kerosene/a.ini", b"synthetic a")];
+        let good = synthetic_manifest_v2(KEROSENE_ID, good_files, "entry.bin");
+        let entry = allowlist_for(&good);
+        let allow = vec![entry.clone()];
+        let map = owned_files(good_files);
+        let ctx = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow, no_mods: false };
+        let source = PackageSource::Files { manifest: &good, files: &map };
+        let published = install_verified_package(&ctx, &entry, &source).unwrap();
+        let before = snapshot_tree(&optional_root(&roots));
+        assert!(published.join("Kerosene/a.ini").is_file());
+
+        let assert_untouched = |label: &str| {
+            assert_eq!(snapshot_tree(&optional_root(&roots)), before, "store changed after refusal: {label}");
+            assert_eq!(plugin_recovery::health(&roots), plugin_recovery::StoreHealth::Clean, "health after {label}");
+            assert_eq!(fs::read(&outside).unwrap(), b"outside-sentinel", "outside touched after {label}");
+        };
+
+        // In-memory map errors: extra nested key, missing nested key, case-alias key, wrong hash, wrong size.
+        {
+            let mut extra = map.clone();
+            extra.insert("Kerosene/extra.bin".into(), b"extra".to_vec());
+            let s = PackageSource::Files { manifest: &good, files: &extra };
+            assert!(install_verified_package(&ctx, &entry, &s).is_err());
+            assert_untouched("extra in-memory nested key");
+            let mut missing = map.clone();
+            missing.remove("Kerosene/a.ini");
+            let s = PackageSource::Files { manifest: &good, files: &missing };
+            assert!(install_verified_package(&ctx, &entry, &s).is_err());
+            assert_untouched("missing in-memory nested key");
+            let mut alias = map.clone();
+            alias.remove("Kerosene/a.ini");
+            alias.insert("kerosene/a.ini".into(), b"synthetic a".to_vec());
+            let s = PackageSource::Files { manifest: &good, files: &alias };
+            assert!(install_verified_package(&ctx, &entry, &s).is_err());
+            assert_untouched("case-alias in-memory nested key");
+            let mut bad_hash = map.clone();
+            bad_hash.insert("Kerosene/a.ini".into(), b"synthetic X".to_vec());
+            let s = PackageSource::Files { manifest: &good, files: &bad_hash };
+            assert!(install_verified_package(&ctx, &entry, &s).is_err());
+            assert_untouched("wrong nested hash");
+            let mut bad_size = map.clone();
+            bad_size.insert("Kerosene/a.ini".into(), b"short".to_vec());
+            let s = PackageSource::Files { manifest: &good, files: &bad_size };
+            assert!(install_verified_package(&ctx, &entry, &s).is_err());
+            assert_untouched("wrong nested size");
+        }
+
+        // Directory source errors: extra nested file, extra empty dir, missing nested file, case-alias dir.
+        for kind in ["extra-file", "extra-empty-dir", "missing-file", "case-alias-dir"] {
+            let root = write_source_dir(&base, &format!("nested-src-{kind}"), good_files);
+            match kind {
+                "extra-file" => fs::write(root.join("Kerosene/extra.bin"), b"extra").unwrap(),
+                "extra-empty-dir" => fs::create_dir_all(root.join("Kerosene/empty")).unwrap(),
+                "missing-file" => fs::remove_file(root.join("Kerosene/a.ini")).unwrap(),
+                "case-alias-dir" => {
+                    fs::remove_file(root.join("Kerosene/a.ini")).unwrap();
+                    fs::remove_dir(root.join("Kerosene")).unwrap();
+                    fs::create_dir_all(root.join("kerosene")).unwrap();
+                    fs::write(root.join("kerosene/a.ini"), b"synthetic a").unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let s = PackageSource::Directory { manifest: &good, root: &root };
+            let err = install_verified_package(&ctx, &entry, &s).unwrap_err();
+            assert!(!err.is_empty(), "{kind}");
+            assert_untouched(kind);
+        }
+
+        // Invalid nested manifest pins fail before any source/store work.
+        for bad_name in ["../escape.bin", "Kerosene/../escape.ini", "/abs.ini", "C:/drive.ini", "Kerosene/a:b.ini", "Kerosene/CON.ini"] {
+            let mut bad = good.clone();
+            bad.files[1].name = bad_name.to_owned();
+            let bad_entry = allowlist_for(&bad);
+            let bad_allow = vec![bad_entry.clone()];
+            let c = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &bad_allow, no_mods: false };
+            let s = PackageSource::Files { manifest: &bad, files: &map };
+            assert!(install_verified_package(&c, &bad_entry, &s).is_err(), "accepted nested bad name {bad_name:?}");
+            assert_untouched(bad_name);
+        }
+
+        // Nested junction in a directory source is rejected without reading outside or writing store.
+        #[cfg(windows)]
+        {
+            let outside_dir = base.join("outside-nested-source");
+            fs::create_dir_all(&outside_dir).unwrap();
+            fs::write(outside_dir.join("a.ini"), b"outside-a").unwrap();
+            let root = write_source_dir(&base, "nested-junction-source", &[("entry.bin", b"synthetic entry")]);
+            fs::create_dir_all(root.join("Kerosene")).unwrap();
+            let link = root.join("Kerosene").join("link");
+            if !try_junction(&link, &outside_dir) {
+                let _ = fs::remove_dir_all(&base);
+                panic!("could not create nested source junction (mklink /J failed)");
+            }
+            // Pin Kerosene/link/a.ini so the junction is exactly on a pinned directory.
+            let mut jm = good.clone();
+            jm.files[1] = PluginFilePin { name: "Kerosene/link/a.ini".into(), size: 9, sha256: sha256_hex(b"outside-a") };
+            let je = allowlist_for(&jm);
+            let ja = vec![je.clone()];
+            let jc = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &ja, no_mods: false };
+            let s = PackageSource::Directory { manifest: &jm, root: &root };
+            let err = install_verified_package(&jc, &je, &s).unwrap_err();
+            assert!(err.contains("reparse") || err.contains("junction"), "{err}");
+            assert_untouched("nested junction source");
+            assert_eq!(fs::read(outside_dir.join("a.ini")).unwrap(), b"outside-a");
+            let _ = fs::remove_dir(&link);
+        }
+
+        // Production install remains closed even with valid nested synthetic package.
+        let prod_source = PackageSource::Files { manifest: &good, files: &map };
+        let err = install_production_package(&roots, &prod_source).unwrap_err();
+        assert!(err.contains("not live-verified"), "{err}");
+        assert_untouched("production nested install");
+        let _ = fs::remove_dir_all(&base);
     }
 }

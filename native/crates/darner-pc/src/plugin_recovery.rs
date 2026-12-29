@@ -15,14 +15,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use darner_core::paths::Roots;
 
 use crate::optional_mods::{
-    MANIFEST_FILE, PluginManifest, optional_root, plugin_dir, render_manifest, safe_file_name, safe_plugin_id,
-    sanitize_reason, sha256_hex, validate_manifest_shape, verify_fs_contained,
+    MANIFEST_FILE, PluginManifest, create_contained_parents, metadata_is_reparse, optional_root, plugin_dir,
+    render_manifest, safe_file_name, safe_plugin_id, sanitize_reason, scan_and_match_tree, sha256_hex,
+    validate_manifest_shape, verify_fs_contained,
 };
 
 const STAGING_DIR: &str = ".staging";
 const BACKUP_DIR: &str = ".backup";
 const JOURNAL_FILE: &str = ".journal";
 const JOURNAL_TMP: &str = ".journal.tmp";
+const MAX_STORE_WALK_ENTRIES: usize = 4096;
+const MAX_STORE_WALK_DEPTH: usize = 16;
 
 static NEXT_NONCE: AtomicU64 = AtomicU64::new(1);
 
@@ -171,16 +174,49 @@ fn dir_has_entries(path: &Path) -> bool {
     fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some())
 }
 
-fn verify_store_entries(roots: &Roots, opt: &Path) -> Result<(), String> {
-    let entries = match fs::read_dir(opt) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err("optional store directory could not be inspected".to_owned()),
-    };
-    for entry in entries.flatten() {
-        verify_fs_contained(&entry.path(), roots.root()).map_err(|_| "optional store contains a reparse point".to_owned())?;
+fn walk_store_entries(roots: &Roots, dir: &Path, depth: usize, seen: &mut usize) -> Result<(), String> {
+    if depth > MAX_STORE_WALK_DEPTH {
+        return Err("optional store tree exceeds maximum depth".to_owned());
+    }
+    let entries = fs::read_dir(dir).map_err(|_| "optional store directory could not be inspected".to_owned())?;
+    for entry in entries {
+        let entry = entry.map_err(|_| "optional store entry could not be read".to_owned())?;
+        *seen += 1;
+        if *seen > MAX_STORE_WALK_ENTRIES {
+            return Err("optional store tree has too many entries".to_owned());
+        }
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|_| "optional store entry could not be inspected".to_owned())?;
+        if metadata_is_reparse(&meta) {
+            return Err("optional store contains a reparse point".to_owned());
+        }
+        verify_fs_contained(&path, roots.root()).map_err(|_| "optional store contains a reparse point".to_owned())?;
+        if meta.is_dir() {
+            walk_store_entries(roots, &path, depth + 1, seen)?;
+        }
     }
     Ok(())
+}
+
+fn verify_store_entries(roots: &Roots, opt: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(opt) {
+        Ok(meta) => {
+            if metadata_is_reparse(&meta) {
+                return Err("optional store contains a reparse point".to_owned());
+            }
+            if !meta.is_dir() {
+                return Err("optional store path is not a directory".to_owned());
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("optional store directory could not be inspected".to_owned()),
+    }
+    let mut seen = 0usize;
+    walk_store_entries(roots, opt, 0, &mut seen)
+}
+
+fn real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| !metadata_is_reparse(&meta) && meta.is_dir())
 }
 
 /// Fail-closed view of the optional store used by the gate before any read/load.
@@ -269,8 +305,13 @@ fn publish_package_with(
     verify_fs_contained(&opt, roots.root()).map_err(|why| format!("optional store path is unsafe: {why}"))?;
     fs::create_dir_all(&opt).map_err(|e| format!("cannot create optional store: {e}"))?;
     let published = plugin_dir(roots, &manifest.id)?;
-    if published.exists() && !published.is_dir() {
-        return Err("published optional plugin path is not a directory".to_owned());
+    match fs::symlink_metadata(&published) {
+        Ok(meta) if metadata_is_reparse(&meta) || !meta.is_dir() => {
+            return Err("published optional plugin path is not a plain directory".to_owned());
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err("published optional plugin path could not be inspected".to_owned()),
     }
     let nonce = format!("{}-{}-{}", manifest.id, std::process::id(), NEXT_NONCE.fetch_add(1, Ordering::Relaxed));
     let staging_name = nonce.clone();
@@ -282,25 +323,40 @@ fn publish_package_with(
     write_journal(roots, &journal).map_err(|e| format!("cannot write recovery journal: {e}"))?;
     let result = (|| -> Result<PathBuf, String> {
         fs::create_dir_all(&staging).map_err(|e| format!("cannot create staging dir: {e}"))?;
+        verify_fs_contained(&staging, roots.root()).map_err(|why| format!("unsafe staging directory: {why}"))?;
         let manifest_text = render_manifest(manifest)?;
         fs::write(staging.join(MANIFEST_FILE), manifest_text.as_bytes()).map_err(|e| format!("cannot stage manifest: {e}"))?;
         let mut staged = BTreeMap::new();
         for pin in &manifest.files {
             let bytes = files.get(&pin.name).ok_or("missing file in package")?;
-            fs::write(staging.join(&pin.name), bytes).map_err(|e| format!("cannot stage '{}': {e}", pin.name))?;
-            staged.insert(pin.name.clone(), fs::read(staging.join(&pin.name)).map_err(|e| format!("cannot verify staged '{}': {e}", pin.name))?);
+            let destination = create_contained_parents(&staging, &pin.name)?;
+            fs::write(&destination, bytes).map_err(|e| format!("cannot stage '{}': {e}", pin.name))?;
+            staged.insert(
+                pin.name.clone(),
+                fs::read(&destination).map_err(|e| format!("cannot verify staged '{}': {e}", pin.name))?,
+            );
         }
-        // Verify the staged copy before touching the published directory.
+        // Verify the staged copy and exact nested tree before touching the published directory.
         for pin in &manifest.files {
             let bytes = staged.get(&pin.name).ok_or("missing staged file")?;
             if bytes.len() as u64 != pin.size || sha256_hex(bytes) != pin.sha256 {
                 return Err(format!("staged verification failed for '{}'", pin.name));
             }
         }
+        scan_and_match_tree(&staging, manifest, true).map_err(|why| format!("staged tree verification failed: {why}"))?;
         if fail_at == Some("after_stage") {
             return Err("simulated failure after staging".to_owned());
         }
-        let had_old = published.exists();
+        let had_old = match fs::symlink_metadata(&published) {
+            Ok(meta) => {
+                if metadata_is_reparse(&meta) || !meta.is_dir() {
+                    return Err("published optional plugin path is not a plain directory".to_owned());
+                }
+                true
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(_) => return Err("published optional plugin path could not be inspected".to_owned()),
+        };
         if had_old {
             fs::create_dir_all(backup.parent().expect("backup parent")).map_err(|e| format!("cannot prepare backup parent: {e}"))?;
             // Crash after this rename (before the OldMoved journal write) leaves
@@ -376,11 +432,11 @@ pub fn recover_optional_store(roots: &Roots) -> Result<String, String> {
     let backup = backup_dir(roots, &journal.backup);
     let detail = match journal.state {
         JournalState::Prepared => {
-            if backup.exists() {
-                if !backup.is_dir() {
-                    return Err("fail-closed: prepared journal backup is not a directory".to_owned());
+            if fs::symlink_metadata(&backup).is_ok() {
+                if !real_dir(&backup) {
+                    return Err("fail-closed: prepared journal backup is not a plain directory".to_owned());
                 }
-                if published.exists() {
+                if fs::symlink_metadata(&published).is_ok() {
                     return Err("fail-closed: ambiguous prepared journal with published and backup present".to_owned());
                 }
                 fs::rename(&backup, &published).map_err(|e| format!("fail-closed: cannot restore prepared backup: {e}"))?;
@@ -392,17 +448,23 @@ pub fn recover_optional_store(roots: &Roots) -> Result<String, String> {
             }
         }
         JournalState::OldMoved => {
-            if backup.exists() {
-                if !backup.is_dir() {
-                    return Err("fail-closed: old_moved journal backup is not a directory".to_owned());
+            if fs::symlink_metadata(&backup).is_ok() {
+                if !real_dir(&backup) {
+                    return Err("fail-closed: old_moved journal backup is not a plain directory".to_owned());
                 }
-                if published.exists() {
+                if fs::symlink_metadata(&published).is_ok() {
+                    if !real_dir(&published) {
+                        return Err("fail-closed: uncommitted published path is not a plain directory".to_owned());
+                    }
                     fs::remove_dir_all(&published).map_err(|e| format!("fail-closed: cannot remove uncommitted published copy: {e}"))?;
                 }
                 fs::rename(&backup, &published).map_err(|e| format!("fail-closed: cannot restore backup: {e}"))?;
                 let _ = fs::remove_dir_all(&staging);
                 "restored previous published version from backup"
-            } else if published.exists() {
+            } else if fs::symlink_metadata(&published).is_ok() {
+                if !real_dir(&published) {
+                    return Err("fail-closed: published path is not a plain directory".to_owned());
+                }
                 // First install: no previous version exists, so keeping the
                 // published copy (roll forward) is idempotent even if recovery
                 // itself is interrupted after the restore/decision.
@@ -414,7 +476,7 @@ pub fn recover_optional_store(roots: &Roots) -> Result<String, String> {
             }
         }
         JournalState::Installed => {
-            if !published.is_dir() {
+            if !real_dir(&published) {
                 return Err("fail-closed: installed journal lacks published directory".to_owned());
             }
             let _ = fs::remove_dir_all(&staging);
@@ -436,7 +498,7 @@ pub fn recover_optional_store(roots: &Roots) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::optional_mods::{MANIFEST_FORMAT, PluginFilePin, sha256_hex};
+    use crate::optional_mods::{MANIFEST_FORMAT, MANIFEST_FORMAT_V2, PluginFilePin, sha256_hex};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_ID: AtomicU64 = AtomicU64::new(1);
@@ -472,8 +534,47 @@ mod tests {
         }
     }
 
+    fn manifest_v2(version: &str, files: &[(&str, &[u8])], entry: &str) -> PluginManifest {
+        let mut m = manifest(version, files, entry);
+        m.format = MANIFEST_FORMAT_V2.to_owned();
+        m
+    }
+
     fn file_map(files: &[(&str, &[u8])]) -> BTreeMap<String, Vec<u8>> {
         files.iter().map(|(n, b)| ((*n).to_owned(), b.to_vec())).collect()
+    }
+
+    fn snapshot_tree(path: &Path) -> BTreeMap<String, Vec<u8>> {
+        fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+            let mut entries: Vec<_> = fs::read_dir(dir).unwrap().flatten().collect();
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
+                let p = entry.path();
+                let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+                if entry.file_type().unwrap().is_dir() {
+                    out.insert(format!("{rel}/"), Vec::new());
+                    walk(base, &p, out);
+                } else {
+                    out.insert(rel, fs::read(&p).unwrap());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        if path.exists() {
+            walk(path, path, &mut out);
+        }
+        out
+    }
+
+    fn write_tree(root: &Path, files: &[(&str, &[u8])]) {
+        fs::create_dir_all(root).unwrap();
+        for (name, bytes) in files {
+            let path = root.join(name);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(path, bytes).unwrap();
+        }
     }
 
     #[test]
@@ -672,6 +773,241 @@ mod tests {
         assert!(fs::read_to_string(journal_path(&roots)).unwrap().contains("state = installed"));
         remove_journal(&roots).unwrap();
         cleanup_empty_dirs(&roots);
+        assert_eq!(health(&roots), StoreHealth::Clean);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    // ---- Nested v2 package recovery/publish tests (synthetic temp dirs only) ----
+
+    #[test]
+    fn nested_publish_verifies_writes_and_publishes_exact_tree() {
+        let (base, roots) = temp_roots("nested-publish");
+        let outside = base.join("outside.txt");
+        fs::write(&outside, b"outside-sentinel").unwrap();
+        let files: &[(&str, &[u8])] = &[
+            ("ViceHook.dll", b"adapter"),
+            ("ViceHook.ini", b"seed"),
+            ("Kerosene/settings.ini", b"settings"),
+            ("Kerosene/locales/en.ini", b"locale"),
+            ("Kerosene/themes/sub/indica.ini", b"theme"),
+        ];
+        let m = manifest_v2("1.0.0", files, "ViceHook.dll");
+        let published = publish_package(&roots, &m, &file_map(files)).unwrap();
+        assert_eq!(published, roots.mods_dir().join("optional").join("kerosene"));
+        for (name, bytes) in files {
+            assert_eq!(fs::read(published.join(name)).unwrap(), *bytes, "nested {name}");
+        }
+        assert!(published.join(MANIFEST_FILE).is_file());
+        assert!(scan_and_match_tree(&published, &m, true).is_ok());
+        assert_eq!(health(&roots), StoreHealth::Clean);
+        let opt = optional_root(&roots);
+        assert!(!opt.join(".journal").exists() && !opt.join(".journal.tmp").exists());
+        assert!(!opt.join(".staging").exists() && !opt.join(".backup").exists());
+        assert_eq!(fs::read(&outside).unwrap(), b"outside-sentinel");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn nested_failed_publish_rolls_back_previous_nested_tree() {
+        let (base, roots) = temp_roots("nested-rollback");
+        let outside = base.join("outside.txt");
+        fs::write(&outside, b"outside-sentinel").unwrap();
+        let v1: &[(&str, &[u8])] = &[
+            ("entry.bin", b"entry-v1"),
+            ("Kerosene/a.ini", b"a-v1"),
+            ("Kerosene/sub/b.ini", b"b-v1"),
+        ];
+        let v2: &[(&str, &[u8])] = &[
+            ("entry.bin", b"entry-v2"),
+            ("Kerosene/a.ini", b"a-v2"),
+            ("Kerosene/new/c.ini", b"c-v2"),
+        ];
+        let m1 = manifest_v2("1.0.0", v1, "entry.bin");
+        let m2 = manifest_v2("2.0.0", v2, "entry.bin");
+        let published = publish_package(&roots, &m1, &file_map(v1)).unwrap();
+        let before = snapshot_tree(&published);
+        assert!(before.contains_key("Kerosene/sub/b.ini"));
+        for fail in ["after_stage", "after_old_moved", "after_installed"] {
+            let err = publish_package_with(&roots, &m2, &file_map(v2), Some(fail)).unwrap_err();
+            assert!(err.contains("simulated"), "{err}");
+            assert_eq!(snapshot_tree(&published), before, "nested rollback failed at {fail}");
+            assert_eq!(health(&roots), StoreHealth::Clean, "health after fail {fail}");
+            let opt = optional_root(&roots);
+            assert!(!opt.join(".staging").exists() && !opt.join(".backup").exists() && !opt.join(".journal").exists());
+        }
+        publish_package(&roots, &m2, &file_map(v2)).unwrap();
+        for (name, bytes) in v2 {
+            assert_eq!(fs::read(published.join(name)).unwrap(), *bytes, "upgraded {name}");
+        }
+        assert!(!published.join("Kerosene/sub/b.ini").exists(), "old nested file remained after upgrade");
+        assert!(scan_and_match_tree(&published, &m2, true).is_ok());
+        assert_eq!(health(&roots), StoreHealth::Clean);
+        assert_eq!(fs::read(&outside).unwrap(), b"outside-sentinel");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn nested_crash_recovery_legs_restore_or_complete_nested_trees() {
+        let (base, roots) = temp_roots("nested-crash-legs");
+        let opt = optional_root(&roots);
+        let published = plugin_dir(&roots, "kerosene").unwrap();
+        let old: &[(&str, &[u8])] = &[("entry.bin", b"old-entry"), ("Kerosene/a.ini", b"old-a")];
+        let new: &[(&str, &[u8])] = &[("entry.bin", b"new-entry"), ("Kerosene/new/b.ini", b"new-b")];
+
+        // Prepared crash after old published moved to backup: restore nested backup, drop nested staging.
+        write_tree(&backup_dir(&roots, "b1"), old);
+        write_tree(&staging_dir(&roots, "s1"), new);
+        write_journal(&roots, &Journal { plugin: "kerosene".into(), state: JournalState::Prepared, staging: "s1".into(), backup: "b1".into() }).unwrap();
+        assert!(matches!(health(&roots), StoreHealth::Interrupted(_)));
+        assert!(recover_optional_store(&roots).unwrap().contains("restored previous published version from backup after prepared crash"));
+        assert_eq!(fs::read(published.join("Kerosene/a.ini")).unwrap(), b"old-a");
+        assert!(!published.join("Kerosene/new/b.ini").exists());
+        assert!(!staging_dir(&roots, "s1").exists() && !backup_dir(&roots, "b1").exists());
+        assert_eq!(health(&roots), StoreHealth::Clean);
+
+        // OldMoved with nested backup and nested published new: roll back to old nested tree.
+        fs::remove_dir_all(&published).unwrap();
+        write_tree(&backup_dir(&roots, "b2"), old);
+        write_tree(&published, new);
+        write_journal(&roots, &Journal { plugin: "kerosene".into(), state: JournalState::OldMoved, staging: "s2".into(), backup: "b2".into() }).unwrap();
+        assert!(matches!(health(&roots), StoreHealth::Interrupted(_)));
+        assert!(recover_optional_store(&roots).unwrap().contains("restored previous published version from backup"));
+        assert_eq!(fs::read(published.join("Kerosene/a.ini")).unwrap(), b"old-a");
+        assert!(!published.join("Kerosene/new/b.ini").exists());
+        assert!(!backup_dir(&roots, "b2").exists());
+        assert_eq!(health(&roots), StoreHealth::Clean);
+
+        // OldMoved first install with no backup: keep nested published new copy.
+        fs::remove_dir_all(&published).unwrap();
+        write_tree(&published, new);
+        write_journal(&roots, &Journal { plugin: "kerosene".into(), state: JournalState::OldMoved, staging: "s3".into(), backup: "b3".into() }).unwrap();
+        assert!(matches!(health(&roots), StoreHealth::Interrupted(_)));
+        assert!(recover_optional_store(&roots).unwrap().contains("kept published first install"));
+        assert_eq!(fs::read(published.join("Kerosene/new/b.ini")).unwrap(), b"new-b");
+        assert_eq!(health(&roots), StoreHealth::Clean);
+
+        // OldMoved first install before publish: clean nested staging, nothing published.
+        fs::remove_dir_all(&published).unwrap();
+        write_tree(&staging_dir(&roots, "s4"), new);
+        write_journal(&roots, &Journal { plugin: "kerosene".into(), state: JournalState::OldMoved, staging: "s4".into(), backup: "b4".into() }).unwrap();
+        assert!(matches!(health(&roots), StoreHealth::Interrupted(_)));
+        assert!(recover_optional_store(&roots).unwrap().contains("cleaned interrupted first install"));
+        assert!(!published.exists() && !staging_dir(&roots, "s4").exists());
+        assert_eq!(health(&roots), StoreHealth::Clean);
+
+        // Installed: keep nested published new copy and remove nested backup/staging.
+        write_tree(&published, new);
+        write_tree(&backup_dir(&roots, "b5"), old);
+        write_tree(&staging_dir(&roots, "s5"), old);
+        write_journal(&roots, &Journal { plugin: "kerosene".into(), state: JournalState::Installed, staging: "s5".into(), backup: "b5".into() }).unwrap();
+        assert!(matches!(health(&roots), StoreHealth::Interrupted(_)));
+        assert!(recover_optional_store(&roots).unwrap().contains("completed installed publish cleanup"));
+        assert_eq!(fs::read(published.join("Kerosene/new/b.ini")).unwrap(), b"new-b");
+        assert!(!backup_dir(&roots, "b5").exists() && !staging_dir(&roots, "s5").exists());
+        assert_eq!(health(&roots), StoreHealth::Clean);
+
+        // Corrupt journal fails closed and leaves nested published data untouched.
+        fs::write(opt.join(JOURNAL_FILE), b"plugin = ../evil\nstate = ???\n").unwrap();
+        assert!(matches!(health(&roots), StoreHealth::Corrupt(_)));
+        assert!(recover_optional_store(&roots).is_err());
+        assert_eq!(fs::read(published.join("Kerosene/new/b.ini")).unwrap(), b"new-b");
+        fs::remove_file(opt.join(JOURNAL_FILE)).unwrap();
+        assert_eq!(health(&roots), StoreHealth::Clean);
+
+        // Stale journal tmp cleans up with nested published data intact.
+        fs::write(opt.join(JOURNAL_TMP), b"partial").unwrap();
+        assert!(matches!(health(&roots), StoreHealth::Interrupted(_)));
+        assert!(recover_optional_store(&roots).unwrap().contains("cleaned stale recovery journal temporary file"));
+        assert_eq!(fs::read(published.join("Kerosene/new/b.ini")).unwrap(), b"new-b");
+        assert_eq!(health(&roots), StoreHealth::Clean);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn nested_validate_and_publish_reject_extra_missing_wrong_pins_and_unsafe_paths() {
+        let (base, roots) = temp_roots("nested-badpkg");
+        let outside = base.join("outside-sentinel.txt");
+        fs::write(&outside, b"outside").unwrap();
+        let files: &[(&str, &[u8])] = &[("entry.bin", b"entry"), ("Kerosene/a.ini", b"a")];
+        let m = manifest_v2("1.0.0", files, "entry.bin");
+        let map = file_map(files);
+        assert!(validate_package(&m, &map).is_ok());
+        let mut extra = map.clone();
+        extra.insert("Kerosene/extra.ini".into(), b"extra".to_vec());
+        assert!(validate_package(&m, &extra).unwrap_err().contains("file set"));
+        let mut missing = map.clone();
+        missing.remove("Kerosene/a.ini");
+        assert!(validate_package(&m, &missing).is_err());
+        let mut wrong_hash = map.clone();
+        wrong_hash.insert("Kerosene/a.ini".into(), b"X".to_vec());
+        assert!(validate_package(&m, &wrong_hash).unwrap_err().contains("SHA-256 mismatch"));
+        let mut wrong_size = map.clone();
+        wrong_size.insert("Kerosene/a.ini".into(), b"longer".to_vec());
+        assert!(validate_package(&m, &wrong_size).unwrap_err().contains("size mismatch"));
+
+        for bad_name in ["../outside-sentinel.txt", "Kerosene/../outside-sentinel.txt", "/abs.ini", "C:/abs.ini", "Kerosene/a:b.ini"] {
+            let mut evil = m.clone();
+            evil.files[1].name = bad_name.to_owned();
+            assert!(publish_package(&roots, &evil, &BTreeMap::new()).is_err(), "accepted unsafe nested name {bad_name:?}");
+            assert!(!plugin_dir(&roots, "kerosene").unwrap().exists());
+            assert_eq!(fs::read(&outside).unwrap(), b"outside");
+        }
+        let mut reserved = m.clone();
+        reserved.files.push(PluginFilePin { name: MANIFEST_FILE.to_owned(), size: 1, sha256: sha256_hex(b"x") });
+        assert!(publish_package(&roots, &reserved, &map).is_err());
+        assert!(!plugin_dir(&roots, "kerosene").unwrap().exists());
+        assert_eq!(fs::read(&outside).unwrap(), b"outside");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    fn try_junction(link: &Path, target: &Path) -> bool {
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nested_junction_in_store_tree_fails_closed_and_preserves_data() {
+        let (base, roots) = temp_roots("nested-junction-store");
+        let files: &[(&str, &[u8])] = &[("entry.bin", b"entry"), ("Kerosene/a.ini", b"a")];
+        let m = manifest_v2("1.0.0", files, "entry.bin");
+        let published = publish_package(&roots, &m, &file_map(files)).unwrap();
+        let outside = base.join("outside-dir");
+        write_tree(&outside, &[("secret.txt", b"outside-sentinel")]);
+        let link = published.join("Kerosene").join("link");
+        if !try_junction(&link, &outside) {
+            let _ = fs::remove_dir_all(&base);
+            panic!("could not create nested store junction (mklink /J failed)");
+        }
+        assert!(matches!(health(&roots), StoreHealth::Corrupt(_)));
+        assert!(recover_optional_store(&roots).is_err());
+        assert_eq!(fs::read(published.join("Kerosene/a.ini")).unwrap(), b"a");
+        assert_eq!(fs::read(outside.join("secret.txt")).unwrap(), b"outside-sentinel");
+        let _ = fs::remove_dir(&link);
+        assert_eq!(health(&roots), StoreHealth::Clean);
+
+        // A nested junction in recovery staging also fails closed before deletion.
+        let opt = optional_root(&roots);
+        let staging = staging_dir(&roots, "jstage");
+        fs::create_dir_all(staging.join("Kerosene")).unwrap();
+        let staging_link = staging.join("Kerosene").join("link");
+        if !try_junction(&staging_link, &outside) {
+            let _ = fs::remove_dir_all(&base);
+            panic!("could not create nested staging junction (mklink /J failed)");
+        }
+        write_journal(&roots, &Journal { plugin: "kerosene".into(), state: JournalState::Prepared, staging: "jstage".into(), backup: "jbak".into() }).unwrap();
+        assert!(matches!(health(&roots), StoreHealth::Corrupt(_)));
+        assert!(recover_optional_store(&roots).is_err());
+        assert!(staging_link.exists(), "staging junction was deleted despite fail-closed");
+        assert_eq!(fs::read(outside.join("secret.txt")).unwrap(), b"outside-sentinel");
+        let _ = fs::remove_dir(&staging_link);
+        fs::remove_dir_all(&staging).unwrap();
+        fs::remove_file(opt.join(JOURNAL_FILE)).unwrap();
         assert_eq!(health(&roots), StoreHealth::Clean);
         let _ = fs::remove_dir_all(&base);
     }
