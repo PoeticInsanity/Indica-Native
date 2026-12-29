@@ -8,6 +8,14 @@
 //! selects it (or by the preview default), while explicit Off, Native and
 //! `DARNER_NO_MODS` remain fail-closed opt-outs. Nothing here downloads,
 //! overwrites an existing file, or accepts unexpected/tampered files.
+//!
+//! On later starts, the exact runtime-generated files the pinned mods write
+//! (`RUNTIME_FILES`) and the pinned seed files the runtime legitimately
+//! rewrites (`MUTABLE_SEED_FILES`) are accepted and preserved byte-for-byte.
+//! Every other embedded payload file is still verified against its embedded
+//! hash; missing embedded files are still written atomically, and unexpected
+//! files/directories, executable additions, reparse points and oversized
+//! allowed runtime/seed entries are still rejected.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -26,6 +34,33 @@ include!(concat!(env!("OUT_DIR"), "/bundled_preview.rs"));
 
 const PACKAGE_ID: &str = "kerosene";
 const MAX_MENU_STYLE_BYTES: u64 = 256 * 1024;
+
+/// Runtime-generated files that the pinned preview package may leave in its
+/// package store after a successful start. Later starts accept them only at
+/// these exact relative paths, as regular bounded files, and never modify,
+/// delete or normalize them.
+const RUNTIME_FILES: &[&str] = &[
+    "live/FairRaces.log",
+    "live/ViceConsole.log",
+    "live/ViceHook.log",
+    "live/vi_radio.log",
+    "live/vi_radio_state.json",
+    "live/Kerosene/restore_point.ini",
+    "live/Kerosene/state.ini",
+];
+
+/// Pinned seed files that the running mods legitimately rewrite. Later starts
+/// preserve an existing regular file's bytes exactly (never rewritten or
+/// normalized); a missing seed is written atomically from the embedded payload
+/// as on the first start.
+const MUTABLE_SEED_FILES: &[&str] = &[
+    "live/Kerosene/settings.ini",
+    "live/ViceHook.ini",
+    "live/vi_radio.toml",
+];
+
+/// Upper bound for an allowed runtime or mutable seed file (64 MiB each).
+const MAX_MUTABLE_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(crate) fn install(settings: Option<&Path>) -> Result<usize, String> {
     if no_mods_from_env(|key| std::env::var(key).ok()) {
@@ -126,6 +161,24 @@ fn metadata_is_reparse(meta: &std::fs::Metadata) -> bool {
     }
 }
 
+fn is_runtime_file(rel: &str) -> bool {
+    RUNTIME_FILES.contains(&rel)
+}
+
+fn is_mutable_seed_file(rel: &str) -> bool {
+    MUTABLE_SEED_FILES.contains(&rel)
+}
+
+fn check_mutable_size(rel: &str, meta: &std::fs::Metadata) -> Result<(), String> {
+    if meta.len() > MAX_MUTABLE_FILE_BYTES {
+        return Err(format!(
+            "allowed runtime or seed file is too large: {rel} ({} bytes; maximum {MAX_MUTABLE_FILE_BYTES})",
+            meta.len()
+        ));
+    }
+    Ok(())
+}
+
 fn extract_package(base: &Path, parts: &[Part]) -> Result<usize, String> {
     if parts.is_empty() {
         return Err("embedded preview payload is empty".to_owned());
@@ -211,9 +264,20 @@ fn verify_existing_tree(
             }
             verify_existing_tree(&path, &rel, expected, expected_dirs)?;
         } else if meta.is_file() {
+            if is_runtime_file(&rel) {
+                check_mutable_size(&rel, &meta)?;
+                continue;
+            }
             let Some(want) = expected.get(&rel) else {
                 return Err(format!("unexpected file in optional preview package: {rel}"));
             };
+            if is_mutable_seed_file(&rel) {
+                check_mutable_size(&rel, &meta)?;
+                continue;
+            }
+            if meta.len() != want.len() as u64 {
+                return Err(format!("existing file differs from embedded preview payload: {rel}"));
+            }
             let have = std::fs::read(&path).map_err(|e| format!("reading existing {rel}: {e}"))?;
             if have != *want {
                 return Err(format!("existing file differs from embedded preview payload: {rel}"));
@@ -304,6 +368,310 @@ mod tests {
         let wrong = Part { name: "live/file.txt", hash: "0", packed };
         assert!(extract_package(&base, &[wrong]).unwrap_err().contains("damaged"));
         assert!(!base.exists());
+    }
+
+    const OBSERVED_RUNTIME_FILES: [&str; 7] = [
+        "live/FairRaces.log",
+        "live/ViceConsole.log",
+        "live/ViceHook.log",
+        "live/vi_radio.log",
+        "live/vi_radio_state.json",
+        "live/Kerosene/restore_point.ini",
+        "live/Kerosene/state.ini",
+    ];
+    const OBSERVED_MUTABLE_SEEDS: [&str; 3] = [
+        "live/Kerosene/settings.ini",
+        "live/ViceHook.ini",
+        "live/vi_radio.toml",
+    ];
+
+    fn runtime_fixture(rel: &str) -> Vec<u8> {
+        let mut bytes = vec![0, 1, 0xff];
+        bytes.extend_from_slice(format!("synthetic runtime content for {rel}\r\nsecond line\n").as_bytes());
+        bytes
+    }
+
+    fn seed_fixture(rel: &str) -> Vec<u8> {
+        let mut bytes = b"\xef\xbb\xbf; synthetic mutated seed ".to_vec();
+        bytes.extend_from_slice(rel.as_bytes());
+        bytes.extend_from_slice(b"\r\nuser_setting = changed\n\x00\xff");
+        bytes
+    }
+
+    fn files_under(base: &Path) -> Vec<String> {
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                if entry.file_type().unwrap().is_dir() {
+                    walk(root, &path, out);
+                } else {
+                    out.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(base, base, &mut files);
+        files.sort();
+        files
+    }
+
+    /// Extracts the real embedded payload and simulates the observed second
+    /// start: all 7 runtime files exist and all 3 mutable seeds were changed.
+    fn valid_second_start(temp: &tempfile::TempDir, tag: &str) -> (PathBuf, BTreeMap<&'static str, Vec<u8>>) {
+        let base = temp.path().join(tag).join("mods/optional/kerosene");
+        assert_eq!(extract_package(&base, PARTS).unwrap(), PARTS.len());
+        let mut fixtures = BTreeMap::new();
+        for &rel in OBSERVED_RUNTIME_FILES.iter().chain(OBSERVED_MUTABLE_SEEDS.iter()) {
+            let bytes = if OBSERVED_RUNTIME_FILES.contains(&rel) { runtime_fixture(rel) } else { seed_fixture(rel) };
+            std::fs::write(base.join(rel), &bytes).unwrap();
+            fixtures.insert(rel, bytes);
+        }
+        (base, fixtures)
+    }
+
+    #[test]
+    fn second_start_accepts_and_preserves_observed_runtime_files_and_mutated_seeds() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("mods/optional/kerosene");
+        assert!(PARTS.iter().any(|p| p.name == "manifest.txt"), "real embedded preview payload expected");
+        assert!(PARTS.len() > 200, "embedded preview payload: {} parts", PARTS.len());
+        assert_eq!(extract_package(&base, PARTS).unwrap(), PARTS.len());
+        for rel in OBSERVED_MUTABLE_SEEDS {
+            assert!(PARTS.iter().any(|p| p.name == rel), "seed in embedded payload: {rel}");
+        }
+        let mut expected_files: BTreeSet<String> = PARTS.iter().map(|p| p.name.to_owned()).collect();
+        let mut preserved: BTreeMap<&str, Vec<u8>> = BTreeMap::new();
+        for rel in OBSERVED_RUNTIME_FILES {
+            let bytes = runtime_fixture(rel);
+            std::fs::write(base.join(rel), &bytes).unwrap();
+            preserved.insert(rel, bytes);
+            expected_files.insert(rel.to_owned());
+        }
+        for rel in OBSERVED_MUTABLE_SEEDS {
+            let bytes = seed_fixture(rel);
+            std::fs::write(base.join(rel), &bytes).unwrap();
+            preserved.insert(rel, bytes);
+        }
+        let before: BTreeMap<&str, (Vec<u8>, std::time::SystemTime)> = preserved
+            .keys()
+            .map(|&rel| {
+                let path = base.join(rel);
+                let bytes = std::fs::read(&path).unwrap();
+                (rel, (bytes, std::fs::metadata(&path).unwrap().modified().unwrap()))
+            })
+            .collect();
+        assert_eq!(extract_package(&base, PARTS).unwrap(), 0, "second start writes nothing");
+        for (&rel, (bytes, modified)) in &before {
+            let path = base.join(rel);
+            assert_eq!(&std::fs::read(&path).unwrap(), bytes, "preserved byte-for-byte: {rel}");
+            assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), *modified, "not rewritten: {rel}");
+        }
+        // Immutable embedded payload files are still intact; changed seeds were
+        // accepted as-is rather than normalized to the embedded seed bytes.
+        for part in PARTS {
+            let path = base.join(part.name);
+            let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", part.name));
+            if OBSERVED_MUTABLE_SEEDS.contains(&part.name) {
+                assert_eq!(bytes, seed_fixture(part.name), "mutated seed preserved: {}", part.name);
+            } else {
+                assert_eq!(blake3::hash(&bytes).to_hex().as_str(), part.hash, "immutable payload intact: {}", part.name);
+            }
+        }
+        let files = files_under(&base);
+        assert_eq!(files, expected_files.into_iter().collect::<Vec<_>>(), "exact tree after second start");
+        assert!(!files.iter().any(|f| f.contains(".preview-") || f.ends_with(".part")));
+        // A third start remains idempotent with the same allowed runtime/seed files.
+        assert_eq!(extract_package(&base, PARTS).unwrap(), 0);
+        for (&rel, (bytes, _)) in &before {
+            assert_eq!(&std::fs::read(base.join(rel)).unwrap(), bytes, "third start preserved: {rel}");
+        }
+    }
+
+    #[test]
+    fn missing_embedded_files_are_restored_atomically_while_runtime_and_changed_seeds_survive() {
+        let temp = tempfile::tempdir().unwrap();
+        let (base, fixtures) = valid_second_start(&temp, "missing");
+        for rel in ["live/FairRaces.asi", "licenses/Kerosene/Kerosene-LICENSE.txt", "live/vi_radio.toml"] {
+            std::fs::remove_file(base.join(rel)).unwrap();
+        }
+        let runtime_before: Vec<(&str, Vec<u8>)> = fixtures
+            .iter()
+            .filter(|(rel, _)| OBSERVED_RUNTIME_FILES.contains(rel))
+            .map(|(rel, bytes)| (*rel, bytes.clone()))
+            .collect();
+        let changed_seeds_before: Vec<(&str, Vec<u8>)> = fixtures
+            .iter()
+            .filter(|(rel, _)| OBSERVED_MUTABLE_SEEDS.contains(rel) && **rel != "live/vi_radio.toml")
+            .map(|(rel, bytes)| (*rel, bytes.clone()))
+            .collect();
+        assert_eq!(extract_package(&base, PARTS).unwrap(), 3, "three missing embedded payload files restored");
+        for rel in ["live/FairRaces.asi", "licenses/Kerosene/Kerosene-LICENSE.txt", "live/vi_radio.toml"] {
+            let part = PARTS.iter().find(|p| p.name == rel).expect("payload part");
+            let bytes = std::fs::read(base.join(rel)).unwrap();
+            assert_eq!(blake3::hash(&bytes).to_hex().as_str(), part.hash, "restored embedded bytes: {rel}");
+        }
+        for (rel, bytes) in runtime_before.iter().chain(changed_seeds_before.iter()) {
+            assert_eq!(&std::fs::read(base.join(rel)).unwrap(), bytes, "preserved through missing-file restore: {rel}");
+        }
+        let files = files_under(&base);
+        assert_eq!(files.len(), PARTS.len() + OBSERVED_RUNTIME_FILES.len(), "missing seed restored; no extra files: {files:?}");
+        assert!(!files.iter().any(|f| f.contains(".preview-") || f.ends_with(".part")));
+    }
+
+    #[test]
+    fn tampered_immutable_and_executable_payload_files_are_rejected_and_preserved() {
+        let temp = tempfile::tempdir().unwrap();
+        for (tag, rel, shorter) in [
+            ("executable", "live/FairRaces.asi", true),
+            ("host-dll", "live/ViceHook.dll", false),
+            ("license", "licenses/Kerosene/Kerosene-LICENSE.txt", false),
+            ("manifest", "manifest.txt", false),
+        ] {
+            let (base, fixtures) = valid_second_start(&temp, tag);
+            let path = base.join(rel);
+            let original = std::fs::read(&path).unwrap();
+            let changed = if shorter {
+                original[..original.len() / 2].to_vec()
+            } else {
+                let mut changed = original.clone();
+                changed[0] ^= 0xff;
+                changed
+            };
+            std::fs::write(&path, &changed).unwrap();
+            let error = extract_package(&base, PARTS).expect_err("tampered immutable payload must be rejected");
+            assert!(error.contains(&format!("differs from embedded preview payload: {rel}")), "{tag}: {error}");
+            assert_eq!(std::fs::read(&path).unwrap(), changed, "{tag}: tampered file must be preserved, not repaired or deleted");
+            for &allowed in OBSERVED_RUNTIME_FILES.iter().chain(OBSERVED_MUTABLE_SEEDS.iter()) {
+                assert_eq!(std::fs::read(base.join(allowed)).unwrap(), fixtures[allowed], "{tag}: allowed fixture untouched: {allowed}");
+            }
+        }
+    }
+
+    #[test]
+    fn second_start_rejects_executables_extra_entries_wrong_paths_and_oversized_mutable_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let cases: Vec<(&str, Box<dyn Fn(&Path)>, &str)> = vec![
+            (
+                "extra-file",
+                Box::new(|b: &Path| std::fs::write(b.join("live/unknown.txt"), b"extra").unwrap()),
+                "unexpected file in optional preview package: live/unknown.txt",
+            ),
+            (
+                "extra-dir",
+                Box::new(|b: &Path| std::fs::create_dir(b.join("live/unexpected_dir")).unwrap()),
+                "unexpected directory in optional preview package: live/unexpected_dir",
+            ),
+            (
+                "dll-in-allowed-dir",
+                Box::new(|b: &Path| std::fs::write(b.join("live/Kerosene/evil.dll"), b"mz").unwrap()),
+                "unexpected file in optional preview package: live/Kerosene/evil.dll",
+            ),
+            (
+                "asi-in-live",
+                Box::new(|b: &Path| std::fs::write(b.join("live/evil.asi"), b"mz").unwrap()),
+                "unexpected file in optional preview package: live/evil.asi",
+            ),
+            (
+                "exe-in-allowed-dir",
+                Box::new(|b: &Path| std::fs::write(b.join("live/Kerosene/evil.exe"), b"mz").unwrap()),
+                "unexpected file in optional preview package: live/Kerosene/evil.exe",
+            ),
+            (
+                "dll-in-root",
+                Box::new(|b: &Path| std::fs::write(b.join("evil.dll"), b"mz").unwrap()),
+                "unexpected file in optional preview package: evil.dll",
+            ),
+            (
+                "allowed-basename-wrong-dir",
+                Box::new(|b: &Path| std::fs::write(b.join("live/Kerosene/ViceConsole.log"), b"log").unwrap()),
+                "unexpected file in optional preview package: live/Kerosene/ViceConsole.log",
+            ),
+            (
+                "allowed-name-suffix",
+                Box::new(|b: &Path| std::fs::write(b.join("live/Kerosene/state.ini.bak"), b"x").unwrap()),
+                "unexpected file in optional preview package: live/Kerosene/state.ini.bak",
+            ),
+            (
+                "allowed-basename-in-root",
+                Box::new(|b: &Path| std::fs::write(b.join("state.ini"), b"x").unwrap()),
+                "unexpected file in optional preview package: state.ini",
+            ),
+            (
+                "runtime-path-as-dir",
+                Box::new(|b: &Path| {
+                    std::fs::remove_file(b.join("live/Kerosene/restore_point.ini")).unwrap();
+                    std::fs::create_dir(b.join("live/Kerosene/restore_point.ini")).unwrap();
+                }),
+                "unexpected directory in optional preview package: live/Kerosene/restore_point.ini",
+            ),
+            (
+                "seed-path-as-dir",
+                Box::new(|b: &Path| {
+                    std::fs::remove_file(b.join("live/vi_radio.toml")).unwrap();
+                    std::fs::create_dir(b.join("live/vi_radio.toml")).unwrap();
+                }),
+                "unexpected directory in optional preview package: live/vi_radio.toml",
+            ),
+            (
+                "runtime-too-large",
+                Box::new(|b: &Path| {
+                    let file = std::fs::OpenOptions::new().write(true).open(b.join("live/FairRaces.log")).unwrap();
+                    file.set_len(MAX_MUTABLE_FILE_BYTES + 1).unwrap();
+                }),
+                "allowed runtime or seed file is too large: live/FairRaces.log",
+            ),
+            (
+                "seed-too-large",
+                Box::new(|b: &Path| {
+                    let file = std::fs::OpenOptions::new().write(true).open(b.join("live/ViceHook.ini")).unwrap();
+                    file.set_len(MAX_MUTABLE_FILE_BYTES + 1).unwrap();
+                }),
+                "allowed runtime or seed file is too large: live/ViceHook.ini",
+            ),
+        ];
+        for (tag, setup, needle) in cases {
+            let (base, _fixtures) = valid_second_start(&temp, tag);
+            setup(&base);
+            let error = extract_package(&base, PARTS).expect_err("strict second-start rejection expected");
+            assert!(error.contains(needle), "{tag}: expected {needle:?}, got {error:?}");
+        }
+    }
+
+    #[test]
+    fn second_start_rejects_reparse_points_at_package_root_and_allowed_runtime_paths() {
+        use std::os::windows::process::CommandExt;
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("outside");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("kept.txt"), b"outside untouched").unwrap();
+        let junction = |link: &Path, to: &Path| {
+            // `cmd` treats forward slashes as switches; pass native backslash paths.
+            let link = link.to_string_lossy().replace('/', "\\");
+            let to = to.to_string_lossy().replace('/', "\\");
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J", &link, &to])
+                .creation_flags(0x0800_0000)
+                .status()
+                .unwrap();
+            assert!(status.success(), "junction creation for test: {link}");
+        };
+        // Junction at an exact allowed runtime file path.
+        let (base, _fixtures) = valid_second_start(&temp, "runtime-junction");
+        let link = base.join("live/Kerosene/state.ini");
+        std::fs::remove_file(&link).unwrap();
+        junction(&link, &target);
+        let error = extract_package(&base, PARTS).expect_err("junction at an allowed runtime path must be rejected");
+        assert!(error.contains("reparse point: live/Kerosene/state.ini"), "{error}");
+        assert_eq!(std::fs::read(target.join("kept.txt")).unwrap(), b"outside untouched");
+        std::fs::remove_dir(&link).unwrap();
+        // Junction as the package root itself.
+        let root_link = temp.path().join("root-junction").join("mods/optional/kerosene");
+        std::fs::create_dir_all(root_link.parent().unwrap()).unwrap();
+        junction(&root_link, &target);
+        let error = extract_package(&root_link, PARTS).expect_err("junction package root must be rejected");
+        assert!(error.contains("optional preview package path is unsafe:") && error.contains("root-junction"), "{error}");
+        std::fs::remove_dir(&root_link).unwrap();
     }
 
     #[test]
