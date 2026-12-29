@@ -9,6 +9,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "src/pipeline_list_format.rs"]
+#[allow(dead_code)]
+mod pipeline_list_format;
+
 /// The commit the program is built from, for the first line of its log
 /// (`src/header.rs`): `DARNER_COMMIT` where the build sets it (a source
 /// archive has no repository), else what git says of the checkout, with
@@ -197,7 +201,8 @@ fn bundle_d3d12() {
 
 /// `DARNER_NATIVE_DIR=<folder>`: `darner_native.dll` and `darner-native.exe`, built from `native/`, go into the program with their BLAKE3; a start writes
 /// them to `native\` beside itself (`src/native/parts.rs`). Without the variable none are carried; with it, one that is missing fails the build.
-/// `DARNER_NATIVE_LIST=<file>`, the same for the list of the engine's pipelines that `darner pipeline-list --carry` made.
+/// `DARNER_NATIVE_LIST=<file>`, the same for the non-empty, canonical list of the engine's pipelines that `darner pipeline-list --carry` made.
+/// A file that is not such a list fails the build with the path and reason.
 fn bundle_native() {
     println!("cargo:rerun-if-env-changed=DARNER_NATIVE_DIR");
     println!("cargo:rerun-if-env-changed=DARNER_NATIVE_LIST");
@@ -217,7 +222,7 @@ fn bundle_native() {
         Some(file) => {
             println!("cargo:rerun-if-changed={}", file.display());
             let bytes = std::fs::read(&file).unwrap_or_else(|e| panic!("DARNER_NATIVE_LIST: {}: {e}", file.display()));
-            assert!(bytes.starts_with(b"VICPSOS1"), "DARNER_NATIVE_LIST: {} is no list of pipelines", file.display());
+            pipeline_list_format::validate_carry(&bytes).unwrap_or_else(|why| panic!("DARNER_NATIVE_LIST: {}: {why}", file.display()));
             let packed = pack(&file, "render.pipelines.z");
             text.push_str(&format!("Some(Part {{ name: \"render.pipelines\", hash: \"{}\", packed: include_bytes!({:?}) }});\n", blake3::hash(&bytes), packed));
         }
