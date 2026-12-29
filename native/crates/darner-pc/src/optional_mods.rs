@@ -25,6 +25,16 @@
 //! THIRD-PARTY and ViceHook license/NOTICE texts must ship visibly before
 //! any enablement. No Kerosene payload binaries or Indica Purple Haze art are
 //! committed here.
+//!
+//! Gated offline install: [`install_verified_package`] accepts a testable
+//! [`InstallerContext`], an explicit [`AllowlistEntry`] and a [`PackageSource`]
+//! (manifest plus bounded directory or in-memory file map); it validates the
+//! gate, exact allowlist/manifest pins and source containment/bounds before
+//! calling [`plugin_recovery::publish_package`]. [`install_production_package`]
+//! uses the production allowlist and stays closed while Kerosene is
+//! unverified. Neither entry point loads a plugin or changes the allowlist;
+//! the residual handle-based loader TOCTOU and the credits/NOTICE gate remain
+//! future blockers before any verified enablement.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -850,6 +860,243 @@ pub fn plugin_dir(roots: &Roots, plugin_id: &str) -> Result<PathBuf, String> {
         return Err("plugin path escapes optional store".to_owned());
     }
     Ok(dir)
+}
+
+/// Testable, offline-safe installer context. A production caller must pass the
+/// real production allowlist and `DARNER_NO_MODS` state; synthetic verified
+/// entries are test seams only, exactly like [`evaluate_and_maybe_load`].
+#[derive(Clone, Copy)]
+pub struct InstallerContext<'a> {
+    pub roots: &'a Roots,
+    pub current_build: &'a str,
+    pub allowlist: &'a [AllowlistEntry],
+    pub no_mods: bool,
+}
+
+/// Caller-supplied package source for [`install_verified_package`]: a manifest
+/// plus either an in-memory file map or a bounded source directory. A directory
+/// must contain only the pinned files (and may contain a matching `manifest.txt`,
+/// which is checked); no extra/alias entries, subdirectories, symlinks or
+/// junctions are accepted. The manifest is always supplied explicitly.
+pub enum PackageSource<'a> {
+    Files {
+        manifest: &'a PluginManifest,
+        files: &'a BTreeMap<String, Vec<u8>>,
+    },
+    Directory {
+        manifest: &'a PluginManifest,
+        root: &'a Path,
+    },
+}
+
+impl<'a> PackageSource<'a> {
+    pub fn manifest(&self) -> &'a PluginManifest {
+        match self {
+            PackageSource::Files { manifest, .. } | PackageSource::Directory { manifest, .. } => manifest,
+        }
+    }
+}
+
+/// Serializes gated installs so two concurrent calls cannot race the store's
+/// journal; a second concurrent install is rejected (fail-closed) rather than
+/// interleaving publish transactions.
+static INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn check_install_gate(ctx: &InstallerContext<'_>, entry: &AllowlistEntry) -> Result<(), String> {
+    if ctx.no_mods {
+        return Err("DARNER_NO_MODS=1 opt-out".to_owned());
+    }
+    validate_allowlist_entry(entry).map_err(|why| format!("install allowlist entry invalid: {why}"))?;
+    let mut listed = ctx.allowlist.iter().filter(|candidate| candidate.id == entry.id);
+    let Some(first) = listed.next() else {
+        return Err(format!("optional plugin {} is not in the allowlist", sanitize_reason(&entry.id)));
+    };
+    if listed.next().is_some() {
+        return Err(format!("allowlist has duplicate/ambiguous entries for {}", sanitize_reason(&entry.id)));
+    }
+    if first != entry {
+        return Err("explicit allowlist entry does not match the installer allowlist".to_owned());
+    }
+    match production_gate_for(&entry.id, ctx.current_build, ctx.allowlist) {
+        KeroseneGate::Verified { plugin_id, version } if plugin_id == entry.id && version == entry.version => Ok(()),
+        KeroseneGate::Verified { .. } => Err("install gate resolved a different plugin/version".to_owned()),
+        KeroseneGate::Unavailable { reason } => Err(format!("plugin install refused: {reason}")),
+    }
+}
+
+fn validate_source_manifest(ctx: &InstallerContext<'_>, entry: &AllowlistEntry, manifest: &PluginManifest) -> Result<(), String> {
+    validate_manifest_shape(manifest).map_err(|why| format!("invalid package manifest: {why}"))?;
+    manifest_matches_allowlist(manifest, entry).map_err(|why| format!("manifest is not allowlisted: {why}"))?;
+    if manifest.guest_build != ctx.current_build {
+        return Err(format!(
+            "manifest guest build mismatch: manifest {} vs current {}",
+            manifest.guest_build, ctx.current_build
+        ));
+    }
+    Ok(())
+}
+
+fn source_regular_file(path: &Path, root: &Path, label: &str) -> Result<u64, String> {
+    verify_fs_contained(path, root).map_err(|why| format!("unsafe package source path for '{label}': {why}"))?;
+    let meta = std::fs::symlink_metadata(path).map_err(|_| format!("package source file '{label}' is missing or unreadable"))?;
+    if metadata_is_reparse(&meta) {
+        return Err(format!("package source path for '{label}' is a reparse point (symlink/junction)"));
+    }
+    if !meta.is_file() {
+        return Err(format!("package source entry '{label}' is not a regular file"));
+    }
+    Ok(meta.len())
+}
+
+fn read_source_directory(manifest: &PluginManifest, root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    // The source root itself must be a real, non-reparse directory contained in
+    // itself by canonicalization; each pinned file is then checked again below.
+    verify_fs_contained(root, root).map_err(|why| format!("unsafe package source directory: {why}"))?;
+    let meta = std::fs::symlink_metadata(root).map_err(|_| "package source directory is missing or unreadable".to_owned())?;
+    if metadata_is_reparse(&meta) || !meta.is_dir() {
+        return Err("package source root must be a real directory (no reparse point)".to_owned());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut entries_seen = 0usize;
+    let mut io = FsIo;
+    for entry in std::fs::read_dir(root).map_err(|_| "package source directory could not be listed".to_owned())? {
+        let entry = entry.map_err(|_| "package source directory entry could not be read".to_owned())?;
+        entries_seen += 1;
+        if entries_seen > MAX_FILES + 1 {
+            return Err("package source directory has too many entries".to_owned());
+        }
+        let raw = entry.file_name();
+        let name = raw.to_str().ok_or_else(|| "package source directory has a non-UTF-8 filename".to_owned())?;
+        let path = entry.path();
+        let file_meta = std::fs::symlink_metadata(&path).map_err(|_| "package source entry could not be inspected".to_owned())?;
+        if metadata_is_reparse(&file_meta) || !file_meta.is_file() {
+            return Err(format!("package source entry '{}' is not a regular file", sanitize_reason(name)));
+        }
+        if name == MANIFEST_FILE {
+            // Optional manifest copy in the directory must match the explicit
+            // manifest argument exactly (parsed shape, pins and proof).
+            let bytes = io.read_limited(&path, MAX_MANIFEST_BYTES).map_err(|_| "package source manifest.txt could not be read within bounds".to_owned())?;
+            let text = String::from_utf8(bytes).map_err(|_| "package source manifest.txt is not valid UTF-8".to_owned())?;
+            let parsed = parse_manifest(&text).map_err(|why| format!("package source manifest.txt is invalid: {why}"))?;
+            if parsed != *manifest {
+                return Err("package source manifest.txt does not match the supplied manifest".to_owned());
+            }
+            continue;
+        }
+        if !manifest.files.iter().any(|pin| pin.name == name) {
+            return Err(format!("unexpected file or case alias '{}' in package source directory", sanitize_reason(name)));
+        }
+        if !seen.insert(name.to_owned()) {
+            return Err(format!("duplicate source entry '{}'", sanitize_reason(name)));
+        }
+    }
+    if seen.len() != manifest.files.len() {
+        return Err("package source directory file set does not match manifest pins".to_owned());
+    }
+    let mut files = BTreeMap::new();
+    for pin in &manifest.files {
+        let path = root.join(&pin.name);
+        if path.parent() != Some(root) {
+            return Err(format!("package source path escapes source root for '{}'", pin.name));
+        }
+        let len = source_regular_file(&path, root, &pin.name)?;
+        if len != pin.size {
+            return Err(format!("package size mismatch for '{}'", pin.name));
+        }
+        let bytes = io.read_limited(&path, pin.size).map_err(|_| format!("package source file '{}' could not be read within bounds", pin.name))?;
+        if bytes.len() as u64 != pin.size {
+            return Err(format!("package size mismatch for '{}'", pin.name));
+        }
+        if sha256_hex(&bytes) != pin.sha256 {
+            return Err(format!("package SHA-256 mismatch for '{}'", pin.name));
+        }
+        files.insert(pin.name.clone(), bytes);
+    }
+    Ok(files)
+}
+
+fn verified_source_files(manifest: &PluginManifest, source: &PackageSource<'_>) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    match source {
+        PackageSource::Directory { root, .. } => read_source_directory(manifest, root),
+        PackageSource::Files { files, .. } => {
+            if files.len() != manifest.files.len() {
+                return Err("package file set does not match manifest pins".to_owned());
+            }
+            let mut loaded = BTreeMap::new();
+            for pin in &manifest.files {
+                let Some(bytes) = files.get(&pin.name) else {
+                    return Err(format!("package is missing pinned file '{}'", pin.name));
+                };
+                if bytes.len() as u64 != pin.size {
+                    return Err(format!("package size mismatch for '{}'", pin.name));
+                }
+                if bytes.len() as u64 > MAX_FILE_BYTES {
+                    return Err(format!("package file '{}' exceeds size limit", pin.name));
+                }
+                if sha256_hex(bytes) != pin.sha256 {
+                    return Err(format!("package SHA-256 mismatch for '{}'", pin.name));
+                }
+                loaded.insert(pin.name.clone(), bytes.clone());
+            }
+            // Reject extra keys, including case aliases, even if lengths matched.
+            if files.keys().any(|key| !manifest.files.iter().any(|pin| pin.name == *key)) {
+                return Err("package contains a file not in manifest pins".to_owned());
+            }
+            Ok(loaded)
+        }
+    }
+}
+
+/// Gated optional-plugin installer entry point: validates an explicit allowlist
+/// entry against the installer context and gate, validates the caller-supplied
+/// manifest and source files (bounded, contained, no reparse/symlink/escape),
+/// then publishes through the existing journal/staging/recovery store machine.
+/// No plugin is loaded or executed and no allowlist is modified. Refusals before
+/// `publish_package` perform zero store writes; publication failures are rolled
+/// back by the existing recovery state machine.
+pub fn install_verified_package(
+    ctx: &InstallerContext<'_>,
+    entry: &AllowlistEntry,
+    source: &PackageSource<'_>,
+) -> Result<PathBuf, String> {
+    let _guard = match INSTALL_LOCK.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::WouldBlock) => return Err("another optional plugin install is already in progress".to_owned()),
+        Err(std::sync::TryLockError::Poisoned(_)) => return Err("optional plugin installer lock is poisoned".to_owned()),
+    };
+    check_install_gate(ctx, entry)?;
+    let manifest = source.manifest();
+    validate_source_manifest(ctx, entry, manifest)?;
+    let files = verified_source_files(manifest, source)?;
+    // Same pure package validator used by the publisher, before any store write.
+    plugin_recovery::validate_package(manifest, &files)?;
+    plugin_recovery::publish_package(ctx.roots, manifest, &files)
+}
+
+fn install_production_package_with_env(
+    roots: &Roots,
+    source: &PackageSource<'_>,
+    get_env: impl Fn(&str) -> Option<String>,
+) -> Result<PathBuf, String> {
+    let no_mods = no_mods_from_env(&get_env);
+    let allowlist = production_allowlist();
+    let gate = production_gate_with_opt_out(KEROSENE_ID, crate::title::BUILD, &allowlist, no_mods);
+    if let KeroseneGate::Unavailable { reason } = gate {
+        return Err(format!("plugin install refused: {reason}"));
+    }
+    let entry = allowlist
+        .iter()
+        .find(|entry| entry.id == KEROSENE_ID)
+        .ok_or_else(|| "production allowlist has no Kerosene entry".to_owned())?;
+    let ctx = InstallerContext { roots, current_build: crate::title::BUILD, allowlist: &allowlist, no_mods };
+    install_verified_package(&ctx, entry, source)
+}
+
+/// Production entry point. Today the production Kerosene allowlist is
+/// unverified, so this fails closed with the honest gate reason (and
+/// `DARNER_NO_MODS` is honored first) before touching any source or store.
+pub fn install_production_package(roots: &Roots, source: &PackageSource<'_>) -> Result<PathBuf, String> {
+    install_production_package_with_env(roots, source, |key| std::env::var(key).ok())
 }
 
 /// Read health of the optional store under the isolated root only.
@@ -1899,5 +2146,522 @@ mod tests {
         let mut wrong_entry = m.clone();
         wrong_entry.entry = "a.dll".to_owned();
         assert!(manifest_matches_allowlist(&wrong_entry, &allowlist_for(&m)).is_err());
+    }
+
+    // ---- Gated installer tests (synthetic manifests/files/temp roots only) ----
+
+    /// Installs share one store-wide install lock in production; serialize the
+    /// installer tests so the concurrency-rejection test cannot interfere with
+    /// another installer test under default parallel test execution.
+    static INSTALL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn install_test_serial() -> std::sync::MutexGuard<'static, ()> {
+        INSTALL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn owned_files(files: &[(&str, &[u8])]) -> BTreeMap<String, Vec<u8>> {
+        files.iter().map(|(name, bytes)| ((*name).to_owned(), (*bytes).to_vec())).collect()
+    }
+
+    fn write_source_dir(base: &Path, name: &str, files: &[(&str, &[u8])]) -> PathBuf {
+        let root = base.join(name);
+        fs::create_dir_all(&root).unwrap();
+        for (file, bytes) in files {
+            fs::write(root.join(file), bytes).unwrap();
+        }
+        root
+    }
+
+    fn snapshot_tree(path: &Path) -> BTreeMap<String, Vec<u8>> {
+        fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+            let mut entries: Vec<_> = fs::read_dir(dir).unwrap().flatten().collect();
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
+                let p = entry.path();
+                let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+                if entry.file_type().unwrap().is_dir() {
+                    out.insert(format!("{rel}/"), Vec::new());
+                    walk(base, &p, out);
+                } else {
+                    out.insert(rel, fs::read(&p).unwrap());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        if path.exists() {
+            walk(path, path, &mut out);
+        }
+        out
+    }
+
+    fn assert_clean_published(roots: &Roots, published: &Path, files: &[(&str, &[u8])]) {
+        assert_eq!(published, plugin_dir(roots, KEROSENE_ID).unwrap());
+        assert_eq!(plugin_recovery::health(roots), plugin_recovery::StoreHealth::Clean);
+        let opt = optional_root(roots);
+        assert!(!opt.join(".journal").exists(), "journal left behind");
+        assert!(!opt.join(".journal.tmp").exists(), "journal tmp left behind");
+        assert!(!opt.join(".staging").exists(), "staging left behind");
+        assert!(!opt.join(".backup").exists(), "backup left behind");
+        assert!(published.join(MANIFEST_FILE).is_file());
+        for (name, bytes) in files {
+            assert_eq!(fs::read(published.join(name)).unwrap(), *bytes, "published bytes for {name}");
+        }
+    }
+
+    fn synthetic_non_executable_files(tag: &str) -> Vec<(&'static str, Vec<u8>)> {
+        vec![
+            ("entry.bin", format!("synthetic entry bytes {tag}").into_bytes()),
+            ("helper.bin", format!("synthetic helper bytes {tag}").into_bytes()),
+        ]
+    }
+
+    #[test]
+    fn install_production_gate_and_missing_or_unverified_allowlist_refuse_with_zero_writes() {
+        let _serial = install_test_serial();
+        let (base, roots) = temp_root("install-prod");
+        let outside = base.join("outside-sentinel.txt");
+        fs::write(&outside, b"do-not-touch").unwrap();
+        let files: &[(&str, &[u8])] = &[("entry.bin", b"synthetic entry"), ("helper.bin", b"synthetic helper")];
+        let m = synthetic_manifest(KEROSENE_ID, files, "entry.bin");
+        let src_dir = write_source_dir(&base, "source", files);
+        let source = PackageSource::Directory { manifest: &m, root: &src_dir };
+        // Production allowlist is unverified: both source kinds fail at the gate,
+        // without creating the store or touching the source/outside files.
+        let err = install_production_package(&roots, &source).unwrap_err();
+        assert!(err.contains("not live-verified"), "{err}");
+        let map = owned_files(files);
+        let mem_source = PackageSource::Files { manifest: &m, files: &map };
+        let err = install_production_package(&roots, &mem_source).unwrap_err();
+        assert!(err.contains("not live-verified"), "{err}");
+        assert!(!optional_root(&roots).exists(), "production refusal wrote store");
+        assert_eq!(fs::read(&outside).unwrap(), b"do-not-touch");
+        // DARNER_NO_MODS is honored before the unverified production gate.
+        let err = install_production_package_with_env(&roots, &mem_source, |k| (k == "DARNER_NO_MODS").then(|| "1".to_owned())).unwrap_err();
+        assert!(err.contains("DARNER_NO_MODS"), "{err}");
+        assert!(!optional_root(&roots).exists());
+        // Production allowlist/gate state is never marked verified by an install attempt.
+        let prod = production_allowlist();
+        assert_eq!(prod.len(), 1);
+        assert!(!prod[0].verified);
+        assert!(!production_kerosene_gate().available());
+        assert!(matches!(evaluate_production(&roots, TrainerPreference::Kerosene), GateOutcome::Unavailable { .. }));
+
+        // Testable context: empty allowlist (absent) refuses even for a verified explicit entry.
+        let entry = allowlist_for(&m);
+        let empty: [AllowlistEntry; 0] = [];
+        let ctx_empty = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &empty, no_mods: false };
+        let err = install_verified_package(&ctx_empty, &entry, &source).unwrap_err();
+        assert!(err.contains("not in the allowlist"), "{err}");
+        // Unverified production allowlist entry refuses.
+        let ctx_unverified = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &prod, no_mods: false };
+        let err = install_verified_package(&ctx_unverified, &prod[0], &source).unwrap_err();
+        assert!(err.contains("not verified"), "{err}");
+        // Build mismatch refuses at the gate before consulting source.
+        let verified = vec![entry.clone()];
+        let ctx_build = InstallerContext { roots: &roots, current_build: "0000000000000000", allowlist: &verified, no_mods: false };
+        let err = install_verified_package(&ctx_build, &entry, &source).unwrap_err();
+        assert!(err.contains("guest build mismatch"), "{err}");
+        // Explicit verified entry not matching the allowlist slice refuses.
+        let mut other = entry.clone();
+        other.version = "9.9.9".to_owned();
+        let ctx_match = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &verified, no_mods: false };
+        let err = install_verified_package(&ctx_match, &other, &source).unwrap_err();
+        assert!(err.contains("does not match the installer allowlist"), "{err}");
+        assert!(!optional_root(&roots).exists(), "refusals wrote store");
+        assert_eq!(fs::read(&outside).unwrap(), b"do-not-touch");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_refuses_darner_no_mods_and_unverified_entries_even_with_verified_allowlist() {
+        let _serial = install_test_serial();
+        let (base, roots) = temp_root("install-nomods");
+        let files: &[(&str, &[u8])] = &[("entry.bin", b"entry"), ("helper.bin", b"helper")];
+        let m = synthetic_manifest(KEROSENE_ID, files, "entry.bin");
+        let map = owned_files(files);
+        let source = PackageSource::Files { manifest: &m, files: &map };
+        let entry = allowlist_for(&m);
+        let allow = vec![entry.clone()];
+        let ctx = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow, no_mods: true };
+        let err = install_verified_package(&ctx, &entry, &source).unwrap_err();
+        assert!(err.contains("DARNER_NO_MODS=1 opt-out"), "{err}");
+        assert!(!optional_root(&roots).exists());
+        // An explicit entry whose verified bit is false refuses, even if listed.
+        let mut unverified = entry.clone();
+        unverified.verified = false;
+        let allow_unverified = vec![unverified.clone()];
+        let ctx2 = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow_unverified, no_mods: false };
+        let err = install_verified_package(&ctx2, &unverified, &source).unwrap_err();
+        assert!(err.contains("not verified"), "{err}");
+        assert!(!optional_root(&roots).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_refuses_invalid_manifest_pins_and_source_errors_before_any_writes() {
+        let _serial = install_test_serial();
+        let files: &[(&str, &[u8])] = &[("entry.bin", b"synthetic entry"), ("helper.bin", b"synthetic helper")];
+        let good = synthetic_manifest(KEROSENE_ID, files, "entry.bin");
+        let entry = allowlist_for(&good);
+        let allow = vec![entry.clone()];
+        let map = owned_files(files);
+        let outside_sentinel = b"outside-untouched";
+
+        let cases: Vec<(&str, PluginManifest, BTreeMap<String, Vec<u8>>, Option<Vec<(&str, &[u8])>>, Option<String>)> = {
+            let mut list: Vec<(&str, PluginManifest, BTreeMap<String, Vec<u8>>, Option<Vec<(&str, &[u8])>>, Option<String>)> = Vec::new();
+            let mut bad = good.clone();
+            bad.format = "indica-optional-plugin-v0".into();
+            list.push(("wrong format", bad, map.clone(), None, None));
+            let mut bad = good.clone();
+            bad.proof = "not-a-digest".into();
+            list.push(("invalid proof digest", bad, map.clone(), None, None));
+            let mut bad = good.clone();
+            bad.proof = sha256_hex(b"different-proof");
+            list.push(("proof mismatch", bad, map.clone(), None, None));
+            let mut bad = good.clone();
+            bad.guest_build = "deadbeefdeadbeef".into();
+            list.push(("guest build mismatch", bad, map.clone(), None, None));
+            let mut bad = good.clone();
+            bad.files[0].name = "../escape.bin".into();
+            bad.entry = "../escape.bin".into();
+            list.push(("unsafe filename", bad, map.clone(), None, None));
+            let mut bad = good.clone();
+            bad.files[1].name = "Entry.bin".into();
+            bad.files.push(PluginFilePin { name: "entry.bin".into(), size: 1, sha256: sha256_hex(b"x") });
+            list.push(("case-alias duplicate pins", bad, map.clone(), None, None));
+            let mut bad = good.clone();
+            bad.entry = "missing.bin".into();
+            list.push(("entry not pinned", bad, map.clone(), None, None));
+            let mut bad = good.clone();
+            bad.files[0].size = 999;
+            list.push(("manifest pin size mismatch", bad, map.clone(), None, None));
+            let mut bad_map = map.clone();
+            bad_map.insert("entry.bin".into(), b"short".to_vec());
+            list.push(("source size mismatch", good.clone(), bad_map, None, None));
+            let mut bad_map = map.clone();
+            bad_map.insert("entry.bin".into(), b"synthetic entrX".to_vec()); // same length as "synthetic entry"
+            list.push(("source hash mismatch", good.clone(), bad_map, None, None));
+            let mut extra_map = map.clone();
+            extra_map.insert("extra.bin".into(), b"x".to_vec());
+            list.push(("extra in-memory file", good.clone(), extra_map, None, None));
+            list.push(("missing source directory", good.clone(), map.clone(), None, Some("missing-dir".into())));
+            list
+        };
+
+        for (index, (name, manifest, mem, dir_files, dir_name)) in cases.into_iter().enumerate() {
+            let (base, roots) = temp_root(&format!("install-invalid-{index}"));
+            let outside = base.join("outside.txt");
+            fs::write(&outside, outside_sentinel).unwrap();
+            let allow_local = vec![entry.clone()];
+            let ctx = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow_local, no_mods: false };
+            let err = if let Some(dir) = dir_name {
+                let source = PackageSource::Directory { manifest: &manifest, root: &base.join(dir) };
+                install_verified_package(&ctx, &entry, &source).unwrap_err()
+            } else if let Some(df) = dir_files {
+                let root = write_source_dir(&base, "source", &df);
+                let source = PackageSource::Directory { manifest: &manifest, root: &root };
+                install_verified_package(&ctx, &entry, &source).unwrap_err()
+            } else {
+                let source = PackageSource::Files { manifest: &manifest, files: &mem };
+                install_verified_package(&ctx, &entry, &source).unwrap_err()
+            };
+            assert!(!err.is_empty(), "empty error for {name}");
+            assert!(!optional_root(&roots).exists(), "case {name} wrote store; err={err}");
+            assert_eq!(fs::read(&outside).unwrap(), outside_sentinel, "case {name} touched outside");
+            let _ = fs::remove_dir_all(&base);
+        }
+
+        // Directory source errors: missing pinned file, extra file, case alias, bad manifest.txt, mismatched manifest.txt copy.
+        for (index, kind) in ["missing", "extra", "alias", "bad-manifest-copy", "mismatch-manifest-copy"].into_iter().enumerate() {
+            let (base, roots) = temp_root(&format!("install-dir-invalid-{index}"));
+            let root = write_source_dir(&base, "source", files);
+            let mut manifest = good.clone();
+            match kind {
+                "missing" => {
+                    fs::remove_file(root.join("helper.bin")).unwrap();
+                }
+                "extra" => {
+                    fs::write(root.join("extra.bin"), b"extra").unwrap();
+                }
+                "alias" => {
+                    fs::remove_file(root.join("entry.bin")).unwrap();
+                    fs::write(root.join("Entry.bin"), b"synthetic entry").unwrap();
+                }
+                "bad-manifest-copy" => {
+                    fs::write(root.join(MANIFEST_FILE), b"format = broken\n").unwrap();
+                }
+                "mismatch-manifest-copy" => {
+                    let mut other = manifest.clone();
+                    other.proof = sha256_hex(b"other-proof");
+                    fs::write(root.join(MANIFEST_FILE), render_manifest(&other).unwrap()).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            // For alias case on Windows, pin name entry.bin resolves case-insensitively;
+            // the strict directory listing must still reject the case mismatch.
+            let allow_local = vec![entry.clone()];
+            let ctx = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow_local, no_mods: false };
+            let source = PackageSource::Directory { manifest: &manifest, root: &root };
+            let err = install_verified_package(&ctx, &entry, &source).unwrap_err();
+            assert!(!err.is_empty(), "{kind}");
+            assert!(!optional_root(&roots).exists(), "directory case {kind} wrote store; err={err}");
+            manifest.version = KEROSENE_VERSION.to_owned();
+            let _ = fs::remove_dir_all(&base);
+        }
+
+        // Oversized pinned file: pin and source within per-file cap? source bigger than pin refuses before publish.
+        {
+            let (base, roots) = temp_root("install-oversize");
+            let root = write_source_dir(&base, "source", &[("entry.bin", b"12345")]);
+            let m = synthetic_manifest(KEROSENE_ID, &[("entry.bin", b"1234")], "entry.bin");
+            let e = allowlist_for(&m);
+            let allow_local = vec![e.clone()];
+            let ctx = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow_local, no_mods: false };
+            let source = PackageSource::Directory { manifest: &m, root: &root };
+            let err = install_verified_package(&ctx, &e, &source).unwrap_err();
+            assert!(err.contains("size mismatch"), "{err}");
+            assert!(!optional_root(&roots).exists());
+            let _ = fs::remove_dir_all(&base);
+        }
+
+        // Reparse source directory (junction) is refused before any read/writes.
+        #[cfg(windows)]
+        {
+            let (base, roots) = temp_root("install-junction-source");
+            let outside = write_source_dir(&base, "outside-source", files);
+            let link = base.join("source-link");
+            if !try_junction(&link, &outside) {
+                let _ = fs::remove_dir_all(&base);
+                panic!("could not create test junction (mklink /J failed)");
+            }
+            let allow_local = vec![entry.clone()];
+            let ctx = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow_local, no_mods: false };
+            let source = PackageSource::Directory { manifest: &good, root: &link };
+            let err = install_verified_package(&ctx, &entry, &source).unwrap_err();
+            assert!(err.contains("unsafe package source directory") || err.contains("reparse"), "{err}");
+            assert!(!optional_root(&roots).exists());
+            assert_eq!(fs::read(outside.join("entry.bin")).unwrap(), b"synthetic entry");
+            let _ = fs::remove_dir(&link);
+            let _ = fs::remove_dir_all(&base);
+        }
+    }
+
+    #[test]
+    fn install_verified_synthetic_packages_publish_upgrade_and_keep_recovery_sound() {
+        let _serial = install_test_serial();
+        let (base, roots) = temp_root("install-ok");
+        let outside = base.join("outside.txt");
+        fs::write(&outside, b"outside-sentinel").unwrap();
+        let pairs = synthetic_non_executable_files("v1");
+        let file_slices: Vec<(&str, &[u8])> = pairs.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+        let map = owned_files(&file_slices);
+        let m1 = synthetic_manifest(KEROSENE_ID, &file_slices, "entry.bin");
+        let entry1 = allowlist_for(&m1);
+        let allow1 = vec![entry1.clone()];
+        let ctx1 = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow1, no_mods: false };
+        let source1 = PackageSource::Files { manifest: &m1, files: &map };
+        let published = install_verified_package(&ctx1, &entry1, &source1).unwrap();
+        assert_clean_published(&roots, &published, &file_slices);
+        // Existing gate can read the published install (synthetic RecordingLoader only; no real loader).
+        let reads = Rc::new(RefCell::new(Vec::new()));
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut io = RecordingIo { inner: FsIo, reads: reads.clone() };
+        let mut loader = RecordingLoader { calls: calls.clone(), fail: false };
+        let outcome = evaluate_and_maybe_load(&roots, TrainerPreference::Kerosene, BUILD, &allow1, false, &mut io, &mut loader);
+        assert!(matches!(outcome, GateOutcome::Loaded { .. }), "{outcome:?}");
+        assert_eq!(calls.borrow().len(), 1, "only the synthetic recording loader was invoked");
+        assert_eq!(fs::read(&outside).unwrap(), b"outside-sentinel");
+
+        // Upgrade to v2 from a bounded source directory with a matching manifest.txt copy.
+        let v2_entry = b"synthetic entry bytes v2";
+        let v2_helper = b"synthetic helper bytes v2";
+        let v2_files: &[(&str, &[u8])] = &[("entry.bin", v2_entry), ("helper.bin", v2_helper)];
+        let mut m2 = synthetic_manifest(KEROSENE_ID, v2_files, "entry.bin");
+        m2.version = "1.1.0".to_owned();
+        let entry2 = allowlist_for(&m2);
+        let allow2 = vec![entry2.clone()];
+        let src_root = write_source_dir(&base, "source-v2", v2_files);
+        fs::write(src_root.join(MANIFEST_FILE), render_manifest(&m2).unwrap()).unwrap();
+        let before_source = snapshot_tree(&src_root);
+        let ctx2 = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow2, no_mods: false };
+        let source2 = PackageSource::Directory { manifest: &m2, root: &src_root };
+        let published = install_verified_package(&ctx2, &entry2, &source2).unwrap();
+        assert_clean_published(&roots, &published, v2_files);
+        assert_eq!(snapshot_tree(&src_root), before_source, "source directory was modified");
+        assert_eq!(fs::read(&outside).unwrap(), b"outside-sentinel");
+        // Default store health/recovery sees a clean published install.
+        assert_eq!(plugin_recovery::health(&roots), plugin_recovery::StoreHealth::Clean);
+        assert!(recover_optional_store(&roots).unwrap().contains("clean"));
+        // Production allowlist/gate remain unverified/unavailable after synthetic installs.
+        assert!(!production_allowlist()[0].verified);
+        assert!(!production_kerosene_gate().available());
+        assert!(matches!(evaluate_production(&roots, TrainerPreference::Kerosene), GateOutcome::Unavailable { .. }));
+        // Even with a valid installed package, production install still fails closed.
+        let mem2 = owned_files(v2_files);
+        let prod_source = PackageSource::Files { manifest: &m2, files: &mem2 };
+        let err = install_production_package(&roots, &prod_source).unwrap_err();
+        assert!(err.contains("not live-verified"), "{err}");
+        assert_eq!(plugin_recovery::health(&roots), plugin_recovery::StoreHealth::Clean);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_refusals_leave_existing_published_store_untouched() {
+        let _serial = install_test_serial();
+        let (base, roots) = temp_root("install-untouched");
+        let pairs1 = synthetic_non_executable_files("v1");
+        let slices1: Vec<(&str, &[u8])> = pairs1.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+        let map1 = owned_files(&slices1);
+        let m1 = synthetic_manifest(KEROSENE_ID, &slices1, "entry.bin");
+        let entry1 = allowlist_for(&m1);
+        let allow1 = vec![entry1.clone()];
+        let ctx1 = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow1, no_mods: false };
+        let source1 = PackageSource::Files { manifest: &m1, files: &map1 };
+        let published = install_verified_package(&ctx1, &entry1, &source1).unwrap();
+        let before = snapshot_tree(&optional_root(&roots));
+        assert!(!before.is_empty() && published.is_dir());
+
+        let v2_files: &[(&str, &[u8])] = &[("entry.bin", b"synthetic entry bytes v2"), ("helper.bin", b"synthetic helper bytes v2")];
+        let mut m2 = synthetic_manifest(KEROSENE_ID, v2_files, "entry.bin");
+        m2.version = "1.1.0".to_owned();
+        let entry2 = allowlist_for(&m2);
+        let map2 = owned_files(v2_files);
+
+        // Valid v2 manifest but caller passes v1 allowlist entry: not allowlisted exact.
+        {
+            let ctx = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow1, no_mods: false };
+            let source = PackageSource::Files { manifest: &m2, files: &map2 };
+            assert!(install_verified_package(&ctx, &entry1, &source).is_err());
+        }
+        // Valid v2 allowlist/manifest but wrong guest build context.
+        {
+            let allow2 = vec![entry2.clone()];
+            let ctx = InstallerContext { roots: &roots, current_build: "0000000000000000", allowlist: &allow2, no_mods: false };
+            let source = PackageSource::Files { manifest: &m2, files: &map2 };
+            assert!(install_verified_package(&ctx, &entry2, &source).is_err());
+        }
+        // Valid v2 allowlist/manifest but tampered in-memory bytes (hash mismatch) or size mismatch.
+        {
+            let allow2 = vec![entry2.clone()];
+            let ctx = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow2, no_mods: false };
+            let mut bad = map2.clone();
+            bad.insert("entry.bin".into(), b"synthetic entry bytes XX".to_vec());
+            let source = PackageSource::Files { manifest: &m2, files: &bad };
+            assert!(install_verified_package(&ctx, &entry2, &source).is_err());
+            bad.insert("entry.bin".into(), b"short".to_vec());
+            let source = PackageSource::Files { manifest: &m2, files: &bad };
+            assert!(install_verified_package(&ctx, &entry2, &source).is_err());
+        }
+        // Valid v2 source directory with an extra file -> refused.
+        {
+            let allow2 = vec![entry2.clone()];
+            let ctx = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow2, no_mods: false };
+            let root = write_source_dir(&base, "source-v2-extra", v2_files);
+            fs::write(root.join("extra.bin"), b"extra").unwrap();
+            let source = PackageSource::Directory { manifest: &m2, root: &root };
+            assert!(install_verified_package(&ctx, &entry2, &source).is_err());
+        }
+        // DARNER_NO_MODS and unverified explicit entry also leave existing install untouched.
+        {
+            let allow2 = vec![entry2.clone()];
+            let ctx = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow2, no_mods: true };
+            let source = PackageSource::Files { manifest: &m2, files: &map2 };
+            assert!(install_verified_package(&ctx, &entry2, &source).unwrap_err().contains("DARNER_NO_MODS"));
+            let mut unverified = entry2.clone();
+            unverified.verified = false;
+            let allow_unverified = vec![unverified.clone()];
+            let ctx = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow_unverified, no_mods: false };
+            assert!(install_verified_package(&ctx, &unverified, &source).is_err());
+        }
+        // Nothing changed in the store: same files, no transient state, health clean, recovery clean.
+        assert_eq!(snapshot_tree(&optional_root(&roots)), before);
+        assert_eq!(plugin_recovery::health(&roots), plugin_recovery::StoreHealth::Clean);
+        assert!(recover_optional_store(&roots).unwrap().contains("clean"));
+        assert_eq!(fs::read(published.join("entry.bin")).unwrap(), map1["entry.bin"]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_refuses_unhealthy_store_without_mutating_it_and_recovery_cleans_it_after() {
+        let _serial = install_test_serial();
+        let (base, roots) = temp_root("install-unhealthy");
+        let files: &[(&str, &[u8])] = &[("entry.bin", b"synthetic entry"), ("helper.bin", b"synthetic helper")];
+        let m = synthetic_manifest(KEROSENE_ID, files, "entry.bin");
+        let entry = allowlist_for(&m);
+        let allow = vec![entry.clone()];
+        let map = owned_files(files);
+        let source = PackageSource::Files { manifest: &m, files: &map };
+        let ctx = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow, no_mods: false };
+        // Plant an interrupted-looking prepared journal + staging; no published dir.
+        let opt = optional_root(&roots);
+        fs::create_dir_all(opt.join(".staging").join("stale")).unwrap();
+        fs::write(opt.join(".staging").join("stale").join("x"), b"staged").unwrap();
+        fs::write(
+            opt.join(".journal"),
+            "plugin = kerosene\nstate = prepared\nstaging = stale\nbackup = stale\n",
+        )
+        .unwrap();
+        let before = snapshot_tree(&opt);
+        assert!(matches!(plugin_recovery::health(&roots), plugin_recovery::StoreHealth::Interrupted(_)));
+        let err = install_verified_package(&ctx, &entry, &source).unwrap_err();
+        assert!(err.contains("not clean"), "{err}");
+        // The installer must not add staging/temp/backup/journal state or touch the interrupted store.
+        assert_eq!(snapshot_tree(&opt), before);
+        assert!(matches!(plugin_recovery::health(&roots), plugin_recovery::StoreHealth::Interrupted(_)));
+        // Existing recovery state machine still cleans the interrupted store afterwards.
+        assert!(recover_optional_store(&roots).unwrap().contains("rolled back"));
+        assert_eq!(plugin_recovery::health(&roots), plugin_recovery::StoreHealth::Clean);
+        assert!(!opt.join(".journal").exists() && !opt.join(".staging").exists());
+        // Now the valid verified install succeeds.
+        let published = install_verified_package(&ctx, &entry, &source).unwrap();
+        assert_clean_published(&roots, &published, files);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_rejects_concurrent_ambiguous_allowlists_and_source_case_aliases() {
+        let _serial = install_test_serial();
+        let (base, roots) = temp_root("install-concurrent");
+        let files: &[(&str, &[u8])] = &[("entry.bin", b"synthetic entry"), ("helper.bin", b"synthetic helper")];
+        let m = synthetic_manifest(KEROSENE_ID, files, "entry.bin");
+        let entry = allowlist_for(&m);
+        let map = owned_files(files);
+        let source = PackageSource::Files { manifest: &m, files: &map };
+        let allow = vec![entry.clone()];
+        let ctx = InstallerContext { roots: &roots, current_build: BUILD, allowlist: &allow, no_mods: false };
+        // Holding the installer lock makes a concurrent call fail closed with zero writes.
+        let held = super::INSTALL_LOCK.lock().unwrap();
+        let err = install_verified_package(&ctx, &entry, &source).unwrap_err();
+        assert!(err.contains("already in progress"), "{err}");
+        assert!(!optional_root(&roots).exists());
+        drop(held);
+        // After release, a normal install succeeds (lock not poisoned).
+        let published = install_verified_package(&ctx, &entry, &source).unwrap();
+        assert_eq!(plugin_recovery::health(&roots), plugin_recovery::StoreHealth::Clean);
+        assert!(published.join("entry.bin").is_file());
+        // Duplicate/ambiguous allowlist entries for the same id are rejected before writes.
+        let (base2, roots2) = temp_root("install-duplicate-allow");
+        let dup_allow = vec![entry.clone(), entry.clone()];
+        let ctx2 = InstallerContext { roots: &roots2, current_build: BUILD, allowlist: &dup_allow, no_mods: false };
+        let err = install_verified_package(&ctx2, &entry, &source).unwrap_err();
+        assert!(err.contains("duplicate/ambiguous"), "{err}");
+        assert!(!optional_root(&roots2).exists());
+        // Case-alias pins in the manifest/allowlist are rejected.
+        let mut dup_pins = m.clone();
+        dup_pins.files = vec![
+            PluginFilePin { name: "Entry.bin".into(), size: 1, sha256: sha256_hex(b"x") },
+            PluginFilePin { name: "entry.bin".into(), size: 1, sha256: sha256_hex(b"x") },
+        ];
+        dup_pins.entry = "entry.bin".into();
+        assert!(validate_manifest_shape(&dup_pins).is_err());
+        let mut dup_entry = allowlist_for(&m);
+        dup_entry.files = dup_pins.files.clone();
+        dup_entry.entry = "entry.bin".into();
+        let dup_allow2 = vec![dup_entry.clone()];
+        let ctx3 = InstallerContext { roots: &roots2, current_build: BUILD, allowlist: &dup_allow2, no_mods: false };
+        assert!(install_verified_package(&ctx3, &dup_entry, &source).is_err());
+        assert!(!optional_root(&roots2).exists());
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&base2);
     }
 }
