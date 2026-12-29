@@ -878,7 +878,7 @@
         "look.start.record_side.about": "RUNS THE GAME'S RENDER AND RECORDING THREADS AT THE HIGHEST PRIORITY. CAN RAISE FPS ON SOME PCS, BUT IN BUSY SCENES IT CAN TAKE PROCESSOR TIME FROM THE SOUND AND MAKE IT CRACKLE. DEFAULT OFF. APPLIES AFTER A RESTART.",
         "look.start.perf_overlay.about": "L'état de la superposition de performances au démarrage : éteint, FPS seul, compact ou complet. F9 passe par FPS seul, compact, complet et éteint en jeu.",
         "look.start.perf_overlay.label": "Panneau de performances au démarrage (F9)",
-        "look.start.picture_preset.about": "Règle d'un coup résolution, console, DLSS, ray tracing et lumière : de Ultra performance (le plus d'images) à Max (le plus beau). Jusqu’à Élevé compris, le ray tracing est désactivé : les intérieurs paraissent plats et les sols ne reflètent rien. Activez-le ensuite si votre carte le supporte. Gauche et droite choisissent, Entrée applique, Espace revient. Une ligne changée ensuite le passe en Personnalisé ; les lignes fixées par une variable restent telles quelles.",
+        "look.start.picture_preset.about": "Applique au jeu l'un des quatre profils graphiques Indica : Series S, Series X, PS5 Pro ou Ultra. Gauche et droite choisissent, Entrée applique, Espace revient. Un profil réinitialise les réglages qu'il gère et laisse les autres inchangés ; toute modification ultérieure d'un de ses réglages le passe en Personnalisé. Les lignes fixées par une variable restent telles quelles.",
         "look.start.picture_preset.ask": "Appuyez sur Entrée pour appliquer ce préréglage.",
         "look.start.picture_preset.custom": "Personnalisé",
         "look.start.picture_preset.done": "Préréglage appliqué : ses lignes prennent effet au prochain démarrage.",

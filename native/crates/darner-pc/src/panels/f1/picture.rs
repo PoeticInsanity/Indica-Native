@@ -1,20 +1,21 @@
-//! Darner's F1 Picture and Screen effects rows that the base's menu did not
-//! have (the rows themselves are `super::extra::STARTS` entries, placed by
-//! `super::look::LAYOUT`): the PRESETS row, the rows that act at once
-//! (SHARPENER, TEXTURE LOD BIAS), the names of the PC's cards for the GPU row,
-//! and the rows whose feature this build does not have, shown dimmed.
+//! Indica's picture presets in F10, aligned with the first-run four: Series S
+//! (legacy `balanced`), Series X (`console`), PS5 Pro (`ps5pronative`) and
+//! Ultra (`quality`). The PRESETS row chooses one of those four; Custom is
+//! derived whenever the stored preset-owned settings do not match any of the
+//! four destination states (for example after a manual change).
 //!
-//! PRESETS (Darner's `PRESETS`, `host/menu.rs`): a preset sets the rows it
-//! names at once. Left and right show a preset, Enter applies it (as in
-//! Darner: a preset never changes the picture rows unseen); a row changed
-//! by hand afterwards makes it CUSTOM again. Darner's preset rows map onto
-//! the base's own: the console, the resolution (Series X 2560x1440 or
-//! 3840x2160, Series S 1920x1080), DLSS's mode as the upscaler's mode
-//! (DLAA as native), and texture quality as the base's texture detail. Its
-//! ray tracing and light rows are the rows other parts of the menu have for
-//! the same switches (`DARNER_MENU_RT`, `DARNER_AMBIENT`,
-//! `DARNER_AMBIENT_SPECULAR`, `DARNER_AMBIENT_AIR`), each set where there is
-//! one with that value; repainted textures is not in this build (below).
+//! A preset owns exactly the settings any of the four presets writes or resets
+//! in the Indica contract (`apps/darner/src/first_run.rs`): the 53 reset keys,
+//! the seven explicit non-reset keys (resolution, display_mode, frame_rate,
+//! reflex, motion_blur, motion_blur_limit, motion_blur_scale) and the menu
+//! console/aniso keys. Applying a preset writes every owned key to the
+//! destination's explicit value or default, so stale values from a previous
+//! preset never leak, and never touches anything else (personal CAS sharpener
+//! filter, controls/keybinds, ultrawide, unknown keys, comments and unrelated
+//! sections stay as they are).
+//!
+//! The other rows of Darner's F1 (SHARPENER, TEXTURE LOD BIAS, card names and
+//! dimmed unavailable rows) are unchanged.
 
 use std::sync::Mutex;
 
@@ -25,143 +26,243 @@ use super::menu;
 /// The PRESETS row's key, a `STARTS` entry.
 pub(super) const PRESET: &str = "picture_preset";
 
-/// The presets in the row's order (after CUSTOM), from the most frames to
-/// the best picture, as Darner's `PRESETS`: console, Series X resolution,
-/// Series S scene height, DLSS mode, ray tracing, light estimate,
-/// reflection estimate, fog cap, repainted textures, texture quality.
-#[rustfmt::skip]
-const PRESETS: &[(&str, Preset)] = &[
-    ("ultra", Preset { series_s: true, x_res: "1080to1440", s_res: "540", dlss: "performance", rt: "off", ambient: "", specular: "", air: "", painted: "", textures: "low" }),
-    ("low", Preset { series_s: true, x_res: "1080to1440", s_res: "540", dlss: "performance", rt: "off", ambient: "0.8", specular: "1", air: "1", painted: "", textures: "half" }),
-    ("medium", Preset { series_s: true, x_res: "1080to1440", s_res: "720", dlss: "quality", rt: "off", ambient: "0.8", specular: "1", air: "1", painted: "", textures: "half" }),
-    ("high", Preset { series_s: false, x_res: "1080to1440", s_res: "720", dlss: "quality", rt: "off", ambient: "0.8", specular: "1", air: "1", painted: "", textures: "medium" }),
-    ("veryhigh", Preset { series_s: false, x_res: "1440", s_res: "720", dlss: "dlaa", rt: "software", ambient: "0.8", specular: "1", air: "1", painted: "", textures: "" }),
-    ("max", Preset { series_s: false, x_res: "4k", s_res: "720", dlss: "dlaa", rt: "hardware", ambient: "0.8", specular: "1", air: "1", painted: "4", textures: "" }),
+/// The four named Indica presets, in the first-run order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NamedPreset {
+    SeriesS,
+    SeriesX,
+    Ps5Pro,
+    Ultra,
+}
+
+impl NamedPreset {
+    pub(super) const ALL: [NamedPreset; 4] =
+        [NamedPreset::SeriesS, NamedPreset::SeriesX, NamedPreset::Ps5Pro, NamedPreset::Ultra];
+
+    /// The legacy contract id stored in menu_style.ini as `picture_preset`.
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            NamedPreset::SeriesS => "balanced",
+            NamedPreset::SeriesX => "console",
+            NamedPreset::Ps5Pro => "ps5pronative",
+            NamedPreset::Ultra => "quality",
+        }
+    }
+
+    fn from_id(id: &str) -> Option<NamedPreset> {
+        NamedPreset::ALL.into_iter().find(|preset| preset.id() == id)
+    }
+
+    /// The console key this preset writes in menu_style.ini; `None` resets it.
+    fn console(self) -> Option<&'static str> {
+        match self {
+            NamedPreset::SeriesS => Some("series-s"),
+            NamedPreset::SeriesX | NamedPreset::Ps5Pro => Some("series-x"),
+            NamedPreset::Ultra => None,
+        }
+    }
+
+    /// The anisotropic filtering key this preset writes in menu_style.ini;
+    /// `None` removes it (the layer's 16x default).
+    fn aniso(self) -> Option<&'static str> {
+        match self {
+            NamedPreset::Ultra => Some("16"),
+            _ => None,
+        }
+    }
+
+    /// Explicit values of this preset, matching the legacy contract / first-run
+    /// mapping. Anything in [`OWNED_SETTINGS`] not listed here is reset to its
+    /// default (`None`).
+    fn explicit(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            NamedPreset::SeriesS => &[
+                ("upscaler", "off"),
+                ("upscaler_mode", "quality"),
+                ("upscaler_sharpening", "off"),
+                ("frame_generation", "off"),
+                ("ray_tracing", "default"),
+                ("texture_detail", "full"),
+                ("draw_distance", "100%"),
+                ("crowd_density", "100%"),
+                ("traffic_density", "100%"),
+            ],
+            NamedPreset::SeriesX => &[
+                ("upscaler", "off"),
+                ("upscaler_mode", "quality"),
+                ("upscaler_sharpening", "off"),
+                ("frame_generation", "off"),
+                ("ray_tracing", "default"),
+                ("texture_detail", "full"),
+                ("draw_distance", "100%"),
+                ("crowd_density", "100%"),
+                ("traffic_density", "100%"),
+                ("frame_rate", "default"),
+            ],
+            NamedPreset::Ps5Pro => &[
+                ("upscaler", "default"),
+                ("upscaler_mode", "native"),
+                ("dlss_preset", "default"),
+                ("upscaler_sharpening", "off"),
+                ("frame_generation", "2x"),
+                ("frame_generator", "default"),
+                ("reflex", "on"),
+                ("ray_tracing", "default"),
+                ("texture_detail", "full"),
+                ("draw_distance", "100%"),
+                ("crowd_density", "100%"),
+                ("traffic_density", "100%"),
+                ("frame_rate", "60"),
+                ("resolution", "2560x1440"),
+                ("global_illumination_quality", "high"),
+                ("bvh_quality", "ultra"),
+                ("rt_lod_light_shadows", "on"),
+                ("rt_dynamic_shadows", "on"),
+                ("reflection_quality", "high"),
+                ("mirror_quality", "high"),
+                ("shadow_alpha_shadow_quality", "high"),
+                ("directional_shadow_quality", "high"),
+                ("local_shadow_quality", "high"),
+                ("shadow_soft_shadows", "high"),
+                ("directional_screen_space_shadow_quality", "2"),
+                ("motion_blur", "default"),
+                ("motion_blur_limit", "default"),
+                ("motion_blur_scale", "1.5"),
+                ("texture_streaming_quality", "high"),
+                ("people_texture_limit", "ultra"),
+                ("people_props_texture_limit", "ultra"),
+                ("weapon_texture_limit", "high"),
+                ("texture_upgrades_a_frame", "20"),
+            ],
+            NamedPreset::Ultra => &[
+                ("upscaler", "dlss"),
+                ("upscaler_mode", "quality"),
+                ("upscaler_sharpening", "off"),
+                ("ray_reconstruction", "on"),
+                ("frame_generation", "2x"),
+                ("frame_generator", "default"),
+                ("reflex", "boost"),
+                ("ray_tracing", "hardware"),
+                ("rr_raw", "on"),
+                ("texture_detail", "full"),
+                ("draw_distance", "100%"),
+                ("crowd_density", "100%"),
+                ("traffic_density", "100%"),
+                ("display_mode", "borderless"),
+                ("resolution", "2560x1440"),
+                ("async_compute_enabled", "on"),
+                ("bvh_quality", "high"),
+                ("desired_fps", "60"),
+                ("directional_shadow_quality", "ultra"),
+                ("frame_rate", "60"),
+                ("global_illumination_quality", "ultra"),
+                ("graphics_quality_preset", "3"),
+                ("grass_lod", "4"),
+                ("hair_gpu_memory_budget", "ultra"),
+                ("lighting_quality", "medium"),
+                ("local_shadow_quality", "ultra"),
+                ("map_msaa", "on"),
+                ("people_texture_limit", "ultra"),
+                ("people_props_texture_limit", "ultra"),
+                ("pom_quality", "ultra"),
+                ("reflection_quality", "medium"),
+                ("rt_directional_shadows", "medium"),
+                ("rt_dynamic_shadows", "on"),
+                ("rt_local_shadows", "medium"),
+                ("rt_lod_light_shadows", "on"),
+                ("shadow_alpha_shadow_quality", "high"),
+                ("shadow_long_shadows", "on"),
+                ("shadow_soft_shadows", "medium"),
+                ("sharpen_intensity", "2"),
+                ("ssro_sample_count", "8"),
+                ("subsurface_scatter_quality", "high"),
+                ("texture_quality", "ultra"),
+                ("texture_streaming_quality", "medium"),
+                ("timecycle_quality", "high"),
+                ("transfer_queues_enabled", "on"),
+                ("vehicle_texture_limit", "high"),
+                ("volumetrics_lighting_quality", "ultra"),
+                ("volumetrics_quality", "ultra"),
+                ("volumetrics_raymarch_resolution_unclamped", "on"),
+                ("water_lighting_quality", "medium"),
+                ("water_quality", "ultra"),
+                ("water_reflection_ssr", "on"),
+            ],
+        }
+    }
+
+    fn setting_text(self, key: &str) -> Option<&'static str> {
+        self.explicit().iter().find(|(name, _)| *name == key).map(|(_, value)| *value)
+    }
+}
+
+/// Native settings keys owned by the four presets (the same list and order as
+/// `PRESET_OWNED_SETTINGS` in `apps/darner/src/first_run.rs`). The personal
+/// sharpener filter `upscaler_sharpener` (CAS/NIS/RCAS) is deliberately NOT
+/// here: the preset maps the contract `sharpen` field to
+/// `upscaler_sharpening = off` and leaves the personal filter untouched.
+pub(super) const OWNED_SETTINGS: &[&str] = &[
+    "upscaler",
+    "upscaler_mode",
+    "upscaler_sharpening",
+    "frame_generation",
+    "frame_generator",
+    "dlss_preset",
+    "ray_tracing",
+    "ray_reconstruction",
+    "rr_raw",
+    "texture_detail",
+    "draw_distance",
+    "crowd_density",
+    "traffic_density",
+    "async_compute_enabled",
+    "bvh_quality",
+    "desired_fps",
+    "directional_screen_space_shadow_quality",
+    "directional_shadow_quality",
+    "global_illumination_quality",
+    "graphics_quality_preset",
+    "grass_lod",
+    "hair_gpu_memory_budget",
+    "lighting_quality",
+    "local_shadow_quality",
+    "map_msaa",
+    "mirror_quality",
+    "people_props_texture_limit",
+    "people_texture_limit",
+    "pom_quality",
+    "reflection_quality",
+    "rt_directional_shadows",
+    "rt_dynamic_shadows",
+    "rt_local_shadows",
+    "rt_lod_light_shadows",
+    "shadow_alpha_shadow_quality",
+    "shadow_long_shadows",
+    "shadow_soft_shadows",
+    "sharpen_intensity",
+    "ssro_sample_count",
+    "subsurface_scatter_quality",
+    "texture_quality",
+    "texture_streaming_quality",
+    "texture_upgrades_a_frame",
+    "timecycle_quality",
+    "transfer_queues_enabled",
+    "vehicle_texture_limit",
+    "volumetrics_lighting_quality",
+    "volumetrics_quality",
+    "volumetrics_raymarch_resolution_unclamped",
+    "water_lighting_quality",
+    "water_quality",
+    "water_reflection_ssr",
+    "weapon_texture_limit",
+    "resolution",
+    "display_mode",
+    "frame_rate",
+    "reflex",
+    "motion_blur",
+    "motion_blur_limit",
+    "motion_blur_scale",
 ];
-
-/// One of Darner's presets, by its own values.
-#[derive(Clone, Copy, Debug)]
-struct Preset {
-    series_s: bool,
-    x_res: &'static str,
-    s_res: &'static str,
-    dlss: &'static str,
-    rt: &'static str,
-    ambient: &'static str,
-    specular: &'static str,
-    air: &'static str,
-    #[allow(dead_code)]
-    painted: &'static str,
-    textures: &'static str,
-}
-
-/// What a preset sets in this menu.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Set {
-    /// The console of the next start (true: Series S).
-    Console(bool),
-    /// A title or layer option, by its key, to the choice of this text
-    /// (`default`: the option's default).
-    Opt(&'static str, &'static str),
-    /// The start row whose variable this is, to this value.
-    Start(&'static str, &'static str),
-}
-
-impl Preset {
-    fn sets(&self) -> Vec<Set> {
-        let resolution = if self.series_s {
-            "1920x1080"
-        } else if self.x_res == "4k" {
-            "3840x2160"
-        } else {
-            "2560x1440"
-        };
-        // Series S: the scene's height is DLSS's mode (Darner's `S_MODES`).
-        let dlss = if self.series_s {
-            match self.s_res {
-                "540" => "performance",
-                "626" => "balanced",
-                "360" => "ultraperformance",
-                _ => "quality",
-            }
-        } else {
-            self.dlss
-        };
-        let mode = match dlss {
-            "dlaa" => "native",
-            "ultraperformance" => "ultra performance",
-            other => other,
-        };
-        // Darner's texture quality as the base's texture detail: half and
-        // medium a level down, low two, full and high as they come.
-        let detail = match self.textures {
-            "low" => "2 levels down",
-            "half" | "medium" => "1 level down",
-            _ => "default",
-        };
-        vec![
-            Set::Console(self.series_s),
-            Set::Opt("resolution", resolution),
-            Set::Opt("upscaler_mode", mode),
-            Set::Opt("texture_detail", detail),
-            Set::Start("DARNER_MENU_RT", self.rt),
-            Set::Start("DARNER_AMBIENT", self.ambient),
-            Set::Start("DARNER_AMBIENT_SPECULAR", self.specular),
-            Set::Start("DARNER_AMBIENT_AIR", self.air),
-        ]
-    }
-}
-
-/// The start row of variable `var` and the index of `value` among its
-/// values, if the menu has that row with that value.
-fn start_of(var: &str, value: &str) -> Option<(usize, usize)> {
-    let i = STARTS.iter().position(|o| o.first == Some(var))?;
-    Some((i, STARTS[i].values.iter().position(|(v, _)| *v == value)?))
-}
-
-/// Whether `set` holds now; `None` where it cannot be set here (a value
-/// the environment or the command line fixes, or no such row).
-fn holds(s: &State, set: &Set) -> Option<bool> {
-    match *set {
-        Set::Console(series_s) => (!menu::console_fixed()).then(|| menu::series_s(s) == series_s),
-        Set::Opt(key, text) => {
-            let o = s.opts.iter().position(|o| o.def.key == key)?;
-            let opt = &s.opts[o];
-            if opt.env.is_some() {
-                return None;
-            }
-            if !opt.ready {
-                return None;
-            }
-            Some(opt.wanted == super::parse(opt.def, text)?)
-        }
-        Set::Start(var, value) => {
-            let (i, at) = start_of(var, value)?;
-            (!extra::fixed(i) && super::base::ready::start(STARTS[i].key)).then(|| extra::current(s, i) == at)
-        }
-    }
-}
-
-fn apply(s: &mut State, set: &Set) {
-    if holds(s, set) != Some(false) {
-        return;
-    }
-    match *set {
-        Set::Console(_) => menu::switch_console(s),
-        Set::Opt(key, text) => {
-            if let Some(o) = s.opts.iter().position(|o| o.def.key == key)
-                && let Some(pick) = super::parse(s.opts[o].def, text)
-            {
-                menu::change(s, o, pick);
-            }
-        }
-        Set::Start(var, value) => {
-            if let Some((i, at)) = start_of(var, value) {
-                extra::set(s, i, at);
-            }
-        }
-    }
-}
 
 /// The preset shown but not applied yet (left and right on the row), by
 /// its index in the row's values.
@@ -175,21 +276,84 @@ pub(super) fn set_pending(to: Option<usize>) {
     *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = to;
 }
 
+fn opt_index(s: &State, key: &str) -> Option<usize> {
+    s.opts.iter().position(|o| o.def.key == key)
+}
+
+fn expected_pick(opt: &super::Opt, preset: NamedPreset, key: &str) -> Option<super::Pick> {
+    match preset.setting_text(key) {
+        Some(text) => super::parse(opt.def, text),
+        None => Some(None),
+    }
+}
+
+/// Whether every preset-owned setting currently matches `preset`'s destination
+/// state. Rows fixed by an environment variable are left out (their displayed
+/// value comes from the variable; the preset does not overwrite them).
+fn matches(s: &State, preset: NamedPreset) -> bool {
+    let shown = crate::settings::shown();
+    for key in OWNED_SETTINGS {
+        if let Some(o) = opt_index(s, key) {
+            let opt = &s.opts[o];
+            if !opt.ready || opt.env.is_some() {
+                continue;
+            }
+            let Some(want) = expected_pick(opt, preset, key) else { return false };
+            if opt.wanted != want {
+                return false;
+            }
+        } else if let Some(entry) = shown.iter().find(|entry| entry.def.key == *key) {
+            // Settings that are also F10 start rows (display_mode, dlss_preset,
+            // ray_tracing, ray_reconstruction, rr_raw) live in the settings
+            // engine's own list, not in `s.opts`.
+            if entry.fixed.is_some() {
+                continue;
+            }
+            let want = match preset.setting_text(key) {
+                Some(text) => match crate::settings::named(key, text) {
+                    Ok(pick) => pick,
+                    Err(_) => return false,
+                },
+                None => None,
+            };
+            if entry.pick != want {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    if !menu::console_fixed() && menu::value(s, "console").as_deref() != preset.console() {
+        return false;
+    }
+    if let Some(i) = extra::start("aniso")
+        && !extra::fixed(i)
+        && extra::current(s, i) != 0
+    {
+        return false;
+    }
+    true
+}
+
 /// The row's value (an index into its values) for start row `i`: for
-/// PRESETS the preset shown, else the one applied while all of its rows
-/// still hold (else CUSTOM); for any other row its kept value.
+/// PRESETS the preset shown (while pending), else the matching named preset
+/// derived from the stored settings, else CUSTOM (0). For any other row its
+/// kept value.
 pub(super) fn current(s: &State, i: usize) -> usize {
     if STARTS[i].key != PRESET {
         return extra::current(s, i);
     }
-    if let Some(p) = pending() {
+    if let Some(p) = pending().filter(|&p| p < STARTS[i].values.len()) {
         return p;
     }
-    let kept = extra::current(s, i);
-    let Some((_, preset)) = STARTS[i].values.get(kept).and_then(|(v, _)| PRESETS.iter().find(|(n, _)| n == v)) else {
-        return 0;
-    };
-    if preset.sets().iter().all(|set| holds(s, set) != Some(false)) { kept } else { 0 }
+    for (index, (name, _)) in STARTS[i].values.iter().enumerate().skip(1) {
+        if let Some(preset) = NamedPreset::from_id(name)
+            && matches(s, preset)
+        {
+            return index;
+        }
+    }
+    0
 }
 
 /// Whether start row `i` is PRESETS.
@@ -206,18 +370,74 @@ pub(super) fn step_preset(s: &mut State, i: usize, back: bool) {
     s.menu.note = Some(crate::panels::f1::base::core::i18n::text("look.start.picture_preset.ask").to_owned());
 }
 
+/// Applies one named preset to every owned setting and menu key. Anything not
+/// owned by the presets is left untouched.
+fn apply_named(s: &mut State, preset: NamedPreset) {
+    let shown = crate::settings::shown();
+    for &key in OWNED_SETTINGS {
+        if let Some(o) = opt_index(s, key) {
+            // A row fixed by an environment variable is left as it is, as in
+            // the menu (the variable wins anyway).
+            if !s.opts[o].ready || s.opts[o].env.is_some() {
+                continue;
+            }
+            let Some(target) = expected_pick(&s.opts[o], preset, key) else {
+                tracing::warn!("settings       menu: preset {}: {key} has no value {}", preset.id(), preset.setting_text(key).unwrap_or("default"));
+                continue;
+            };
+            if s.opts[o].wanted != target {
+                super::menu::change(s, o, target);
+            }
+        } else if let Some(entry) = shown.iter().find(|entry| entry.def.key == key) {
+            if entry.fixed.is_some() {
+                continue;
+            }
+            let target = match preset.setting_text(key) {
+                Some(text) => match crate::settings::named(key, text) {
+                    Ok(pick) => pick,
+                    Err(why) => {
+                        tracing::warn!("settings       menu: preset {}: {key}: {why}", preset.id());
+                        continue;
+                    }
+                },
+                None => None,
+            };
+            if entry.pick != target
+                && let Err(why) = crate::settings::choose(key, target)
+            {
+                tracing::warn!("settings       menu: preset {}: {key}: {why}", preset.id());
+            }
+        } else {
+            tracing::warn!("settings       menu: preset {}: setting {key} is unknown", preset.id());
+        }
+    }
+    if !menu::console_fixed() {
+        let want = preset.console();
+        if menu::value(s, "console").as_deref() != want {
+            menu::set_value(s, "console", want);
+        }
+    }
+    if let Some(i) = extra::start("aniso")
+        && !extra::fixed(i)
+    {
+        let want = preset.aniso();
+        if menu::value(s, "aniso").as_deref() != want {
+            menu::set_value(s, "aniso", want);
+        }
+    }
+    super::renew(s);
+    tracing::info!("settings       menu: preset {} applied", preset.id());
+}
+
 /// Enter on PRESETS: the preset shown is applied (CUSTOM: nothing changes).
 pub(super) fn apply_preset(s: &mut State, i: usize, at: usize) {
     set_pending(None);
     let Some(&(name, _)) = STARTS[i].values.get(at) else { return };
     extra::set(s, i, at);
-    let Some((_, preset)) = PRESETS.iter().find(|(n, _)| *n == name) else {
+    let Some(preset) = NamedPreset::from_id(name) else {
         return;
     };
-    for set in preset.sets() {
-        apply(s, &set);
-    }
-    tracing::info!("settings       menu: preset {name} applied");
+    apply_named(s, preset);
     s.menu.note = Some(crate::panels::f1::base::core::i18n::text("look.start.picture_preset.done").to_owned());
 }
 

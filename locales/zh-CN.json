@@ -878,7 +878,7 @@
         "look.start.record_side.about": "以最高优先级运行游戏的渲染与录制线程。在部分电脑上可提升帧率，但在复杂场景可能抢占音频线程时间导致爆音。默认关闭。重启后生效。",
         "look.start.perf_overlay.about": "启动时的性能叠加层状态：关闭、仅 FPS、紧凑或完整。游戏中按 F9 在仅 FPS、紧凑、完整和关闭之间切换。",
         "look.start.perf_overlay.label": "启动时的性能面板 (F9)",
-        "look.start.picture_preset.about": "一次设置分辨率、主机、DLSS、光线追踪和光照：从超级性能（帧数最多）到最高画质（画面最好）。“高”及以下的预设会关闭光线追踪：室内会显得平淡，地面没有反射。显卡性能足够时，可在之后手动开启。左右选择，Enter 应用，空格返回。之后手动改过的行会变为自定义；由变量固定的行保持不变。",
+        "look.start.picture_preset.about": "将游戏设为 Indica 的四个图形预设之一：Series S、Series X、PS5 Pro 或 Ultra。左右选择，Enter 应用，空格返回。预设会重置其拥有的设置并保留无关设置；之后改动预设的设置会变为自定义。由变量固定的行保持不变。",
         "look.start.picture_preset.ask": "按 Enter 应用此预设。",
         "look.start.picture_preset.custom": "自定义",
         "look.start.picture_preset.done": "预设已应用：其设置的行在下次启动时生效。",

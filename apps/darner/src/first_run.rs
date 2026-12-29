@@ -94,9 +94,11 @@ pub(crate) fn unsupported_fields(preset: PresetId) -> &'static [&'static str] {
     }
 }
 
-/// Native settings keys that belong to the four presets and take part in the
-/// legacy `rest: default` reset when another preset is chosen.
-const PRESET_RESET_SETTINGS: &[&str] = &[
+/// Native settings keys owned by the four presets: every key any preset sets
+/// explicitly or that the legacy `rest: default` contract resets. A plan writes
+/// the destination value for all of them, so stale values from a previous
+/// preset never leak; keys outside this list are never touched.
+const PRESET_OWNED_SETTINGS: &[&str] = &[
     "upscaler",
     "upscaler_mode",
     "upscaler_sharpening",
@@ -150,11 +152,6 @@ const PRESET_RESET_SETTINGS: &[&str] = &[
     "water_quality",
     "water_reflection_ssr",
     "weapon_texture_limit",
-];
-
-/// Options that the presets write explicitly but legacy does not reset through
-/// `rest: default` (outside rows, display rows, or title effect rows).
-const PRESET_NON_RESET_SETTINGS: &[&str] = &[
     "resolution",
     "display_mode",
     "frame_rate",
@@ -563,9 +560,10 @@ impl FirstRunModel {
             ..PlannedChanges::default()
         };
         if let Some(preset) = self.preset {
-            for key in PRESET_RESET_SETTINGS {
+            for key in PRESET_OWNED_SETTINGS {
                 out.settings.insert((*key).to_owned(), DEFAULT_VALUE.to_owned());
             }
+            out.menu.insert("console".into(), None);
             out.menu.insert("aniso".into(), None);
             overlay_explicit(preset, &mut out.settings, &mut out.menu);
             out.unsupported.extend_from_slice(unsupported_fields(preset));
@@ -1103,21 +1101,24 @@ mod tests {
             assert_eq!(plan.settings.get("ray_reconstruction").map(String::as_str), Some("default"));
             assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("default"));
             assert_eq!(plan.menu.get("aniso"), Some(&None));
-            // Outside display/reflex rows are not reset.
-            assert!(!plan.settings.contains_key("resolution"));
-            assert!(!plan.settings.contains_key("display_mode"));
-            assert!(!plan.settings.contains_key("reflex"));
-            assert!(!plan.settings.contains_key("frame_rate") || preset == SeriesX);
+            // Every preset-owned setting, including the former non-reset rows,
+            // gets a destination value so nothing from a previous preset leaks.
+            for (key, value) in [
+                ("resolution", "default"),
+                ("display_mode", "default"),
+                ("frame_rate", "default"),
+                ("reflex", "default"),
+                ("motion_blur", "default"),
+                ("motion_blur_limit", "default"),
+                ("motion_blur_scale", "default"),
+            ] {
+                assert_eq!(plan.settings.get(key).map(String::as_str), Some(value), "{preset:?} {key}");
+            }
             assert!(plan.unsupported.contains(&"frame_rate_cap"));
-            // No title_settings values on Series S (rest resets them to default);
-            // Series X clears the title frame rate to default too.
+            // No title_settings values on Series S or Series X (all reset to default).
             assert_eq!(plan.settings.get("global_illumination_quality").map(String::as_str), Some("default"));
             assert_eq!(plan.settings.get("bvh_quality").map(String::as_str), Some("default"));
-            if preset == SeriesX {
-                assert_eq!(plan.settings.get("frame_rate").map(String::as_str), Some("default"));
-            } else {
-                assert!(!plan.settings.contains_key("frame_rate"));
-            }
+            assert_eq!(plan.settings.get("frame_rate").map(String::as_str), Some("default"));
         }
     }
 
@@ -1162,7 +1163,7 @@ mod tests {
         ] {
             assert_eq!(s.get(k).map(String::as_str), Some(v), "{k}");
         }
-        assert!(!s.contains_key("display_mode"), "PS5 Pro has no display override");
+        assert_eq!(s.get("display_mode").map(String::as_str), Some("default"), "PS5 Pro resets display_mode to default");
         assert!(!s.contains_key("anisotropic_filtering"));
         let unsupported = plan.unsupported.join(" | ");
         assert!(unsupported.contains("render_scale=99"), "{unsupported}");
@@ -1178,7 +1179,8 @@ mod tests {
         let s = &plan.settings;
         assert_eq!(model.derived(), Some(Ultra));
         assert!(model.raw_shown(), "Ultra's raw reflections are on");
-        assert!(!plan.menu.contains_key("console"), "Ultra leaves the console as it is");
+        assert_eq!(plan.menu.get("console"), Some(&None), "Ultra resets console to default/auto");
+        assert_eq!(plan.menu.get("aniso"), Some(&Some("16".into())));
         assert_eq!(s.get("upscaler").map(String::as_str), Some("dlss"));
         assert_eq!(s.get("upscaler_mode").map(String::as_str), Some("quality"));
         assert_eq!(s.get("upscaler_sharpening").map(String::as_str), Some("off"), "legacy sharpen default 0 -> native off, not native default 0.2");
@@ -1574,43 +1576,9 @@ mod tests {
         }
     }
 
-    /// Values outside a preset's plan that must survive from the existing file.
-    fn expected_preserved(preset: PresetId) -> Vec<(&'static str, &'static str)> {
-        let mut common = vec![("mystery_picture_key", "keep"), ("unknown_untested_key", "keep"), ("bind_a", "x"), ("bind_b", "y")];
-        match preset {
-            SeriesS => {
-                common.extend([
-                    ("resolution", "3840x2160"),
-                    ("display_mode", "windowed"),
-                    ("frame_rate", "30"),
-                    ("reflex", "off"),
-                    ("motion_blur", "on"),
-                    ("motion_blur_limit", "16"),
-                    ("motion_blur_scale", "1"),
-                ]);
-            }
-            SeriesX => {
-                common.extend([
-                    ("resolution", "3840x2160"),
-                    ("display_mode", "windowed"),
-                    ("reflex", "off"),
-                    ("motion_blur", "on"),
-                    ("motion_blur_limit", "16"),
-                    ("motion_blur_scale", "1"),
-                ]);
-            }
-            Ps5Pro => {
-                common.extend([("display_mode", "windowed")]);
-            }
-            Ultra => {
-                common.extend([
-                    ("motion_blur", "on"),
-                    ("motion_blur_limit", "16"),
-                    ("motion_blur_scale", "1"),
-                ]);
-            }
-        }
-        common
+    /// Values outside the preset-owned set that must survive from the existing file.
+    fn expected_preserved(_preset: PresetId) -> Vec<(&'static str, &'static str)> {
+        vec![("mystery_picture_key", "keep"), ("unknown_untested_key", "keep"), ("bind_a", "x"), ("bind_b", "y")]
     }
 
     fn part_files(dir: &Path) -> usize {
@@ -1677,7 +1645,7 @@ mod tests {
         let menu = std::fs::read_to_string(&f.menu).unwrap();
         assert!(menu.contains("aniso = 16"));
         assert!(menu.contains("language = en"));
-        assert!(menu.contains("console = series-s"), "Ultra leaves console as it is");
+        assert!(!menu.lines().any(|l| l.trim_start().starts_with("console =")), "Ultra resets the previous console request");
         assert!(menu.contains("ultrawide = enabled"), "ultrawide settings untouched");
         assert!(menu.contains("my_key = keep"), "unknown menu key untouched");
         assert!(is_complete(&f.roots));
@@ -1760,11 +1728,11 @@ mod tests {
                 }
             }
             let expected_console = match preset {
-                SeriesS => "series-s",
-                SeriesX | Ps5Pro => "series-x",
-                Ultra => "series-x", // unchanged from the existing file
+                SeriesS => Some("series-s"),
+                SeriesX | Ps5Pro => Some("series-x"),
+                Ultra => None,
             };
-            assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some(expected_console), "{preset:?}");
+            assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), expected_console, "{preset:?}");
             assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso").as_deref(), if preset == Ultra { Some("16") } else { None }, "{preset:?}");
             for preserved in ["language = en", "ultrawide = enabled", "unknown_menu_key = keep"] {
                 assert!(menu.lines().any(|l| l.trim() == preserved), "{preset:?}: missing preserved menu line {preserved}:\n{menu}");
@@ -1805,16 +1773,31 @@ mod tests {
             assert_eq!(darner_hle::settings::menu_value(&f.settings, "picture_preset"), None, "{preset:?}: never writes F10 picture_preset");
             match preset {
                 SeriesS => {
-                    for k in ["resolution", "display_mode", "frame_rate", "reflex", "motion_blur"] {
-                        assert_eq!(darner_hle::settings::layer_value(&f.settings, k), None, "{preset:?} {k} untouched on fresh file");
+                    for k in [
+                        "resolution",
+                        "display_mode",
+                        "frame_rate",
+                        "reflex",
+                        "motion_blur",
+                        "motion_blur_limit",
+                        "motion_blur_scale",
+                    ] {
+                        assert_eq!(darner_hle::settings::layer_value(&f.settings, k).as_deref(), Some("default"), "{preset:?} {k} destination default");
                     }
                     assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-s"));
                     assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso"), None);
                 }
                 SeriesX => {
-                    assert_eq!(darner_hle::settings::layer_value(&f.settings, "frame_rate").as_deref(), Some("default"));
-                    for k in ["resolution", "display_mode", "reflex", "motion_blur"] {
-                        assert_eq!(darner_hle::settings::layer_value(&f.settings, k), None, "{preset:?} {k} untouched on fresh file");
+                    for k in [
+                        "resolution",
+                        "display_mode",
+                        "frame_rate",
+                        "reflex",
+                        "motion_blur",
+                        "motion_blur_limit",
+                        "motion_blur_scale",
+                    ] {
+                        assert_eq!(darner_hle::settings::layer_value(&f.settings, k).as_deref(), Some("default"), "{preset:?} {k} destination default");
                     }
                     assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-x"));
                     assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso"), None);
@@ -1822,6 +1805,7 @@ mod tests {
                 Ps5Pro => {
                     for (k, v) in [
                         ("resolution", "2560x1440"),
+                        ("display_mode", "default"),
                         ("frame_rate", "60"),
                         ("reflex", "on"),
                         ("motion_blur", "default"),
@@ -1834,7 +1818,6 @@ mod tests {
                     ] {
                         assert_eq!(darner_hle::settings::layer_value(&f.settings, k).as_deref(), Some(v), "{preset:?} {k}");
                     }
-                    assert_eq!(darner_hle::settings::layer_value(&f.settings, "display_mode"), None, "PS5 Pro has no display override");
                     assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-x"));
                     assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso"), None);
                 }
@@ -1844,6 +1827,9 @@ mod tests {
                         ("display_mode", "borderless"),
                         ("frame_rate", "60"),
                         ("reflex", "boost"),
+                        ("motion_blur", "default"),
+                        ("motion_blur_limit", "default"),
+                        ("motion_blur_scale", "default"),
                         ("frame_generator", "default"),
                         ("dlss_preset", "default"),
                         ("ray_reconstruction", "on"),
@@ -1854,7 +1840,7 @@ mod tests {
                         assert_eq!(darner_hle::settings::layer_value(&f.settings, k).as_deref(), Some(v), "{preset:?} {k}");
                     }
                     assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso").as_deref(), Some("16"));
-                    assert_eq!(darner_hle::settings::menu_value(&f.settings, "console"), None, "Ultra leaves existing console untouched (fresh: none)");
+                    assert_eq!(darner_hle::settings::menu_value(&f.settings, "console"), None, "Ultra resets console to default/auto");
                 }
             }
             assert_eq!(part_files(f.settings.parent().unwrap()), 0);
@@ -1863,7 +1849,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_between_prior_presets_applies_the_destination_and_documents_non_reset_carryover() {
+    fn all_twelve_ordered_switches_reset_owned_fields_and_protect_unrelated_settings() {
         fn apply(f: &Fixture, existing: Option<&str>, preset: PresetId) -> String {
             let existing = existing.map(str::to_owned);
             let mut model = FirstRunModel::new(existing.as_deref(), &env_none);
@@ -1871,91 +1857,85 @@ mod tests {
             apply_choices(&model, &f.settings, &f.menu, &env_none, &f.roots, &ctx(f, "Sample Title")).unwrap();
             std::fs::read_to_string(&f.settings).unwrap()
         }
-        let check_explicit = |f: &Fixture, preset: PresetId| {
-            for (key, value) in expected_explicit(preset) {
-                assert_eq!(darner_hle::settings::layer_value(&f.settings, key).as_deref(), Some(value), "{preset:?} {key}");
-            }
-            assert_eq!(darner_hle::settings::layer_value(&f.settings, "upscaler_sharpening").as_deref(), Some("off"), "{preset:?}");
+        let canonical = |preset: PresetId, key: &str| -> &'static str {
+            expected_explicit(preset).iter().find(|(k, _)| *k == key).map(|(_, v)| *v).unwrap_or("default")
         };
-        // balanced -> quality
-        let f = fixture("switch-balanced-quality", Some(ALPHA2_STYLE_SETTINGS), Some(ALPHA2_STYLE_MENU));
-        let after = apply(&f, Some(ALPHA2_STYLE_SETTINGS), SeriesS);
-        apply(&f, Some(&after), Ultra);
-        check_explicit(&f, Ultra);
-        assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso").as_deref(), Some("16"));
-        assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-s"), "limitation: Ultra leaves prior stored console request untouched (no preset record in settings.ini)");
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("on"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("on"));
-        assert!(std::fs::read_to_string(&f.settings).unwrap().contains("mystery_picture_key = keep"));
-        let _ = std::fs::remove_dir_all(&f.dir);
+        for source in PresetId::ALL {
+            for dest in PresetId::ALL {
+                if source == dest {
+                    continue;
+                }
+                let f = fixture(
+                    &format!("switch-{}-{}", source.legacy_id(), dest.legacy_id()),
+                    Some(ALPHA2_STYLE_SETTINGS),
+                    Some(ALPHA2_STYLE_MENU),
+                );
+                let after = apply(&f, Some(ALPHA2_STYLE_SETTINGS), source);
+                let check = |preset: PresetId, what: &str| {
+                    for &key in super::PRESET_OWNED_SETTINGS {
+                        assert_eq!(
+                            darner_hle::settings::layer_value(&f.settings, key).as_deref(),
+                            Some(canonical(preset, key)),
+                            "{what} {preset:?} {key}: owned setting must be destination expected"
+                        );
+                    }
+                    let console = match preset {
+                        SeriesS => Some("series-s"),
+                        SeriesX | Ps5Pro => Some("series-x"),
+                        Ultra => None,
+                    };
+                    assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), console, "{what} {preset:?}: console");
+                    assert_eq!(
+                        darner_hle::settings::menu_value(&f.settings, "aniso").as_deref(),
+                        if preset == Ultra { Some("16") } else { None },
+                        "{what} {preset:?}: aniso"
+                    );
+                    // Unrelated settings and menu keys survive every switch.
+                    let settings = std::fs::read_to_string(&f.settings).unwrap();
+                    let menu = std::fs::read_to_string(&f.menu).unwrap();
+                    assert!(settings.starts_with('\u{feff}') && settings.contains("\r\n"), "{what} {preset:?}: BOM/CRLF preserved");
+                    assert!(settings.contains("; Alpha 2 user settings\r\n"), "{what} {preset:?}: comment preserved");
+                    for line in ["mystery_picture_key = keep", "unknown_untested_key = keep", "bind_a = x", "bind_b = y"] {
+                        assert!(settings.contains(line), "{what} {preset:?}: missing preserved {line}");
+                    }
+                    for line in ["language = en", "ultrawide = enabled", "unknown_menu_key = keep"] {
+                        assert!(menu.lines().any(|l| l.trim() == line), "{what} {preset:?}: missing preserved menu line {line}");
+                    }
+                };
+                check(source, "source");
+                apply(&f, Some(&after), dest);
+                check(dest, "destination");
+                // The stale values named by the user never survive a switch to
+                // a destination that does not own them.
+                if dest != SeriesS {
+                    assert_ne!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-s"), "{source:?}->{dest:?}: stale console series-s");
+                }
+                if dest != Ps5Pro && dest != Ultra {
+                    assert_ne!(darner_hle::settings::layer_value(&f.settings, "resolution").as_deref(), Some("2560x1440"), "{source:?}->{dest:?}: stale resolution 2560x1440");
+                }
+                if dest != Ps5Pro {
+                    assert_ne!(darner_hle::settings::layer_value(&f.settings, "motion_blur_scale").as_deref(), Some("1.5"), "{source:?}->{dest:?}: stale motion_blur_scale 1.5");
+                }
+                if dest != Ultra {
+                    assert_ne!(darner_hle::settings::layer_value(&f.settings, "reflex").as_deref(), Some("boost"), "{source:?}->{dest:?}: stale reflex boost");
+                }
+                assert_eq!(darner_hle::settings::layer_value(&f.settings, "upscaler_sharpening").as_deref(), Some("off"), "{source:?}->{dest:?}: sharpen off");
+                let _ = std::fs::remove_dir_all(&f.dir);
+            }
+        }
 
-        // quality -> balanced
-        let f = fixture("switch-quality-balanced", Some(ALPHA2_STYLE_SETTINGS), Some(ALPHA2_STYLE_MENU));
-        let after = apply(&f, Some(ALPHA2_STYLE_SETTINGS), Ultra);
-        apply(&f, Some(&after), SeriesS);
-        check_explicit(&f, SeriesS);
-        assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-s"));
-        assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso"), None);
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("default"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("default"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "texture_quality").as_deref(), Some("default"));
-        // Non-reset settings written by Ultra are not reset by the legacy
-        // `rest: default` rows; native settings.ini has no preset record to apply
-        // legacy Left() carryover cleanup (documented limitation).
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "resolution").as_deref(), Some("2560x1440"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "frame_rate").as_deref(), Some("60"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "reflex").as_deref(), Some("boost"));
-        let _ = std::fs::remove_dir_all(&f.dir);
-
-        // ps5pronative -> console
-        let f = fixture("switch-ps5-console", Some(ALPHA2_STYLE_SETTINGS), Some(ALPHA2_STYLE_MENU));
-        let after = apply(&f, Some(ALPHA2_STYLE_SETTINGS), Ps5Pro);
-        apply(&f, Some(&after), SeriesX);
-        check_explicit(&f, SeriesX);
-        assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-x"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "frame_rate").as_deref(), Some("default"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("default"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("default"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "resolution").as_deref(), Some("2560x1440"), "limitation: non-reset resolution from PS5 Pro stays");
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "motion_blur_scale").as_deref(), Some("1.5"), "limitation: non-reset motion_blur_scale from PS5 Pro stays");
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "motion_blur").as_deref(), Some("default"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "motion_blur_limit").as_deref(), Some("default"));
-        let _ = std::fs::remove_dir_all(&f.dir);
-
-        // console -> ps5pronative
-        let f = fixture("switch-console-ps5", Some(ALPHA2_STYLE_SETTINGS), Some(ALPHA2_STYLE_MENU));
-        let after = apply(&f, Some(ALPHA2_STYLE_SETTINGS), SeriesX);
-        apply(&f, Some(&after), Ps5Pro);
-        check_explicit(&f, Ps5Pro);
-        assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-x"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "resolution").as_deref(), Some("2560x1440"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "motion_blur_scale").as_deref(), Some("1.5"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "frame_rate").as_deref(), Some("60"));
-        let _ = std::fs::remove_dir_all(&f.dir);
-
-        // ps5pronative -> quality
-        let f = fixture("switch-ps5-quality", Some(ALPHA2_STYLE_SETTINGS), Some(ALPHA2_STYLE_MENU));
-        let after = apply(&f, Some(ALPHA2_STYLE_SETTINGS), Ps5Pro);
-        apply(&f, Some(&after), Ultra);
-        check_explicit(&f, Ultra);
-        assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso").as_deref(), Some("16"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "motion_blur_scale").as_deref(), Some("1.5"), "limitation: non-reset motion_blur_scale from PS5 Pro stays");
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("on"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("on"));
-        let _ = std::fs::remove_dir_all(&f.dir);
-
-        // quality -> ps5pronative
-        let f = fixture("switch-quality-ps5", Some(ALPHA2_STYLE_SETTINGS), Some(ALPHA2_STYLE_MENU));
-        let after = apply(&f, Some(ALPHA2_STYLE_SETTINGS), Ultra);
-        apply(&f, Some(&after), Ps5Pro);
-        check_explicit(&f, Ps5Pro);
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("default"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("default"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "texture_quality").as_deref(), Some("default"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "async_compute_enabled").as_deref(), Some("default"));
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "motion_blur_scale").as_deref(), Some("1.5"));
-        assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso"), None);
-        let _ = std::fs::remove_dir_all(&f.dir);
+        // Personal CAS sharpener filter is not preset-owned: it stays `cas`
+        // while the contract `sharpen` field (`upscaler_sharpening`) becomes off.
+        let personal = "[picture]\nupscaler_sharpener = cas\nupscaler_sharpening = 0.2\nnotes_key = keep\n";
+        for preset in PresetId::ALL {
+            let f = fixture(&format!("personal-cas-{}", preset.legacy_id()), Some(personal), Some("settings_keep = 1\n"));
+            apply(&f, Some(personal), preset);
+            assert_eq!(darner_hle::settings::layer_value(&f.settings, "upscaler_sharpener").as_deref(), Some("cas"), "{preset:?}: personal CAS kept");
+            assert_eq!(darner_hle::settings::layer_value(&f.settings, "upscaler_sharpening").as_deref(), Some("off"), "{preset:?}: preset sharpen off");
+            assert_eq!(darner_hle::settings::layer_value(&f.settings, "notes_key").as_deref(), Some("keep"), "{preset:?}: unrelated key kept");
+            assert_eq!(darner_hle::settings::menu_value(&f.settings, "settings_keep").as_deref(), Some("1"), "{preset:?}: unrelated menu key kept");
+            let _ = std::fs::remove_dir_all(&f.dir);
+        }
     }
 
     #[test]
@@ -2053,7 +2033,7 @@ mod tests {
             assert_eq!(darner_hle::settings::layer_value(&f.settings, key).as_deref(), Some(value), "Ultra {key}");
         }
         assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso").as_deref(), Some("16"));
-        assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-x"));
+        assert_eq!(darner_hle::settings::menu_value(&f.settings, "console"), None, "Ultra resets console to default/auto");
         assert!(existing_raw_on(Some(&std::fs::read_to_string(&f.settings).unwrap()), &env_none));
         assert!(is_complete(&f.roots));
         assert_eq!(part_files(f.settings.parent().unwrap()), 0);
@@ -2140,7 +2120,7 @@ mod tests {
             assert_eq!(darner_hle::settings::layer_value(&ultra.settings, key).as_deref(), Some(value), "Ultra {key} after fit");
         }
         assert_eq!(darner_hle::settings::menu_value(&ultra.settings, "aniso").as_deref(), Some("16"));
-        assert_eq!(darner_hle::settings::menu_value(&ultra.settings, "console").as_deref(), Some("series-x"));
+        assert_eq!(darner_hle::settings::menu_value(&ultra.settings, "console"), None, "Ultra resets console to default/auto");
         assert_eq!(darner_hle::settings::menu_value(&ultra.settings, "resolution_fitted").as_deref(), Some("1"));
 
         // Existing explicit 4K Alpha 2 settings with no preset: the explicit resolution is kept.

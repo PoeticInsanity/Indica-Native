@@ -202,16 +202,16 @@ const VIBRATION_STRENGTHS: &[(&str, &str)] = &[
 /// The step keys' steps: 5 % (the default) first.
 const STRENGTH_STEPS: &[(&str, &str)] = &[("5", "5%"), ("1", "1%"), ("2", "2%"), ("10", "10%"), ("20", "20%"), ("25", "25%")];
 
-/// Darner's PRESETS row (`super::picture`): CUSTOM, then from the most
-/// frames to the best picture.
+/// Indica's PRESETS row (`super::picture`): the derived Custom state, then the
+/// first-run four in their order (Series S, Series X, PS5 Pro, Ultra=quality).
+/// The stored ids are the legacy contract ids, so the mapping stays aligned
+/// with `apps/darner/src/first_run.rs`.
 const PICTURE_PRESETS: &[(&str, &str)] = &[
     ("custom", "look.start.picture_preset.custom"),
-    ("ultra", "look.start.picture_preset.ultra"),
-    ("low", "look.start.picture_preset.low"),
-    ("medium", "look.start.picture_preset.medium"),
-    ("high", "look.start.picture_preset.high"),
-    ("veryhigh", "look.start.picture_preset.veryhigh"),
-    ("max", "look.start.picture_preset.max"),
+    ("balanced", "firstrun.preset.seriess"),
+    ("console", "firstrun.preset.seriesx"),
+    ("ps5pronative", "firstrun.preset.ps5pro"),
+    ("quality", "firstrun.preset.ultra"),
 ];
 
 /// Darner's TEXTURE LOD BIAS values (`crate::panels::f1::base::gpu::mip_bias`): off (the

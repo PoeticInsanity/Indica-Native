@@ -874,7 +874,7 @@
         "look.start.record_side.about": "Executa as threads de renderização do jogo com prioridade máxima. Pode aumentar o FPS em alguns PCs, mas em cenas pesadas pode causar estalos no áudio. Padrão: Desligado. Requer reiniciar.",
         "look.start.perf_overlay.about": "Estado da sobreposição de desempenho ao iniciar: desligado, somente FPS, compacto ou completo. F9 alterna somente FPS, compacto, completo e desligado durante o jogo.",
         "look.start.perf_overlay.label": "Painel ao iniciar (F9)",
-        "look.start.picture_preset.about": "Ajusta de uma vez resolução, console, DLSS, Ray Tracing e iluminação: de Ultra desempenho (mais FPS) até Máx. (melhor visual). Até Alta, o Ray Tracing fica desligado (interiores ficam menos realistas e o chão não reflete). Esquerda/Direita escolhe, Enter aplica, Espaço volta.",
+        "look.start.picture_preset.about": "Define o jogo com uma das quatro predefinições gráficas da Indica: Series S, Series X, PS5 Pro ou Ultra. Esquerda e direita escolhem, Enter aplica, Espaço volta. A predefinição restaura as configurações que controla e mantém as demais; alterar depois uma configuração dela a torna Personalizada.",
         "look.start.picture_preset.ask": "Pressione Enter para aplicar esta predefinição.",
         "look.start.picture_preset.custom": "Personalizada",
         "look.start.picture_preset.done": "Predefinição aplicada: as mudanças valem após reiniciar.",
