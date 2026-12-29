@@ -864,13 +864,17 @@ impl Drop for PresenceTestGuard {
 }
 
 #[test]
-fn presence_ui_row_persists_toggles_dormant_and_re_enables_with_fake() {
+fn presence_ui_row_persists_toggles_builtin_custom_and_re_enables_with_fake() {
     let _menu_guard = MENU_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _presence_guard = PresenceTestGuard::isolate();
     let folder = std::env::temp_dir().join(format!("indica-presence-ui-menu-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("menu_style.ini"), "language = en\n").unwrap();
+    // Absent key exercises the compiled build default: Off on public builds, On on personal
+    // builds. Pin explicit Off on a personal test build so the toggle sequence starts Off.
+    let personal = crate::presence::default_opt_in_enabled();
+    let initial_menu = if personal { "language = en\ndiscord_presence = off\n" } else { "language = en\n" };
+    std::fs::write(folder.join("menu_style.ini"), initial_menu).unwrap();
     let file = folder.join("settings.ini");
     crate::settings::load(file.clone());
     load(file.clone());
@@ -924,7 +928,9 @@ fn presence_ui_row_persists_toggles_dormant_and_re_enables_with_fake() {
     assert!(first.help_title.eq_ignore_ascii_case(&localized("look.presence.label")), "{:?}", first.help_title);
     assert!(first.help_text.contains(&localized("look.presence.about")), "{:?}", first.help_text);
     assert!(first.notes.iter().any(|note| note == &localized("look.presence.note.off")), "{:?}", first.notes);
-    assert!(!kept().contains("discord_presence ="), "default writes no opt-in key: {}", kept());
+    if !personal {
+        assert!(!kept().contains("discord_presence ="), "public default writes no opt-in key: {}", kept());
+    }
     assert_eq!(fake.lock().unwrap().connects, 0, "default off never creates a transport/worker");
     save_preview("presence-off-2560.png", output[0], output[1], false);
     save_preview("presence-off-dock-1280.png", 1280, 720, true);
@@ -935,39 +941,57 @@ fn presence_ui_row_persists_toggles_dormant_and_re_enables_with_fake() {
     look::act_on(state().as_mut().unwrap(), UP);
     assert!(snapshot().selected, "Up returns to the presence row");
 
-    // Enter toggles On; no app ID is configured -> persisted on, dormant, honest missing-ID
-    // note, and zero transport/worker/factory calls.
+    // Enter toggles On: with no custom app ID, the built-in Grand Theft Auto VI Discord app
+    // ID is used. It persists on, starts the real process-wide controller through the fake
+    // transport, and sends only the minimal In game + elapsed-time activity.
     look::act_on(state().as_mut().unwrap(), CONFIRM);
-    let missing = probe();
-    assert_eq!(missing.values, (2, 1));
-    assert_eq!(missing.value, localized("menu.choice.on"));
+    let builtin = probe();
+    assert_eq!(builtin.values, (2, 1));
+    assert_eq!(builtin.value, localized("menu.choice.on"));
     assert!(kept().contains("discord_presence = on"), "{}", kept());
-    assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some(localized("look.presence.note.missing_id").as_str()));
-    assert!(missing.notes.iter().any(|note| note == &localized("look.presence.note.missing_id")), "{:?}", missing.notes);
-    assert_eq!(fake.lock().unwrap().connects, 0, "missing ID stays dormant: no transport");
-    assert!(fake.lock().unwrap().activities.is_empty());
-    save_preview("presence-on-missing-id-2560.png", output[0], output[1], false);
-    save_preview("presence-on-missing-id-dock-1280.png", 1280, 720, true);
+    assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some(localized("look.presence.note.started").as_str()));
+    assert!(builtin.notes.iter().any(|note| note == &localized("look.presence.note.configured")), "{:?}", builtin.notes);
+    assert!(wait_presence_log(&fake, |log| log.activities.len() == 1), "fake transport received built-in-ID activity");
+    {
+        let log = fake.lock().unwrap();
+        assert_eq!(log.connects, 1);
+        assert_eq!(log.connect_ids, vec![crate::presence::GTA_VI_APP_ID.to_owned()], "built-in GTA VI app ID handshake");
+        assert!(log.activities[0].contains("\"details\":\"In game\"") && log.activities[0].contains("\"timestamps\":{\"start\":"));
+        assert!(!log.activities[0].contains("assets") && !log.activities[0].contains("state") && !log.activities[0].contains("buttons"));
+    }
+    save_preview("presence-on-builtin-2560.png", output[0], output[1], false);
+    save_preview("presence-on-builtin-dock-1280.png", 1280, 720, true);
 
-    // Enter again turns it Off, persists off, and does not attempt a transport.
+    // Enter again turns it Off, persists off, clears once, and sends nothing more.
     look::act_on(state().as_mut().unwrap(), CONFIRM);
     let off = probe();
     assert_eq!(off.values, (2, 0));
     assert_eq!(off.value, localized("menu.choice.off"));
     assert!(kept().contains("discord_presence = off"), "{}", kept());
     assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some(localized("look.presence.note.off").as_str()));
-    assert_eq!(fake.lock().unwrap().connects, 0);
+    assert!(wait_presence_log(&fake, |log| log.clears == 1), "Off stops/clears once");
+    assert_eq!(fake.lock().unwrap().activities.len(), 1, "stopped session sends nothing more");
 
-    // Right/Left also toggle the two-state row and persist the same key.
+    // Right/Left also toggle the two-state row and persist the same key. Right re-enables a
+    // fresh worker/transport after the stop (controller reset); Left turns it off again.
     look::act_on(state().as_mut().unwrap(), RIGHT);
     assert!(kept().contains("discord_presence = on"), "{}", kept());
     assert_eq!(probe().values, (2, 1));
+    assert!(wait_presence_log(&fake, |log| log.activities.len() == 2), "right re-enables after stop");
+    {
+        let log = fake.lock().unwrap();
+        assert_eq!(log.connects, 2);
+        assert_eq!(log.connect_ids, vec![crate::presence::GTA_VI_APP_ID.to_owned(); 2]);
+        assert_eq!(log.clears, 1);
+    }
     look::act_on(state().as_mut().unwrap(), LEFT);
     assert!(kept().contains("discord_presence = off"), "{}", kept());
     assert_eq!(probe().values, (2, 0));
-    assert_eq!(fake.lock().unwrap().connects, 0);
+    assert!(wait_presence_log(&fake, |log| log.clears == 2), "left turns it off and clears once");
+    assert_eq!(fake.lock().unwrap().activities.len(), 2);
 
-    // Invalid app ID: On is persisted but stays dormant with the invalid-ID note and no transport.
+    // Invalid custom override: On is persisted but stays dormant with the invalid-ID note;
+    // no fallback to the built-in ID and no new transport/worker.
     menu::set_value(state().as_mut().unwrap(), "discord_app_id", Some("bad"));
     look::act_on(state().as_mut().unwrap(), CONFIRM);
     let invalid = probe();
@@ -975,13 +999,17 @@ fn presence_ui_row_persists_toggles_dormant_and_re_enables_with_fake() {
     assert!(kept().contains("discord_presence = on") && kept().contains("discord_app_id = bad"), "{}", kept());
     assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some(localized("look.presence.note.invalid_id").as_str()));
     assert!(invalid.notes.iter().any(|note| note == &localized("look.presence.note.invalid_id")), "{:?}", invalid.notes);
-    assert_eq!(fake.lock().unwrap().connects, 0, "invalid ID stays dormant: no transport");
+    {
+        let log = fake.lock().unwrap();
+        assert_eq!((log.connects, log.activities.len(), log.clears), (2, 2, 2), "invalid custom ID stays dormant: no fallback/transport");
+    }
+    save_preview("presence-on-invalid-custom-2560.png", output[0], output[1], false);
     look::act_on(state().as_mut().unwrap(), CONFIRM);
     assert!(kept().contains("discord_presence = off"), "{}", kept());
+    assert_eq!(fake.lock().unwrap().clears, 2, "no active session to clear for invalid override");
 
-    // Valid custom app ID + fake transport: On starts the real process-wide controller via
-    // the reset/re-enable-safe API, waits for the fake activity, Off stops/clears, and On
-    // again re-enables a fresh worker/transport after the stop (controller reset).
+    // Valid custom 17-20 digit override: On starts a fresh worker using the custom app ID
+    // (not the built-in ID); Off clears once.
     let custom_id = "1585909274608013455";
     menu::set_value(state().as_mut().unwrap(), "discord_app_id", Some(custom_id));
     look::act_on(state().as_mut().unwrap(), CONFIRM);
@@ -990,35 +1018,21 @@ fn presence_ui_row_persists_toggles_dormant_and_re_enables_with_fake() {
     assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some(localized("look.presence.note.started").as_str()));
     assert!(configured.notes.iter().any(|note| note == &localized("look.presence.note.configured")), "{:?}", configured.notes);
     assert!(kept().contains("discord_presence = on"), "{}", kept());
-    assert!(wait_presence_log(&fake, |log| log.activities.len() == 1), "fake transport received presence activity");
+    assert!(wait_presence_log(&fake, |log| log.activities.len() == 3), "fake transport received custom-ID activity");
     {
         let log = fake.lock().unwrap();
-        assert_eq!(log.connects, 1);
-        assert!(log.activities[0].contains("\"details\":\"In game\"") && log.activities[0].contains("\"timestamps\":{\"start\":"));
-        assert!(!log.activities[0].contains("assets") && !log.activities[0].contains("state"));
+        assert_eq!(log.connects, 3);
+        assert_eq!(log.connect_ids.last().map(String::as_str), Some(custom_id), "valid custom override wins over built-in");
+        assert!(log.activities[2].contains("\"details\":\"In game\"") && log.activities[2].contains("\"timestamps\":{\"start\":"));
+        assert!(!log.activities[2].contains("assets") && !log.activities[2].contains("state"));
+        assert_eq!(log.clears, 2);
     }
-    save_preview("presence-on-configured-2560.png", output[0], output[1], false);
-    save_preview("presence-on-configured-dock-1280.png", 1280, 720, true);
-
+    save_preview("presence-on-custom-2560.png", output[0], output[1], false);
     look::act_on(state().as_mut().unwrap(), CONFIRM);
     assert!(kept().contains("discord_presence = off"), "{}", kept());
     assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some(localized("look.presence.note.off").as_str()));
-    assert!(wait_presence_log(&fake, |log| log.clears == 1), "Off stops/clears once");
-    assert_eq!(fake.lock().unwrap().activities.len(), 1, "stopped session sends nothing more");
-
-    look::act_on(state().as_mut().unwrap(), CONFIRM);
-    assert!(kept().contains("discord_presence = on"), "{}", kept());
-    assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some(localized("look.presence.note.started").as_str()));
-    assert!(wait_presence_log(&fake, |log| log.activities.len() == 2), "re-enable after stop starts a fresh worker/transport");
-    {
-        let log = fake.lock().unwrap();
-        assert!(log.connects >= 2, "fresh worker/transport connected after reset");
-        assert_eq!(log.clears, 1, "only the previous clean stop cleared");
-    }
-    // Leave the temp menu cleanly off and closed.
-    look::act_on(state().as_mut().unwrap(), CONFIRM);
-    assert!(wait_presence_log(&fake, |log| log.clears == 2));
-    assert!(kept().contains("discord_presence = off"), "{}", kept());
+    assert!(wait_presence_log(&fake, |log| log.clears == 3), "custom session clears once");
+    assert_eq!(fake.lock().unwrap().activities.len(), 3);
     assert!(!press(TOGGLE) && !menu_open());
     drop(_presence_guard);
     drop(_menu_guard);
@@ -1066,16 +1080,30 @@ fn presence_locales_are_complete_and_keep_save_keys() {
             assert!(!value.is_empty(), "{tag}: empty {key}");
             assert!(!value.contains('?') && !value.contains('\u{FFFD}'), "{tag}: corrupted {key}: {value}");
             let lower = value.to_lowercase();
-            assert!(!lower.contains("darner") && !lower.contains("grand theft"), "{tag}: branded {key}: {value}");
+            assert!(!lower.contains("darner"), "{tag}: Darner branded {key}: {value}");
         }
         let about = found["look.presence.about"].to_lowercase();
-        for phrase in ["discord_app_id", "indica_discord_app_id", "in game"] {
+        for phrase in ["discord_app_id", "indica_discord_app_id", "in game", "grand theft auto vi"] {
             assert!(about.contains(phrase), "{tag}: about missing {phrase:?}: {}", found["look.presence.about"]);
+        }
+        assert!(found["look.presence.note.configured"].contains("GTA VI"), "{tag}: configured note must name the built-in GTA VI ID");
+        let missing = found["look.presence.note.missing_id"].to_lowercase();
+        for phrase in ["discord_app_id", "indica_discord_app_id"] {
+            assert!(missing.contains(phrase), "{tag}: missing-ID note lost {phrase:?}");
         }
         assert!(found["look.presence.note.invalid_id"].contains("17-20"), "{tag}: invalid-ID note lost digit count");
         if tag == "en" {
             let about = &found["look.presence.about"];
-            for phrase in ["off by default", "No official app ID is bundled", "Only In game and elapsed time are sent", "no game title or private data"] {
+            for phrase in [
+                "built-in Grand Theft Auto VI Discord app ID",
+                "Personal builds default On",
+                "public builds default Off",
+                "Only In game and elapsed time are sent",
+                "no character, account, state or other private data",
+                "with no helper process",
+                "Live Discord compatibility has not been verified.",
+                "clears when turned off or when the game exits",
+            ] {
                 assert!(about.contains(phrase), "English about missing {phrase:?}: {about}");
             }
         } else {

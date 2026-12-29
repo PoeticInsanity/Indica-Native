@@ -196,8 +196,9 @@ pub(super) enum Item {
     /// Darner's MOUSE AND KEYBOARD: `enabled` in `controls.ini`, at once.
     Mnk,
     /// Optional local Discord Rich Presence (`crate::presence`): on/off in `menu_style.ini`,
-    /// applied at once through the reset/re-enable-safe presence controller. Off by default;
-    /// needs a manually configured custom app ID and bundles no official app ID.
+    /// applied at once through the reset/re-enable-safe presence controller. Uses the built-in
+    /// Grand Theft Auto VI app ID unless a valid custom override is configured; personal builds
+    /// default On, public builds default Off.
     Presence,
     /// One of Darner's KEY BINDINGS: a control of `mouse::CONTROLS`; Enter,
     /// then a key or mouse button puts it on it.
@@ -2165,14 +2166,20 @@ fn set_mnk(s: &mut State, on: bool) {
     }
 }
 
-/// The persisted Discord Rich Presence opt-in (`menu_style.ini` `discord_presence`), off by
-/// default. Parsed like the presence resolver (trimmed, case-insensitive, inline `#`/`;`
-/// comments ignored) so F10 and startup agree on the same key/file.
+/// The Discord Rich Presence opt-in the F10 row shows: a persisted `discord_presence` value
+/// (`menu_style.ini`) if present, otherwise the compiled build default (`On` only for the
+/// deliberately marked personal build, `Off` for public builds). Parsed like the presence
+/// resolver (trimmed, case-insensitive, inline `#`/`;` comments ignored); an invalid persisted
+/// value shows `Off` (never enables). Explicit `off` always shows `Off` even on personal builds.
+fn presence_setting_from(value: Option<&str>, default_on: bool) -> bool {
+    match value.map(|text| text.split(['#', ';']).next().unwrap_or("").trim()) {
+        Some(value) => matches!(value.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"),
+        None => default_on,
+    }
+}
+
 fn presence_setting(s: &State) -> bool {
-    menu::value(s, crate::presence::OPT_IN_KEY).is_some_and(|text| {
-        let value = text.split(['#', ';']).next().unwrap_or("").trim();
-        matches!(value.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
-    })
+    presence_setting_from(menu::value(s, crate::presence::OPT_IN_KEY).as_deref(), crate::presence::default_opt_in_enabled())
 }
 
 /// Localized note key for the outcome of an explicit F10 enable attempt.
@@ -2203,10 +2210,11 @@ fn presence_status_note(path: &std::path::Path) -> String {
 
 /// Discord Rich Presence set from the F10 row: persists `discord_presence = on/off` in
 /// `menu_style.ini` through `menu::set_value` (atomic write via the existing menu path) and
-/// applies at once. On calls the reset/re-enable-safe `presence::enable`; missing/invalid
-/// app IDs stay dormant without a transport/thread and the note says why. Off calls
-/// `presence::opt_out` (clears/stops) and stays off at later starts. Only explicit user row
-/// changes call these; nothing runs per frame.
+/// applies at once. On calls the reset/re-enable-safe `presence::enable` (built-in GTA VI app
+/// ID unless a valid custom override is configured; invalid overrides stay dormant without a
+/// transport/thread and the note says why). Off calls `presence::opt_out` (clears/stops) and
+/// stays off at later starts, including over the personal-build On default. Only explicit
+/// user row changes call these; nothing runs per frame.
 fn set_presence(s: &mut State, on: bool) {
     if on == presence_setting(s) {
         return;
@@ -4696,6 +4704,27 @@ pub(super) fn presence_ui_probe(s: &mut State) -> PresenceUiProbe {
 #[cfg(test)]
 mod presence_tests {
     use super::*;
+
+    #[test]
+    fn presence_row_default_display_follows_build_policy_and_explicit_choice() {
+        // Public default OFF; personal default ON only when no persisted value selects one.
+        assert!(!presence_setting_from(None, false));
+        assert!(presence_setting_from(None, true));
+        // Explicit On/Off values always win over the personal default.
+        for on in ["on", "ON", "1", "true", "Yes", "on # note"] {
+            assert!(presence_setting_from(Some(on), false), "{on}");
+            assert!(presence_setting_from(Some(on), true), "{on}");
+        }
+        for off in ["off", "OFF", "0", "false", "No", " off # note"] {
+            assert!(!presence_setting_from(Some(off), false), "{off}");
+            assert!(!presence_setting_from(Some(off), true), "{off}");
+        }
+        // Invalid persisted values (including empty) never enable and never fall through to
+        // the personal default.
+        for bad in ["", "   ", "# comment", "maybe", "2", "enabled", "off on"] {
+            assert!(!presence_setting_from(Some(bad), true), "{bad}");
+        }
+    }
 
     #[test]
     fn presence_outcomes_map_to_explicit_localized_notes() {
