@@ -10,7 +10,8 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::f1::i18n;
-use super::page::{ACCENT, How, Page, QUIET, TEXT};
+use super::page::{How, Page};
+use super::theme::{IND_ACCENT_HOVER, IND_BRASS, IND_INK, IND_MUTED, IND_SURFACE};
 use super::waiting;
 
 /// How often it is looked how far it is.
@@ -95,10 +96,12 @@ fn page(says: Says) -> Page {
     let mut page = Page::wide(SIZE_OF[0]);
     page.more(SIZE_OF[1]);
     page.covers = 1.0;
-    page.fill([0.0, 0.0], [0.3, SIZE_OF[1]], ACCENT);
-    page.words([MARGIN, 0.8], [ROOM, 1.8], i18n::text(if says.builds { "building.build" } else { "building.load" }), How::of(TEXT).em(1.25).bold());
-    page.words([MARGIN, 2.7], [ROOM, 2.7], i18n::text("building.why"), How::of(QUIET).em(0.92).wrap());
-    page.words([MARGIN, 5.5], [ROOM, 1.4], i18n::format("building.done", &[&says.done]), How::of(TEXT));
+    // Purple Haze notice: dark IND_SURFACE ground, #C77DFF accent bar, brassy heading, muted why and ink count.
+    page.fill([0.0, 0.0], [SIZE_OF[0], SIZE_OF[1]], IND_SURFACE);
+    page.fill([0.0, 0.0], [0.3, SIZE_OF[1]], IND_ACCENT_HOVER);
+    page.words([MARGIN, 0.8], [ROOM, 1.8], i18n::text(if says.builds { "building.build" } else { "building.load" }), How::of(IND_BRASS).em(1.25).bold());
+    page.words([MARGIN, 2.7], [ROOM, 2.7], i18n::text("building.why"), How::of(IND_MUTED).em(0.92).wrap());
+    page.words([MARGIN, 5.5], [ROOM, 1.4], i18n::format("building.done", &[&says.done]), How::of(IND_INK));
     page
 }
 
@@ -220,6 +223,64 @@ mod tests {
                 let rgb: Vec<u8> = texels.iter().flat_map(|t| [(t >> 16) as u8, (t >> 8) as u8, *t as u8]).collect();
                 std::fs::write(format!("{path}.{builds}"), [format!("P6 {w} {h} 255\n").as_bytes(), &rgb].concat()).unwrap();
             }
+        }
+    }
+
+    #[test]
+    fn building_notice_uses_purple_haze_tokens_without_legacy_pink_or_ground() {
+        use super::super::page::{Colour, Mark};
+        fn contrast(a: Colour, b: Colour) -> f64 {
+            let lum = |c: Colour| {
+                let ch = |v: u8| {
+                    let v = f64::from(v) / 255.0;
+                    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+                };
+                0.2126 * ch(c[0]) + 0.7152 * ch(c[1]) + 0.0722 * ch(c[2])
+            };
+            let (la, lb) = (lum(a), lum(b));
+            (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+        }
+        for builds in [true, false] {
+            let page = page(Says { builds, done: 312 });
+            let boxes: Vec<Colour> = page.marks.iter().filter_map(|m| if let Mark::Box { colour, .. } = m { Some(*colour) } else { None }).collect();
+            assert_eq!(boxes[0], IND_SURFACE, "full page ground is IND_SURFACE");
+            assert!(boxes.contains(&IND_ACCENT_HOVER), "violet #C77DFF accent bar");
+            assert!(!boxes.contains(&crate::panels::page::ACCENT), "legacy pink accent removed");
+            assert!(!boxes.contains(&crate::panels::page::GROUND), "legacy ground not used");
+            let inks: Vec<Colour> = page.marks.iter().filter_map(|m| if let Mark::Words { how, .. } = m { Some(how.colour) } else { None }).collect();
+            assert_eq!(inks, [IND_BRASS, IND_MUTED, IND_INK], "brassy heading, muted why, ink count");
+            for ink in inks {
+                assert!(contrast(ink, IND_SURFACE) >= 4.5, "{ink:?} on IND_SURFACE");
+            }
+            let text = page.text().join("|");
+            assert!(text.contains("312") && !text.contains("building."), "{text}");
+            let (_, texels) = super::super::paint::paint(&page, 24.0).unwrap();
+            let part = |t: u32| [(t >> 16 & 255) as u8, (t >> 8 & 255) as u8, (t & 255) as u8];
+            assert!(texels.iter().any(|&t| t >> 24 == 255 && part(t) == IND_SURFACE), "painted IND_SURFACE ground");
+            assert!(texels.iter().any(|&t| t >> 24 == 255 && part(t) == IND_ACCENT_HOVER), "painted violet accent bar");
+            assert!(!texels.iter().any(|&t| part(t) == crate::panels::page::ACCENT || part(t) == crate::panels::page::GROUND), "no legacy pink/ground texels");
+        }
+    }
+
+    #[test]
+    fn preview_building_notice() {
+        let Some(out) = std::env::var_os("OVERLAY_PREVIEW_OUT").map(std::path::PathBuf::from) else { return };
+        std::fs::create_dir_all(&out).unwrap();
+        // 28 em tall text -> 840x208; synthetic neutral background shows the rounded page and edge.
+        let em = 28.0;
+        let background = [48u8, 42, 58];
+        for (builds, name) in [(true, "building-build.png"), (false, "building-load.png")] {
+            let page = page(Says { builds, done: 312 });
+            let ([w, h], texels) = super::super::paint::paint(&page, em).unwrap();
+            let rgb: Vec<u8> = texels
+                .iter()
+                .flat_map(|t| {
+                    let alpha = t >> 24;
+                    let over = |bg: u8, c: u32| (u32::from(bg) * (255 - alpha) / 255 + c).min(255) as u8;
+                    [over(background[0], t >> 16 & 255), over(background[1], t >> 8 & 255), over(background[2], t & 255)]
+                })
+                .collect();
+            std::fs::write(out.join(name), crate::render::pictures::png([w, h], &rgb)).unwrap();
         }
     }
 }
