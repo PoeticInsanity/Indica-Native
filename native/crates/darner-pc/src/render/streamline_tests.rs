@@ -294,3 +294,37 @@ fn without_it_nothing_is_wanted_of_it_and_nothing_changes() {
     retire("a test");
     assert!(!is_over());
 }
+
+#[test]
+fn streamline_uses_the_same_shared_stock_and_isolated_folder_as_the_offer() {
+    let root = std::env::temp_dir().join(format!("hustler-streamline-sdk-agree-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let bin = root.join("downloads").join(r"nvidia-sdk\Streamline\bin\x64");
+    std::fs::create_dir_all(&bin).unwrap();
+    for file in [
+        "sl.interposer.dll",
+        "sl.common.dll",
+        "sl.dlss.dll",
+        "sl.dlss_g.dll",
+        "sl.reflex.dll",
+        "sl.pcl.dll",
+        "nvngx_dlss.dll",
+        "nvngx_dlssg.dll",
+        "nvngx_dlssd.dll",
+    ] {
+        std::fs::write(bin.join(file), b"x").unwrap();
+    }
+    let paths = darner_core::paths::SdkPaths {
+        downloads: root.join("downloads"),
+        native_runtime: root.join("runtime").join("native"),
+        runtime_parent: root.join("runtime"),
+        outer_install: None,
+        stock_root: Some(root.join("local").join("darner")),
+        named_dlss: None,
+        named_streamline: None,
+        named_fsr: None,
+        named_xess: None,
+    };
+    assert_eq!(files(&paths.streamline_folders(), |_| true), Ok(bin));
+    let _ = std::fs::remove_dir_all(&root);
+}
