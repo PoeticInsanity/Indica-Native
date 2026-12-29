@@ -342,6 +342,9 @@ fn overlay_explicit(preset: PresetId, settings: &mut BTreeMap<String, String>, m
         PresetId::Ultra => {
             set(settings, "upscaler", "dlss");
             set(settings, "upscaler_mode", "quality");
+            // The legacy contract's `sharpen` default is 0 (off); Native's
+            // `upscaler_sharpening` layer default is 0.2, so write off explicitly.
+            set(settings, "upscaler_sharpening", "off");
             set(settings, "ray_reconstruction", "on");
             set(settings, "frame_generation", "2x");
             set(settings, "frame_generator", DEFAULT_VALUE);
@@ -1178,6 +1181,7 @@ mod tests {
         assert!(!plan.menu.contains_key("console"), "Ultra leaves the console as it is");
         assert_eq!(s.get("upscaler").map(String::as_str), Some("dlss"));
         assert_eq!(s.get("upscaler_mode").map(String::as_str), Some("quality"));
+        assert_eq!(s.get("upscaler_sharpening").map(String::as_str), Some("off"), "legacy sharpen default 0 -> native off, not native default 0.2");
         assert_eq!(s.get("ray_reconstruction").map(String::as_str), Some("on"));
         assert_eq!(s.get("rr_raw").map(String::as_str), Some("on"));
         assert_eq!(s.get("frame_generation").map(String::as_str), Some("2x"));
@@ -1415,7 +1419,7 @@ mod tests {
         "display_mode = windowed\r\n",
         "frame_rate = 30\r\n",
         "motion_blur = on\r\n",
-        "motion_blur_limit = 0.5\r\n",
+        "motion_blur_limit = 16\r\n",
         "motion_blur_scale = 1\r\n",
         "texture_detail = full\r\n",
         "draw_distance = 100%\r\n",
@@ -1514,6 +1518,9 @@ mod tests {
             Ultra => vec![
                 ("upscaler", "dlss"),
                 ("upscaler_mode", "quality"),
+                // Legacy graphics contract `sharpen` default is 0 (off); Native's
+                // `upscaler_sharpening` layer default would otherwise be 0.2.
+                ("upscaler_sharpening", "off"),
                 ("ray_reconstruction", "on"),
                 ("rr_raw", "on"),
                 ("frame_generation", "2x"),
@@ -1578,7 +1585,7 @@ mod tests {
                     ("frame_rate", "30"),
                     ("reflex", "off"),
                     ("motion_blur", "on"),
-                    ("motion_blur_limit", "0.5"),
+                    ("motion_blur_limit", "16"),
                     ("motion_blur_scale", "1"),
                 ]);
             }
@@ -1588,7 +1595,7 @@ mod tests {
                     ("display_mode", "windowed"),
                     ("reflex", "off"),
                     ("motion_blur", "on"),
-                    ("motion_blur_limit", "0.5"),
+                    ("motion_blur_limit", "16"),
                     ("motion_blur_scale", "1"),
                 ]);
             }
@@ -1598,7 +1605,7 @@ mod tests {
             Ultra => {
                 common.extend([
                     ("motion_blur", "on"),
-                    ("motion_blur_limit", "0.5"),
+                    ("motion_blur_limit", "16"),
                     ("motion_blur_scale", "1"),
                 ]);
             }
@@ -1768,6 +1775,230 @@ mod tests {
             assert_eq!(std::fs::read_dir(&f.desktop).unwrap().count(), 0, "{preset:?}: no shortcut created");
             let _ = std::fs::remove_dir_all(&f.dir);
         }
+    }
+
+    #[test]
+    fn fresh_all_four_presets_store_the_original_contract_values() {
+        for (index, preset) in PresetId::ALL.into_iter().enumerate() {
+            let f = fixture(&format!("fresh-{}", preset.legacy_id()), None, None);
+            let mut model = FirstRunModel::new(None, &env_none);
+            assert_eq!(
+                crate::preload_ui::activate_option(&mut model, crate::preload_draw::OptionsPart::Preset(index)),
+                crate::preload_ui::OptionAction::Changed,
+                "{preset:?}: preload_ui activation"
+            );
+            assert_eq!(model.preset, Some(preset));
+            let plan = model.plan();
+            let report = apply_choices(&model, &f.settings, &f.menu, &env_none, &f.roots, &ctx(&f, "Sample Title")).unwrap();
+            assert!(report.settings_changed && report.menu_changed, "{preset:?}");
+            assert!(is_complete(&f.roots));
+            for (key, value) in expected_explicit(preset) {
+                assert_eq!(darner_hle::settings::layer_value(&f.settings, key).as_deref(), Some(value), "{preset:?} {key}");
+            }
+            assert_eq!(darner_hle::settings::layer_value(&f.settings, "upscaler_sharpening").as_deref(), Some("off"), "{preset:?}: legacy sharpen default 0");
+            let expected_unsupported: Vec<&str> = match preset {
+                SeriesS | SeriesX => vec!["frame_rate_cap"],
+                Ps5Pro => vec!["frame_rate_cap", "frame_generation_auto", "frame_generation_multiplier (folded into frame_generation=2x)", "render_scale=99"],
+                Ultra => vec!["frame_rate_cap", "frame_generation_multiplier (folded into frame_generation=2x)", "rt_tuning=raw", "rr_raw_shadows=both", "full_reflections=on", "picture_preset (F10 id/name collision)"],
+            };
+            assert_eq!(plan.unsupported, expected_unsupported, "{preset:?} unsupported disclosure");
+            assert_eq!(darner_hle::settings::menu_value(&f.settings, "picture_preset"), None, "{preset:?}: never writes F10 picture_preset");
+            match preset {
+                SeriesS => {
+                    for k in ["resolution", "display_mode", "frame_rate", "reflex", "motion_blur"] {
+                        assert_eq!(darner_hle::settings::layer_value(&f.settings, k), None, "{preset:?} {k} untouched on fresh file");
+                    }
+                    assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-s"));
+                    assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso"), None);
+                }
+                SeriesX => {
+                    assert_eq!(darner_hle::settings::layer_value(&f.settings, "frame_rate").as_deref(), Some("default"));
+                    for k in ["resolution", "display_mode", "reflex", "motion_blur"] {
+                        assert_eq!(darner_hle::settings::layer_value(&f.settings, k), None, "{preset:?} {k} untouched on fresh file");
+                    }
+                    assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-x"));
+                    assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso"), None);
+                }
+                Ps5Pro => {
+                    for (k, v) in [
+                        ("resolution", "2560x1440"),
+                        ("frame_rate", "60"),
+                        ("reflex", "on"),
+                        ("motion_blur", "default"),
+                        ("motion_blur_limit", "default"),
+                        ("motion_blur_scale", "1.5"),
+                        ("frame_generator", "default"),
+                        ("dlss_preset", "default"),
+                        ("upscaler", "default"),
+                        ("ray_tracing", "default"),
+                    ] {
+                        assert_eq!(darner_hle::settings::layer_value(&f.settings, k).as_deref(), Some(v), "{preset:?} {k}");
+                    }
+                    assert_eq!(darner_hle::settings::layer_value(&f.settings, "display_mode"), None, "PS5 Pro has no display override");
+                    assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-x"));
+                    assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso"), None);
+                }
+                Ultra => {
+                    for (k, v) in [
+                        ("resolution", "2560x1440"),
+                        ("display_mode", "borderless"),
+                        ("frame_rate", "60"),
+                        ("reflex", "boost"),
+                        ("frame_generator", "default"),
+                        ("dlss_preset", "default"),
+                        ("ray_reconstruction", "on"),
+                        ("rr_raw", "on"),
+                        ("ray_tracing", "hardware"),
+                        ("texture_quality", "ultra"),
+                    ] {
+                        assert_eq!(darner_hle::settings::layer_value(&f.settings, k).as_deref(), Some(v), "{preset:?} {k}");
+                    }
+                    assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso").as_deref(), Some("16"));
+                    assert_eq!(darner_hle::settings::menu_value(&f.settings, "console"), None, "Ultra leaves existing console untouched (fresh: none)");
+                }
+            }
+            assert_eq!(part_files(f.settings.parent().unwrap()), 0);
+            let _ = std::fs::remove_dir_all(&f.dir);
+        }
+    }
+
+    #[test]
+    fn switching_between_prior_presets_applies_the_destination_and_documents_non_reset_carryover() {
+        fn apply(f: &Fixture, existing: Option<&str>, preset: PresetId) -> String {
+            let existing = existing.map(str::to_owned);
+            let mut model = FirstRunModel::new(existing.as_deref(), &env_none);
+            model.set_preset(Some(preset));
+            apply_choices(&model, &f.settings, &f.menu, &env_none, &f.roots, &ctx(f, "Sample Title")).unwrap();
+            std::fs::read_to_string(&f.settings).unwrap()
+        }
+        let check_explicit = |f: &Fixture, preset: PresetId| {
+            for (key, value) in expected_explicit(preset) {
+                assert_eq!(darner_hle::settings::layer_value(&f.settings, key).as_deref(), Some(value), "{preset:?} {key}");
+            }
+            assert_eq!(darner_hle::settings::layer_value(&f.settings, "upscaler_sharpening").as_deref(), Some("off"), "{preset:?}");
+        };
+        // balanced -> quality
+        let f = fixture("switch-balanced-quality", Some(ALPHA2_STYLE_SETTINGS), Some(ALPHA2_STYLE_MENU));
+        let after = apply(&f, Some(ALPHA2_STYLE_SETTINGS), SeriesS);
+        apply(&f, Some(&after), Ultra);
+        check_explicit(&f, Ultra);
+        assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso").as_deref(), Some("16"));
+        assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-s"), "limitation: Ultra leaves prior stored console request untouched (no preset record in settings.ini)");
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("on"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("on"));
+        assert!(std::fs::read_to_string(&f.settings).unwrap().contains("mystery_picture_key = keep"));
+        let _ = std::fs::remove_dir_all(&f.dir);
+
+        // quality -> balanced
+        let f = fixture("switch-quality-balanced", Some(ALPHA2_STYLE_SETTINGS), Some(ALPHA2_STYLE_MENU));
+        let after = apply(&f, Some(ALPHA2_STYLE_SETTINGS), Ultra);
+        apply(&f, Some(&after), SeriesS);
+        check_explicit(&f, SeriesS);
+        assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-s"));
+        assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso"), None);
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("default"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("default"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "texture_quality").as_deref(), Some("default"));
+        // Non-reset settings written by Ultra are not reset by the legacy
+        // `rest: default` rows; native settings.ini has no preset record to apply
+        // legacy Left() carryover cleanup (documented limitation).
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "resolution").as_deref(), Some("2560x1440"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "frame_rate").as_deref(), Some("60"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "reflex").as_deref(), Some("boost"));
+        let _ = std::fs::remove_dir_all(&f.dir);
+
+        // ps5pronative -> console
+        let f = fixture("switch-ps5-console", Some(ALPHA2_STYLE_SETTINGS), Some(ALPHA2_STYLE_MENU));
+        let after = apply(&f, Some(ALPHA2_STYLE_SETTINGS), Ps5Pro);
+        apply(&f, Some(&after), SeriesX);
+        check_explicit(&f, SeriesX);
+        assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-x"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "frame_rate").as_deref(), Some("default"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("default"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("default"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "resolution").as_deref(), Some("2560x1440"), "limitation: non-reset resolution from PS5 Pro stays");
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "motion_blur_scale").as_deref(), Some("1.5"), "limitation: non-reset motion_blur_scale from PS5 Pro stays");
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "motion_blur").as_deref(), Some("default"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "motion_blur_limit").as_deref(), Some("default"));
+        let _ = std::fs::remove_dir_all(&f.dir);
+
+        // console -> ps5pronative
+        let f = fixture("switch-console-ps5", Some(ALPHA2_STYLE_SETTINGS), Some(ALPHA2_STYLE_MENU));
+        let after = apply(&f, Some(ALPHA2_STYLE_SETTINGS), SeriesX);
+        apply(&f, Some(&after), Ps5Pro);
+        check_explicit(&f, Ps5Pro);
+        assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-x"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "resolution").as_deref(), Some("2560x1440"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "motion_blur_scale").as_deref(), Some("1.5"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "frame_rate").as_deref(), Some("60"));
+        let _ = std::fs::remove_dir_all(&f.dir);
+
+        // ps5pronative -> quality
+        let f = fixture("switch-ps5-quality", Some(ALPHA2_STYLE_SETTINGS), Some(ALPHA2_STYLE_MENU));
+        let after = apply(&f, Some(ALPHA2_STYLE_SETTINGS), Ps5Pro);
+        apply(&f, Some(&after), Ultra);
+        check_explicit(&f, Ultra);
+        assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso").as_deref(), Some("16"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "motion_blur_scale").as_deref(), Some("1.5"), "limitation: non-reset motion_blur_scale from PS5 Pro stays");
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("on"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("on"));
+        let _ = std::fs::remove_dir_all(&f.dir);
+
+        // quality -> ps5pronative
+        let f = fixture("switch-quality-ps5", Some(ALPHA2_STYLE_SETTINGS), Some(ALPHA2_STYLE_MENU));
+        let after = apply(&f, Some(ALPHA2_STYLE_SETTINGS), Ultra);
+        apply(&f, Some(&after), Ps5Pro);
+        check_explicit(&f, Ps5Pro);
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("default"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("default"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "texture_quality").as_deref(), Some("default"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "async_compute_enabled").as_deref(), Some("default"));
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "motion_blur_scale").as_deref(), Some("1.5"));
+        assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso"), None);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn existing_raw_rr_overrides_are_reset_by_non_ultra_presets_and_ultra_sets_both_on() {
+        for (tag, existing) in [
+            ("rr-on-raw-off", "[picture]\nray_reconstruction = on\nrr_raw = off\n"),
+            ("rr-off-raw-on", "[picture]\nray_reconstruction = off\nrr_raw = on\n"),
+        ] {
+            for preset in PresetId::ALL {
+                let f = fixture(&format!("{tag}-{}", preset.legacy_id()), Some(existing), Some(ALPHA2_STYLE_MENU));
+                let mut model = FirstRunModel::new(Some(existing), &env_none);
+                model.set_preset(Some(preset));
+                assert_eq!(model.raw_shown(), preset == Ultra, "{tag} {preset:?}");
+                apply_choices(&model, &f.settings, &f.menu, &env_none, &f.roots, &ctx(&f, "Sample Title")).unwrap();
+                let text = std::fs::read_to_string(&f.settings).unwrap();
+                if preset == Ultra {
+                    assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("on"), "{tag} Ultra");
+                    assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("on"), "{tag} Ultra");
+                    assert!(existing_raw_on(Some(text.as_str()), &env_none), "{tag} Ultra raw opt-in");
+                } else {
+                    assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("default"), "{tag} {preset:?}");
+                    assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("default"), "{tag} {preset:?}");
+                    assert!(!existing_raw_on(Some(text.as_str()), &env_none), "{tag} {preset:?} raw reset");
+                }
+                let _ = std::fs::remove_dir_all(&f.dir);
+            }
+        }
+        // Ultra selected, then Raw toggled off by hand: derived Custom, RR stays on.
+        let existing = "[picture]\nray_reconstruction = off\nrr_raw = on\n";
+        let f = fixture("raw-override-ultra-toggle", Some(existing), Some(ALPHA2_STYLE_MENU));
+        let mut model = FirstRunModel::new(Some(existing), &env_none);
+        assert!(model.raw_shown(), "existing Raw opt-in checked");
+        model.set_preset(Some(Ultra));
+        assert!(model.raw_shown(), "Ultra raw on");
+        assert!(model.toggle_raw(), "Raw override off");
+        assert_eq!(model.derived(), None, "Custom after manual Raw change");
+        assert!(!model.raw_shown());
+        apply_choices(&model, &f.settings, &f.menu, &env_none, &f.roots, &ctx(&f, "Sample Title")).unwrap();
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("on"), "Raw toggle never changes RR");
+        assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("off"));
+        let final_text = std::fs::read_to_string(&f.settings).unwrap();
+        assert!(!existing_raw_on(Some(final_text.as_str()), &env_none));
+        let _ = std::fs::remove_dir_all(&f.dir);
     }
 
     #[test]
