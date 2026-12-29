@@ -144,8 +144,19 @@ impl KeroseneGate {
 }
 
 /// Production gate status: no IO and no plugin load; always honest unavailable.
+/// `DARNER_NO_MODS=1` is an absolute opt-out and wins over any future verified allowlist.
 pub fn production_kerosene_gate() -> KeroseneGate {
-    production_gate_for(KEROSENE_ID, crate::title::BUILD, &production_allowlist())
+    production_gate_with_opt_out(KEROSENE_ID, crate::title::BUILD, &production_allowlist(), production_no_mods())
+}
+
+/// Gate with explicit opt-out, used by production and synthetic tests. A `no_mods`
+/// opt-out returns `Unavailable("DARNER_NO_MODS=1 opt-out")` before allowlist checks,
+/// so status/menu/runtime never claim Kerosene available while opted out.
+pub fn production_gate_with_opt_out(id: &str, current_build: &str, allowlist: &[AllowlistEntry], no_mods: bool) -> KeroseneGate {
+    if no_mods {
+        return KeroseneGate::unavailable("DARNER_NO_MODS=1 opt-out");
+    }
+    production_gate_for(id, current_build, allowlist)
 }
 
 pub fn production_gate_for(id: &str, current_build: &str, allowlist: &[AllowlistEntry]) -> KeroseneGate {
@@ -249,6 +260,8 @@ pub fn resolve_trainer_runtime(preference: TrainerPreference, gate: &KeroseneGat
 }
 
 static ACTIVE_TRAINER: AtomicU8 = AtomicU8::new(1); // N3 production safe default: Native
+#[cfg(test)]
+pub(crate) static TEST_ACTIVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static KEROSENE_MENU_KEY: AtomicU8 = AtomicU8::new(DEFAULT_KEROSENE_MENU_KEY);
 static KEROSENE_UI_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -274,11 +287,24 @@ pub fn kerosene_menu_key() -> u8 {
 }
 
 pub fn set_kerosene_menu_key(vk: u8) {
+    let vk = if allowed_kerosene_menu_key(vk) { vk } else { DEFAULT_KEROSENE_MENU_KEY };
     KEROSENE_MENU_KEY.store(vk, Ordering::Relaxed);
 }
 
+/// Keys that must never be taken as the Kerosene menu key: W/S (TrueKeys primary
+/// movement/throttle) and native/conflict keys F1/F2/F3/F7/F9/F10/F11. F4 stays
+/// allowed as the preserved default (when Kerosene is active it is routed to the
+/// Kerosene menu once; Alt+F4 remains a Windows system chord handled outside).
+pub fn allowed_kerosene_menu_key(vk: u8) -> bool {
+    if vk == 0 || matches!(vk, b'W' | b'S') {
+        return false;
+    }
+    !matches!(vk, 0x70 | 0x71 | 0x72 | 0x76 | 0x78 | 0x79 | 0x7A)
+}
+
 /// Parse a preserved menu-key preference (`F1`..`F12`, decimal or 0x hex);
-/// missing/invalid values fall back to F4, never silently rewritten on disk.
+/// missing/invalid/conflicting values (W/S, F1/F2/F3/F7/F9/F10/F11) normalize
+/// to the safe F4 default, never silently rewritten on disk.
 pub fn parse_menu_key(value: Option<&str>) -> u8 {
     let Some(text) = value.map(str::trim).filter(|s| !s.is_empty()) else {
         return DEFAULT_KEROSENE_MENU_KEY;
@@ -286,7 +312,8 @@ pub fn parse_menu_key(value: Option<&str>) -> u8 {
     let upper = text.to_ascii_uppercase();
     if let Some(num) = upper.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()) {
         if (1..=12).contains(&num) {
-            return 0x70 + num - 1;
+            let vk = 0x70 + num - 1;
+            return if allowed_kerosene_menu_key(vk) { vk } else { DEFAULT_KEROSENE_MENU_KEY };
         }
         return DEFAULT_KEROSENE_MENU_KEY;
     }
@@ -295,7 +322,7 @@ pub fn parse_menu_key(value: Option<&str>) -> u8 {
     } else {
         upper.parse::<u8>().ok()
     };
-    parsed.filter(|vk| *vk != 0).unwrap_or(DEFAULT_KEROSENE_MENU_KEY)
+    parsed.filter(|vk| allowed_kerosene_menu_key(*vk)).unwrap_or(DEFAULT_KEROSENE_MENU_KEY)
 }
 
 fn menu_style_value(text: &str, wanted: &str) -> Option<String> {
@@ -355,10 +382,31 @@ pub fn load_menu_preferences(settings: &Path) {
     set_kerosene_menu_key(menu_key_from_settings_file(settings));
 }
 
-/// The isolated root owning `settings.ini` (`<root>/data/<build>/settings.ini`,
-/// including the benchmark copy under `<root>/data/benchmark/settings.ini`).
+/// The isolated root owning `settings.ini`. Real layouts are
+/// `<root>/data/<8-hex-title-ID>/settings.ini` and the benchmark copy
+/// `<root>/data/benchmark/<8-hex-title-ID>/settings.ini`; both resolve to
+/// `<root>` (never to `<root>/data`).
 pub fn roots_from_settings(settings: &Path) -> Option<Roots> {
-    let root = settings.parent()?.parent()?.parent()?;
+    if settings.file_name()?.to_str()? != "settings.ini" {
+        return None;
+    }
+    let id_dir = settings.parent()?;
+    let expected_id = format!("{:08X}", crate::title::ID);
+    if !id_dir.file_name()?.to_str()?.eq_ignore_ascii_case(&expected_id) {
+        return None;
+    }
+    let data_ancestor = id_dir.parent()?;
+    let root = if data_ancestor.file_name()?.to_str()?.eq_ignore_ascii_case("data") {
+        data_ancestor.parent()?
+    } else if data_ancestor.file_name()?.to_str()?.eq_ignore_ascii_case("benchmark") {
+        let data = data_ancestor.parent()?;
+        if !data.file_name()?.to_str()?.eq_ignore_ascii_case("data") {
+            return None;
+        }
+        data.parent()?
+    } else {
+        return None;
+    };
     Roots::at(root).ok()
 }
 
@@ -386,7 +434,7 @@ pub fn route_trainer_key(active: ActiveTrainer, vk: u8, kerosene_menu_key: u8, r
     }
     match active {
         ActiveTrainer::Kerosene => {
-            if vk == kerosene_menu_key && vk != 0x70 && vk != 0x72 && vk != 0x76 && vk != 0x78 && vk != 0x79 {
+            if allowed_kerosene_menu_key(kerosene_menu_key) && vk == kerosene_menu_key {
                 KeyRoute::KeroseneMenu
             } else if vk == F4_VK {
                 KeyRoute::NativeFpsLine
@@ -443,11 +491,63 @@ pub fn production_no_mods() -> bool {
     no_mods_from_env(|k| std::env::var(k).ok())
 }
 
+#[cfg(windows)]
+fn metadata_is_reparse(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn metadata_is_reparse(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+/// Rejects symlinks, junctions and other reparse points on every existing
+/// component from `root` to `path`, and verifies canonical containment inside
+/// `root`. Missing trailing components are allowed here so callers keep their
+/// normal NotFound/missing-file behavior.
+pub(crate) fn verify_fs_contained(path: &Path, root: &Path) -> Result<(), String> {
+    let relative = path.strip_prefix(root).map_err(|_| "path escapes isolated store".to_owned())?;
+    if let Ok(root_meta) = std::fs::symlink_metadata(root)
+        && metadata_is_reparse(&root_meta)
+    {
+        return Err("isolated root is a reparse point".to_owned());
+    }
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            return Err("invalid path component in isolated store".to_owned());
+        };
+        current.push(part);
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if metadata_is_reparse(&meta) {
+                    return Err("reparse point (symlink/junction) in isolated store path".to_owned());
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err("cannot inspect isolated store path".to_owned()),
+        }
+    }
+    let canon_root = std::fs::canonicalize(root).map_err(|_| "cannot resolve isolated store root".to_owned())?;
+    let canon_path = std::fs::canonicalize(path).map_err(|_| "cannot resolve isolated store path".to_owned())?;
+    if !canon_path.starts_with(&canon_root) {
+        return Err("path escapes isolated store after canonicalization".to_owned());
+    }
+    Ok(())
+}
+
 /// Injectable read seam used by the gate/tests to record every plugin-related
 /// read without executing any plugin code.
 pub trait PluginIo {
     fn read_limited(&mut self, path: &Path, max: u64) -> io::Result<Vec<u8>>;
     fn is_file(&self, path: &Path) -> bool;
+    /// Verify containment/no reparse points before reading; synthetic test IO may
+    /// keep the default no-op, FsIo performs the real filesystem checks.
+    fn verify_contained(&self, _path: &Path, _root: &Path) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -455,6 +555,10 @@ pub struct FsIo;
 
 impl PluginIo for FsIo {
     fn read_limited(&mut self, path: &Path, max: u64) -> io::Result<Vec<u8>> {
+        let meta = std::fs::symlink_metadata(path)?;
+        if metadata_is_reparse(&meta) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "reparse point is not allowed in optional store"));
+        }
         let file = File::open(path)?;
         let mut bytes = Vec::new();
         file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
@@ -465,7 +569,11 @@ impl PluginIo for FsIo {
     }
 
     fn is_file(&self, path: &Path) -> bool {
-        path.is_file()
+        std::fs::symlink_metadata(path).is_ok_and(|meta| !metadata_is_reparse(&meta) && meta.is_file())
+    }
+
+    fn verify_contained(&self, path: &Path, root: &Path) -> Result<(), String> {
+        verify_fs_contained(path, root)
     }
 }
 
@@ -524,10 +632,23 @@ fn safe_piece(text: &str, max: usize) -> bool {
         && !text.starts_with('.')
 }
 
+/// Windows device names are reserved even with an extension (`CON`, `NUL.txt`,
+/// `COM1.asi`, ...). Reject them so pins cannot alias devices or fail unpredictably.
+fn windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
 /// Relative-safe single filename: no separators, drive/root/prefix/parent,
-/// hidden name, traversal, or alternate data stream.
+/// hidden name, traversal, alternate data stream, trailing dot, or Windows
+/// reserved device name.
 pub fn safe_file_name(name: &str) -> bool {
-    if !safe_piece(name, 160) || name == "." || name == ".." {
+    if !safe_piece(name, 160) || name == "." || name == ".." || name.ends_with('.') || windows_reserved_name(name) {
         return false;
     }
     let path = Path::new(name);
@@ -541,6 +662,7 @@ pub fn safe_plugin_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
         && id != "."
         && id != ".."
+        && !windows_reserved_name(id)
 }
 
 fn is_hex_digest(text: &str) -> bool {
@@ -556,7 +678,9 @@ fn validate_files(files: &[PluginFilePin], entry: &str) -> Result<(), String> {
         if !safe_file_name(&pin.name) {
             return Err(format!("unsafe or invalid filename '{}'", sanitize_reason(&pin.name)));
         }
-        if !seen.insert(pin.name.as_str()) {
+        // Case-insensitive dedup: Windows folders treat Helper.dll and helper.dll
+        // as the same file, so pins must not alias each other.
+        if !seen.insert(pin.name.to_ascii_lowercase()) {
             return Err(format!("duplicate file pin '{}'", pin.name));
         }
         if pin.size == 0 || pin.size > MAX_FILE_BYTES {
@@ -566,7 +690,7 @@ fn validate_files(files: &[PluginFilePin], entry: &str) -> Result<(), String> {
             return Err(format!("invalid SHA-256 pin for '{}'", pin.name));
         }
     }
-    if !safe_file_name(entry) || !seen.contains(entry) {
+    if !safe_file_name(entry) || !files.iter().any(|p| p.name == entry) {
         return Err("entry must be one of the pinned files".to_owned());
     }
     Ok(())
@@ -782,6 +906,7 @@ pub fn evaluate_and_maybe_load(
     if entry.guest_build != current_build {
         return unavailable(&format!("guest build mismatch: allowlisted {} vs current {current_build}", entry.guest_build));
     }
+    let optional_base = optional_root(roots);
     if let Err(why) = gate_store_health(roots) {
         return unavailable(&why);
     }
@@ -789,6 +914,9 @@ pub fn evaluate_and_maybe_load(
         return unavailable("invalid optional plugin path");
     };
     let manifest_path = dir.join(MANIFEST_FILE);
+    if let Err(why) = io.verify_contained(&manifest_path, &optional_base) {
+        return unavailable(&format!("unsafe plugin manifest path: {why}"));
+    }
     let manifest_bytes = match io.read_limited(&manifest_path, MAX_MANIFEST_BYTES) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return unavailable("missing plugin manifest"),
@@ -811,7 +939,6 @@ pub fn evaluate_and_maybe_load(
             manifest.guest_build
         ));
     }
-    let optional_base = optional_root(roots);
     for pin in &entry.files {
         if !safe_file_name(&pin.name) {
             return unavailable("unsafe allowlist filename");
@@ -819,6 +946,9 @@ pub fn evaluate_and_maybe_load(
         let path = dir.join(&pin.name);
         if path.parent() != Some(dir.as_path()) || !path.starts_with(&optional_base) {
             return unavailable("plugin file path escapes the isolated optional store");
+        }
+        if let Err(why) = io.verify_contained(&path, &optional_base) {
+            return unavailable(&format!("unsafe pinned plugin path '{}': {why}", pin.name));
         }
         if !io.is_file(&path) {
             return unavailable(&format!("pinned plugin file '{}' is missing", pin.name));
@@ -835,6 +965,24 @@ pub fn evaluate_and_maybe_load(
         }
     }
     let entry_path = dir.join(&entry.entry);
+    let Some(entry_pin) = entry.files.iter().find(|pin| pin.name == entry.entry) else {
+        return unavailable("allowlisted entry pin is missing");
+    };
+    // Re-verify containment and pinned entry bytes immediately before the loader
+    // call so an entry swapped after the loop is rejected without a loader call.
+    if let Err(why) = io.verify_contained(&entry_path, &optional_base) {
+        return unavailable(&format!("unsafe entry path before load: {why}"));
+    }
+    if !io.is_file(&entry_path) {
+        return unavailable("allowlisted entry disappeared before load");
+    }
+    let entry_bytes = match io.read_limited(&entry_path, entry_pin.size.min(MAX_FILE_BYTES)) {
+        Ok(bytes) => bytes,
+        Err(_) => return unavailable("allowlisted entry could not be re-read before load"),
+    };
+    if entry_bytes.len() as u64 != entry_pin.size || sha256_hex(&entry_bytes) != entry_pin.sha256 {
+        return unavailable("allowlisted entry changed before load (pin mismatch)");
+    }
     match loader.load(&entry_path) {
         Ok(()) => GateOutcome::Loaded {
             plugin_id: entry.id.clone(),
@@ -855,6 +1003,21 @@ pub fn evaluate_production(roots: &Roots, preference: TrainerPreference) -> Gate
     evaluate_and_maybe_load(roots, preference, crate::title::BUILD, &allowlist, no_mods, &mut io, &mut loader)
 }
 
+/// Injectable startup recovery seam so tests can prove that Off/Native/
+/// unavailable/DARNER_NO_MODS startup paths perform zero optional-store reads
+/// or recovery calls. Production uses `FsRecovery` only for a verified gate.
+pub trait StartupRecovery {
+    fn recover(&mut self, roots: &Roots) -> Result<String, String>;
+}
+
+pub struct FsRecovery;
+
+impl StartupRecovery for FsRecovery {
+    fn recover(&mut self, roots: &Roots) -> Result<String, String> {
+        recover_optional_store(roots)
+    }
+}
+
 /// Truthful runtime state for a gate outcome. Only a `Loaded` verified plugin
 /// makes Kerosene active; `Disabled`/`Unavailable` stay explicit and fail closed
 /// (Kerosene preference falls back to Native with `kerosene_available = false`;
@@ -872,17 +1035,24 @@ pub fn runtime_for_outcome(preference: TrainerPreference, outcome: &GateOutcome)
     }
 }
 
-/// Safe startup boundary: recover any interrupted store state under the
-/// isolated root, run the production gate for the persisted preference, apply
-/// the resolved active trainer, and log a sanitized outcome. With the current
-/// unverified production allowlist a Kerosene preference returns `Unavailable`
-/// before any manifest/binary read or loader call; Native/Off do no plugin IO.
-/// `DARNER_NO_MODS=1` never loads and never activates Kerosene.
-pub fn apply_production_preference(roots: &Roots, preference: TrainerPreference) -> (GateOutcome, TrainerRuntime) {
-    if let Err(why) = recover_optional_store(roots) {
-        tracing::warn!("optional mods: store recovery failed closed: {}", sanitize_reason(&why));
-    }
-    let outcome = evaluate_production(roots, preference);
+/// Store recovery/access is allowed only for a requested, non-opted-out,
+/// verified-build allowlisted Kerosene gate. Production's unverified allowlist
+/// therefore does zero optional-store reads at startup (and Off/Native/
+/// DARNER_NO_MODS do zero reads even with a future verified allowlist).
+fn startup_store_access_allowed(
+    preference: TrainerPreference,
+    no_mods: bool,
+    current_build: &str,
+    allowlist: &[AllowlistEntry],
+) -> bool {
+    !no_mods
+        && preference == TrainerPreference::Kerosene
+        && matches!(production_gate_for(KEROSENE_ID, current_build, allowlist), KeroseneGate::Verified { .. })
+}
+
+/// Apply an already evaluated gate outcome to the active trainer and log a
+/// sanitized summary.
+fn finish_preference_apply(preference: TrainerPreference, outcome: GateOutcome) -> (GateOutcome, TrainerRuntime) {
     let runtime = runtime_for_outcome(preference, &outcome);
     set_active_trainer(runtime.active);
     match &outcome {
@@ -902,19 +1072,67 @@ pub fn apply_production_preference(roots: &Roots, preference: TrainerPreference)
     (outcome, runtime)
 }
 
-/// Menu boundary: apply Native/Off immediately and keep unavailable Kerosene
-/// explicitly fail-closed (no filesystem, manifest or loader call). A future
-/// verified Kerosene load happens only at the startup boundary, so selecting it
-/// here stays fail-closed (restart needed) rather than claiming an unloaded plugin.
-pub fn apply_menu_preference(preference: TrainerPreference) -> TrainerRuntime {
-    let gate = production_kerosene_gate();
-    let runtime = match (preference, &gate) {
+/// Injectable startup boundary: only a requested, non-opted-out verified gate
+/// calls the recovery seam; all other paths skip every optional-store read and
+/// call the gate directly. Tests use recording IO/loader/recovery to prove zero
+/// store reads/probes for Off, Native, unavailable Kerosene and DARNER_NO_MODS.
+pub fn apply_preference_with(
+    roots: &Roots,
+    preference: TrainerPreference,
+    current_build: &str,
+    allowlist: &[AllowlistEntry],
+    no_mods: bool,
+    io: &mut dyn PluginIo,
+    loader: &mut dyn PluginLoader,
+    recovery: &mut dyn StartupRecovery,
+) -> (GateOutcome, TrainerRuntime) {
+    if startup_store_access_allowed(preference, no_mods, current_build, allowlist)
+        && let Err(why) = recovery.recover(roots)
+    {
+        tracing::warn!("optional mods: store recovery failed closed: {}", sanitize_reason(&why));
+    }
+    let outcome = evaluate_and_maybe_load(roots, preference, current_build, allowlist, no_mods, io, loader);
+    finish_preference_apply(preference, outcome)
+}
+
+/// Safe production startup boundary: evaluate the production gate for the
+/// persisted preference first (zero optional-store reads for Off/Native/
+/// unverified Kerosene/DARNER_NO_MODS), recover only if a verified gate would
+/// proceed, then apply the resolved active trainer and log a sanitized outcome.
+pub fn apply_production_preference(roots: &Roots, preference: TrainerPreference) -> (GateOutcome, TrainerRuntime) {
+    let no_mods = production_no_mods();
+    let allowlist = production_allowlist();
+    let current_build = crate::title::BUILD;
+    if startup_store_access_allowed(preference, no_mods, current_build, &allowlist) {
+        let mut recovery = FsRecovery;
+        if let Err(why) = recovery.recover(roots) {
+            tracing::warn!("optional mods: store recovery failed closed: {}", sanitize_reason(&why));
+        }
+    }
+    let outcome = evaluate_production(roots, preference);
+    finish_preference_apply(preference, outcome)
+}
+
+/// Pure menu-boundary resolution honoring DARNER_NO_MODS and keeping a future
+/// verified Kerosene selection fail-closed until a verified startup load.
+pub fn menu_runtime_for(preference: TrainerPreference, no_mods: bool, gate: &KeroseneGate) -> TrainerRuntime {
+    if no_mods {
+        return resolve_trainer_runtime(preference, &KeroseneGate::unavailable("DARNER_NO_MODS=1 opt-out"));
+    }
+    match (preference, gate) {
         (TrainerPreference::Kerosene, KeroseneGate::Verified { .. }) => resolve_trainer_runtime(
             preference,
             &KeroseneGate::unavailable("verified Kerosene is loaded at startup; restart required"),
         ),
-        _ => resolve_trainer_runtime(preference, &gate),
-    };
+        _ => resolve_trainer_runtime(preference, gate),
+    }
+}
+
+/// Menu boundary: apply Native/Off immediately, keep unavailable or opted-out
+/// Kerosene explicitly fail-closed (no filesystem, manifest or loader call).
+pub fn apply_menu_preference(preference: TrainerPreference) -> TrainerRuntime {
+    let gate = production_kerosene_gate();
+    let runtime = menu_runtime_for(preference, production_no_mods(), &gate);
     set_active_trainer(runtime.active);
     runtime
 }
@@ -1025,6 +1243,9 @@ mod tests {
         fn is_file(&self, path: &Path) -> bool {
             self.inner.is_file(path)
         }
+        fn verify_contained(&self, path: &Path, root: &Path) -> Result<(), String> {
+            self.inner.verify_contained(path, root)
+        }
     }
 
     struct RecordingLoader {
@@ -1036,6 +1257,42 @@ mod tests {
         fn load(&mut self, path: &Path) -> Result<(), u32> {
             self.calls.borrow_mut().push(path.to_path_buf());
             if self.fail { Err(126) } else { Ok(()) }
+        }
+    }
+
+    struct RecordingRecovery {
+        calls: Rc<RefCell<Vec<PathBuf>>>,
+    }
+
+    impl StartupRecovery for RecordingRecovery {
+        fn recover(&mut self, roots: &Roots) -> Result<String, String> {
+            self.calls.borrow_mut().push(roots.root().to_path_buf());
+            Ok("recorded synthetic recovery".to_owned())
+        }
+    }
+
+    struct SwapIo {
+        inner: FsIo,
+        target: PathBuf,
+        reads: Rc<RefCell<usize>>,
+    }
+
+    impl PluginIo for SwapIo {
+        fn read_limited(&mut self, path: &Path, max: u64) -> io::Result<Vec<u8>> {
+            if path == self.target {
+                let mut count = self.reads.borrow_mut();
+                *count += 1;
+                if *count >= 2 {
+                    return Ok(b"swapped-after-verification".to_vec());
+                }
+            }
+            self.inner.read_limited(path, max)
+        }
+        fn is_file(&self, path: &Path) -> bool {
+            self.inner.is_file(path)
+        }
+        fn verify_contained(&self, path: &Path, root: &Path) -> Result<(), String> {
+            self.inner.verify_contained(path, root)
         }
     }
 
@@ -1112,6 +1369,12 @@ mod tests {
             ".hidden",
             "",
             "..",
+            "CON",
+            "con.dll",
+            "NUL.txt",
+            "COM1.asi",
+            "LPT9.dll",
+            "trailing.",
         ] {
             assert!(!safe_file_name(bad), "accepted bad filename {bad:?}");
             let mut bad_m = m.clone();
@@ -1124,7 +1387,19 @@ mod tests {
             }
         }
         assert!(!safe_plugin_id("../kerosene"));
+        assert!(!safe_plugin_id("con"));
+        assert!(!safe_plugin_id("nul"));
+        assert!(!safe_plugin_id("com1"));
+        assert!(safe_plugin_id("kerosene"));
         assert!(plugin_dir(&Roots::at(std::env::temp_dir().join("x")).unwrap(), "../x").is_err());
+        // Case-insensitive duplicate pins (Windows aliases) must be rejected.
+        let mut dup = m.clone();
+        dup.files = vec![
+            PluginFilePin { name: "Helper.dll".to_owned(), size: 1, sha256: sha256_hex(b"h") },
+            PluginFilePin { name: "helper.dll".to_owned(), size: 1, sha256: sha256_hex(b"h") },
+        ];
+        dup.entry = "helper.dll".to_owned();
+        assert!(validate_manifest_shape(&dup).is_err(), "case-insensitive duplicate pins accepted");
         assert!(parse_manifest(&text.replace("format = ", "format = evil")).is_err());
         assert!(parse_manifest(&text.replace("proof = ", "proof = nothex")).is_err());
         // Duplicate / unknown / missing keys rejected.
@@ -1283,12 +1558,32 @@ mod tests {
 
     #[test]
     fn routing_matrix_single_action_mutual_exclusion_and_input_seams() {
+        let _guard = TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(parse_menu_key(None), F4_VK);
         assert_eq!(parse_menu_key(Some("F8")), 0x77);
         assert_eq!(parse_menu_key(Some("0x77")), 0x77);
         assert_eq!(parse_menu_key(Some("garbage")), F4_VK);
         assert_eq!(menu_key_from_menu_style("kerosene_menu_key = F8\n"), 0x77);
         assert_eq!(menu_key_from_menu_style("other = 1\n"), F4_VK);
+        // W/S and native/conflict keys normalize to F4; route also rejects raw forbidden menu keys.
+        for forbidden in [b'W', b'S', 0x70u8, 0x71, 0x72, 0x76, 0x78, 0x79, 0x7A] {
+            assert!(!allowed_kerosene_menu_key(forbidden), "forbidden key accepted: {forbidden:#x}");
+            assert_eq!(parse_menu_key(Some(&format!("0x{forbidden:02X}"))), F4_VK);
+        }
+        for forbidden in ["F1", "F2", "F3", "F7", "F9", "F10", "F11"] {
+            assert_eq!(parse_menu_key(Some(forbidden)), F4_VK, "{forbidden} must normalize to F4");
+        }
+        assert!(allowed_kerosene_menu_key(F4_VK) && allowed_kerosene_menu_key(0x77));
+        set_kerosene_menu_key(b'W');
+        assert_eq!(kerosene_menu_key(), F4_VK, "raw W menu key must normalize to F4");
+        set_kerosene_menu_key(0x77);
+        assert_eq!(kerosene_menu_key(), 0x77);
+        set_kerosene_menu_key(F4_VK);
+        assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, b'W', b'W', false), KeyRoute::None);
+        assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, b'S', b'S', false), KeyRoute::None);
+        assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, b'W', F4_VK, false), KeyRoute::None);
+        assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, F4_VK, b'W', false), KeyRoute::NativeFpsLine);
+        assert_eq!(route_trainer_key(ActiveTrainer::Kerosene, 0x7A, 0x7A, false), KeyRoute::None);
 
         assert!(builtin_trainer_enabled(ActiveTrainer::Native));
         assert!(!builtin_trainer_enabled(ActiveTrainer::Kerosene));
@@ -1361,8 +1656,6 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
-    static TEST_ACTIVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn preference_resolution_off_is_truly_off_and_menu_wiring_applies_runtime() {
         let _guard = TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1408,11 +1701,16 @@ mod tests {
     fn startup_preference_wiring_resolves_root_and_keeps_kerosene_unavailable() {
         let _guard = TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (base, roots) = temp_root("startup-wire");
-        let settings = roots.data_dir().join(crate::title::BUILD).join("settings.ini");
+        let id = format!("{:08X}", crate::title::ID);
+        let settings = roots.data_dir().join(&id).join("settings.ini");
+        let benchmark_settings = roots.data_dir().join("benchmark").join(&id).join("settings.ini");
         fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        fs::create_dir_all(benchmark_settings.parent().unwrap()).unwrap();
         fs::create_dir_all(roots.config_dir()).unwrap();
         fs::write(settings.parent().unwrap().join("menu_style.ini"), "trainer_choice = off\nkerosene_menu_key = F8\n").unwrap();
         assert_eq!(roots_from_settings(&settings), Some(roots.clone()));
+        assert_eq!(roots_from_settings(&benchmark_settings), Some(roots.clone()), "benchmark root must resolve to <root>, not <root>/data");
+        assert_eq!(roots_from_settings(&roots.data_dir().join(crate::title::BUILD).join("settings.ini")), None, "64-hex BUILD dir is not the title-ID data folder");
         assert_eq!(trainer_preference_from_settings_file(&settings), TrainerPreference::Off);
         // Fixture present under the isolated root must still never load in production.
         let files: &[(&str, &[u8])] = &[("plugin.asi", b"unverified-fixture")];
@@ -1433,6 +1731,165 @@ mod tests {
         assert_eq!(native_runtime.active, ActiveTrainer::Native);
         set_active_trainer(ActiveTrainer::Native);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn startup_preference_paths_have_zero_store_io_unless_verified() {
+        let _guard = TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (base, roots) = temp_root("startup-zero");
+        let files: &[(&str, &[u8])] = &[("plugin.asi", b"fixture")];
+        let m = synthetic_manifest(KEROSENE_ID, files, "plugin.asi");
+        let verified = vec![allowlist_for(&m)];
+        let production = production_allowlist();
+        let opt = optional_root(&roots);
+
+        // Plant a corrupt/interrupted store; non-access startup paths must not
+        // read, recover, clean or mutate it.
+        fs::create_dir_all(opt.join(".staging").join("leftover")).unwrap();
+        fs::write(opt.join(".staging").join("leftover").join("x"), b"x").unwrap();
+        let corrupt_journal = opt.join(".journal");
+        let corrupt_bytes = b"plugin = ../evil\nstate = ???\n";
+        fs::write(&corrupt_journal, corrupt_bytes).unwrap();
+        let run = |pref: TrainerPreference, allow: &[AllowlistEntry], no_mods: bool| {
+            let reads = Rc::new(RefCell::new(Vec::new()));
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let recoveries = Rc::new(RefCell::new(Vec::new()));
+            let mut io = RecordingIo { inner: FsIo, reads: reads.clone() };
+            let mut loader = RecordingLoader { calls: calls.clone(), fail: false };
+            let mut recovery = RecordingRecovery { calls: recoveries.clone() };
+            let (out, runtime) = apply_preference_with(&roots, pref, BUILD, allow, no_mods, &mut io, &mut loader, &mut recovery);
+            let state = (out, runtime, reads.borrow().clone(), calls.borrow().clone(), recoveries.borrow().clone());
+            state
+        };
+
+        // Off / Native / unverified Kerosene / DARNER_NO_MODS: zero reads, zero loader calls, zero recovery calls.
+        for (pref, allow, no_mods, expected_active) in [
+            (TrainerPreference::Off, &production[..], false, ActiveTrainer::Off),
+            (TrainerPreference::Native, &production[..], false, ActiveTrainer::Native),
+            (TrainerPreference::Kerosene, &production[..], false, ActiveTrainer::Native),
+            (TrainerPreference::Kerosene, &verified[..], true, ActiveTrainer::Native),
+        ] {
+            let (out, runtime, reads, calls, recoveries) = run(pref, allow, no_mods);
+            assert!(reads.is_empty(), "{pref:?}/{no_mods}: unexpected store reads {reads:?}");
+            assert!(calls.is_empty(), "{pref:?}/{no_mods}: unexpected loader calls {calls:?}");
+            assert!(recoveries.is_empty(), "{pref:?}/{no_mods}: unexpected recovery calls {recoveries:?}");
+            assert_eq!(runtime.active, expected_active, "{pref:?}/{no_mods}");
+            if pref == TrainerPreference::Kerosene {
+                assert!(matches!(out, GateOutcome::Unavailable { .. } | GateOutcome::Disabled { .. }), "{out:?}");
+                assert!(!runtime.kerosene_available);
+            }
+        }
+        // Public production startup path with corrupt store: no mutation for Off/Native/unverified Kerosene.
+        for (pref, expected) in [(TrainerPreference::Off, ActiveTrainer::Off), (TrainerPreference::Native, ActiveTrainer::Native), (TrainerPreference::Kerosene, ActiveTrainer::Native)] {
+            let (out, runtime) = apply_production_preference(&roots, pref);
+            assert_eq!(runtime.active, expected);
+            if pref == TrainerPreference::Kerosene {
+                assert!(matches!(out, GateOutcome::Unavailable { .. } | GateOutcome::Disabled { .. }));
+                assert!(!runtime.kerosene_available);
+            }
+        }
+        assert_eq!(fs::read(&corrupt_journal).unwrap(), corrupt_bytes, "corrupt journal was mutated by a zero-access startup path");
+        assert!(opt.join(".staging").join("leftover").join("x").is_file(), "staging was cleaned by a zero-access startup path");
+
+        // Control: only a verified gate with no opt-out calls recovery and can read/load.
+        fs::remove_file(&corrupt_journal).unwrap();
+        fs::remove_dir_all(opt.join(".staging")).unwrap();
+        write_package(&roots, &m, files);
+        let (out, runtime, reads, calls, recoveries) = run(TrainerPreference::Kerosene, &verified, false);
+        assert!(matches!(out, GateOutcome::Loaded { .. }), "{out:?}");
+        assert_eq!(runtime.active, ActiveTrainer::Kerosene);
+        assert_eq!(recoveries.len(), 1, "verified gate must call recovery once");
+        assert!(!reads.is_empty());
+        assert_eq!(calls.len(), 1);
+        set_active_trainer(ActiveTrainer::Native);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn entry_swap_after_verification_is_rejected_before_load() {
+        let (base, roots) = temp_root("swap");
+        let files: &[(&str, &[u8])] = &[("helper.dll", b"helper"), ("plugin.asi", b"entry")];
+        let m = synthetic_manifest(KEROSENE_ID, files, "plugin.asi");
+        write_package(&roots, &m, files);
+        let allow = vec![allowlist_for(&m)];
+        let entry = plugin_dir(&roots, KEROSENE_ID).unwrap().join("plugin.asi");
+        let reads = Rc::new(RefCell::new(0usize));
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut io = SwapIo { inner: FsIo, target: entry, reads: reads.clone() };
+        let mut loader = RecordingLoader { calls: calls.clone(), fail: false };
+        let out = evaluate_and_maybe_load(&roots, TrainerPreference::Kerosene, BUILD, &allow, false, &mut io, &mut loader);
+        assert!(matches!(&out, GateOutcome::Unavailable { reason } if reason.contains("changed before load")), "{out:?}");
+        assert!(calls.borrow().is_empty(), "loader called after swap: {:?}", calls.borrow());
+        assert_eq!(*reads.borrow(), 2, "entry must be re-read immediately before load");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    fn try_junction(link: &Path, target: &Path) -> bool {
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn junction_in_optional_store_is_rejected_before_reads_or_load() {
+        let (base, roots) = temp_root("junction");
+        let files: &[(&str, &[u8])] = &[("plugin.asi", b"entry")];
+        let m = synthetic_manifest(KEROSENE_ID, files, "plugin.asi");
+        let outside = base.join("outside-package");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join(MANIFEST_FILE), render_manifest(&m).unwrap()).unwrap();
+        fs::write(outside.join("plugin.asi"), b"entry").unwrap();
+        let opt = optional_root(&roots);
+        fs::create_dir_all(&opt).unwrap();
+        let link = opt.join(KEROSENE_ID);
+        if !try_junction(&link, &outside) {
+            let _ = fs::remove_dir_all(&base);
+            panic!("could not create test junction (mklink /J failed)");
+        }
+        let allow = vec![allowlist_for(&m)];
+        let (out, reads, calls) = run_gate(&roots, TrainerPreference::Kerosene, BUILD, &allow, false);
+        assert!(matches!(out, GateOutcome::Unavailable { .. }), "junction store accepted: {out:?}");
+        assert!(reads.is_empty(), "reads followed junction: {reads:?}");
+        assert!(calls.is_empty(), "loader called through junction: {calls:?}");
+        assert!(matches!(plugin_recovery::health(&roots), plugin_recovery::StoreHealth::Corrupt(_)));
+        assert!(recover_optional_store(&roots).is_err());
+        let _ = fs::remove_dir(&link);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn menu_and_gate_honor_no_mods_with_verified_allowlist() {
+        let _guard = TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let files: &[(&str, &[u8])] = &[("plugin.asi", b"fixture")];
+        let m = synthetic_manifest(KEROSENE_ID, files, "plugin.asi");
+        let allow = vec![allowlist_for(&m)];
+        let opt_out_gate = production_gate_with_opt_out(KEROSENE_ID, BUILD, &allow, true);
+        assert!(matches!(opt_out_gate, KeroseneGate::Unavailable { .. }));
+        assert!(!opt_out_gate.available());
+        assert!(opt_out_gate.reason().is_some_and(|r| r.contains("DARNER_NO_MODS=1 opt-out")));
+        let verified_gate = production_gate_with_opt_out(KEROSENE_ID, BUILD, &allow, false);
+        assert!(verified_gate.available());
+
+        let verified = KeroseneGate::Verified { plugin_id: KEROSENE_ID.to_owned(), version: KEROSENE_VERSION.to_owned() };
+        let kerosene_opt_out = menu_runtime_for(TrainerPreference::Kerosene, true, &verified);
+        assert_eq!(kerosene_opt_out.active, ActiveTrainer::Native);
+        assert!(!kerosene_opt_out.kerosene_available);
+        assert!(kerosene_opt_out.unavailable_reason.as_deref().is_some_and(|r| r.contains("DARNER_NO_MODS=1 opt-out")));
+        assert_eq!(menu_runtime_for(TrainerPreference::Off, true, &verified).active, ActiveTrainer::Off);
+        assert_eq!(menu_runtime_for(TrainerPreference::Native, true, &verified).active, ActiveTrainer::Native);
+        assert!(!menu_runtime_for(TrainerPreference::Off, true, &verified).kerosene_available);
+        // Future verified menu selection without opt-out stays fail-closed until startup load.
+        let verified_menu = menu_runtime_for(TrainerPreference::Kerosene, false, &verified);
+        assert_eq!(verified_menu.active, ActiveTrainer::Native);
+        assert!(!verified_menu.kerosene_available);
+        assert!(verified_menu.unavailable_reason.as_deref().is_some_and(|r| r.contains("restart required")));
+        // Status gate under opt-out is Unavailable, so status_with_gate reports unavailable.
+        assert!(!opt_out_gate.available());
     }
 
     #[test]

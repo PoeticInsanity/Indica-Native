@@ -219,6 +219,10 @@ mod tests {
             assert_eq!(status.active, expected_active, "unavailable gate must keep Off truly Off");
             assert!(!status.kerosene_available);
         }
+        let opt_out = KeroseneGate::unavailable("DARNER_NO_MODS=1 opt-out");
+        let opt_out_status = status_with_gate(TrainerChoice::Kerosene, &opt_out);
+        assert!(!opt_out_status.kerosene_available);
+        assert_eq!(opt_out_status.active, TrainerChoice::Native);
         let verified = KeroseneGate::Verified {
             plugin_id: crate::optional_mods::KEROSENE_ID.to_owned(),
             version: crate::optional_mods::KEROSENE_VERSION.to_owned(),

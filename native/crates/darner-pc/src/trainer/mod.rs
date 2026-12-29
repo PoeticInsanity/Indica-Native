@@ -3261,6 +3261,8 @@ mod tests {
 
     #[test]
     fn fire_flips_switches_and_asks_actions() {
+        // fire() checks the active trainer; serialize with tests that change it.
+        let _active_guard = crate::optional_mods::TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let inv = idx("invincible");
         let was = is_on(inv);
         fire(inv);

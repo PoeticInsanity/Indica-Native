@@ -290,6 +290,8 @@ fn the_mouse_reaches_the_lines_of_a_list(output: [u32; 2]) {
 /// (The menu and its settings are there once in a program, so all of it is one test.)
 #[test]
 fn the_menu_opens_changes_what_it_shows_and_closes() {
+    // This test drives trainer_choice::set, which updates the global active trainer.
+    let _active_guard = crate::optional_mods::TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let folder = std::env::temp_dir().join(format!("hustler-menu-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("menu_style.ini"), "language = en\n").unwrap();

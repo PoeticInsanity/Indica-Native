@@ -16,7 +16,7 @@ use darner_core::paths::Roots;
 
 use crate::optional_mods::{
     MANIFEST_FILE, PluginManifest, optional_root, plugin_dir, render_manifest, safe_file_name, safe_plugin_id,
-    sanitize_reason, sha256_hex, validate_manifest_shape,
+    sanitize_reason, sha256_hex, validate_manifest_shape, verify_fs_contained,
 };
 
 const STAGING_DIR: &str = ".staging";
@@ -143,11 +143,11 @@ fn write_journal(roots: &Roots, journal: &Journal) -> io::Result<()> {
     fs::create_dir_all(&opt)?;
     let tmp = opt.join(JOURNAL_TMP);
     fs::write(&tmp, render_journal(journal))?;
-    let final_path = opt.join(JOURNAL_FILE);
-    if final_path.exists() {
-        fs::remove_file(&final_path)?;
-    }
-    fs::rename(&tmp, &final_path).inspect_err(|_| {
+    // Atomic replace: either the previous journal or the new journal is visible
+    // at `.journal`; a crash before the rename leaves only `.journal.tmp` beside
+    // an intact previous journal (or tmp-only on the very first write), which
+    // health() reports and recover_optional_store() cleans.
+    fs::rename(&tmp, opt.join(JOURNAL_FILE)).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })
 }
@@ -171,9 +171,27 @@ fn dir_has_entries(path: &Path) -> bool {
     fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some())
 }
 
+fn verify_store_entries(roots: &Roots, opt: &Path) -> Result<(), String> {
+    let entries = match fs::read_dir(opt) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("optional store directory could not be inspected".to_owned()),
+    };
+    for entry in entries.flatten() {
+        verify_fs_contained(&entry.path(), roots.root()).map_err(|_| "optional store contains a reparse point".to_owned())?;
+    }
+    Ok(())
+}
+
 /// Fail-closed view of the optional store used by the gate before any read/load.
 pub(crate) fn health(roots: &Roots) -> StoreHealth {
     let opt = optional_root(roots);
+    if verify_fs_contained(&opt, roots.root()).is_err() {
+        return StoreHealth::Corrupt("optional store path contains a reparse point or escapes the isolated root".to_owned());
+    }
+    if let Err(reason) = verify_store_entries(roots, &opt) {
+        return StoreHealth::Corrupt(reason);
+    }
     if !opt.exists() {
         return StoreHealth::Clean;
     }
@@ -193,7 +211,7 @@ pub(crate) fn health(roots: &Roots) -> StoreHealth {
         };
     }
     if opt.join(JOURNAL_TMP).exists() {
-        return StoreHealth::Corrupt("stale recovery journal temporary file".to_owned());
+        return StoreHealth::Interrupted("stale recovery journal temporary file".to_owned());
     }
     if dir_has_entries(&opt.join(STAGING_DIR)) {
         return StoreHealth::Interrupted("stale optional plugin staging directory".to_owned());
@@ -248,6 +266,7 @@ fn publish_package_with(
         other => return Err(format!("optional plugin store is not clean: {other:?}")),
     }
     let opt = optional_root(roots);
+    verify_fs_contained(&opt, roots.root()).map_err(|why| format!("optional store path is unsafe: {why}"))?;
     fs::create_dir_all(&opt).map_err(|e| format!("cannot create optional store: {e}"))?;
     let published = plugin_dir(roots, &manifest.id)?;
     if published.exists() && !published.is_dir() {
@@ -283,92 +302,72 @@ fn publish_package_with(
         }
         let had_old = published.exists();
         if had_old {
-            fs::create_dir_all(backup.parent().expect("backup parent")) .map_err(|e| format!("cannot prepare backup parent: {e}"))?;
+            fs::create_dir_all(backup.parent().expect("backup parent")).map_err(|e| format!("cannot prepare backup parent: {e}"))?;
+            // Crash after this rename (before the OldMoved journal write) leaves
+            // journal=prepared + backup=old; recover_optional_store's Prepared
+            // branch restores the backup instead of deleting it.
             fs::rename(&published, &backup).map_err(|e| format!("cannot move old version to backup: {e}"))?;
         }
-        let restore_old = || {
-            let _ = fs::remove_dir_all(&published);
-            if had_old {
-                let _ = fs::rename(&backup, &published);
-            }
-        };
         let old_moved = Journal { state: JournalState::OldMoved, ..journal.clone() };
-        if let Err(e) = write_journal(roots, &old_moved) {
-            restore_old();
-            return Err(format!("cannot update recovery journal: {e}"));
-        }
+        write_journal(roots, &old_moved).map_err(|e| format!("cannot update recovery journal: {e}"))?;
         if fail_at == Some("after_old_moved") {
-            restore_old();
             return Err("simulated failure after moving old version".to_owned());
         }
-        if let Err(e) = fs::rename(&staging, &published) {
-            restore_old();
-            return Err(format!("cannot publish staged plugin: {e}"));
-        }
+        // Crash after this rename (before the Installed journal write) leaves
+        // journal=old_moved + published (+ backup when there was an old version);
+        // recover_optional_store's OldMoved branch rolls back to backup when
+        // present and rolls forward/keeps the first installed copy otherwise.
+        fs::rename(&staging, &published).map_err(|e| format!("cannot publish staged plugin: {e}"))?;
         if fail_at == Some("after_installed") {
-            restore_old();
             return Err("simulated failure after installing new version".to_owned());
         }
         let installed = Journal { state: JournalState::Installed, ..journal.clone() };
-        if let Err(e) = write_journal(roots, &installed) {
-            restore_old();
-            return Err(format!("cannot finish recovery journal: {e}"));
-        }
+        write_journal(roots, &installed).map_err(|e| format!("cannot finish recovery journal: {e}"))?;
         let _ = fs::remove_dir_all(&backup);
         remove_journal(roots).map_err(|e| format!("cannot remove recovery journal: {e}"))?;
         cleanup_empty_dirs(roots);
         Ok(published.clone())
     })();
     if result.is_err() {
-        // If the journal still exists, keep it for fail-closed recovery; if the
-        // closure rolled back cleanly and removed nothing, clean staging and rollback.
-        if journal_path(roots).exists() {
-            if let Ok(text) = fs::read_to_string(journal_path(roots)) {
-                if let Ok(j) = parse_journal(&text) {
-                    match j.state {
-                        JournalState::Prepared | JournalState::Installed => {
-                            let _ = fs::remove_dir_all(staging_dir(roots, &j.staging));
-                            let _ = fs::remove_dir_all(backup_dir(roots, &j.backup));
-                            let _ = remove_journal(roots);
-                            cleanup_empty_dirs(roots);
-                        }
-                        JournalState::OldMoved => {
-                            // The closure attempted rollback; verify and finish if restored.
-                            if published.exists() {
-                                let _ = fs::remove_dir_all(staging_dir(roots, &j.staging));
-                                let _ = fs::remove_dir_all(backup_dir(roots, &j.backup));
-                                let _ = remove_journal(roots);
-                            }
-                            cleanup_empty_dirs(roots);
-                        }
-                    }
-                }
-            }
-        } else {
-            let _ = fs::remove_dir_all(&staging);
-            if published.exists() && backup.exists() {
-                let _ = fs::remove_dir_all(&backup);
-            }
-            cleanup_empty_dirs(roots);
+        // Deterministic synchronous rollback/cleanup through the same recovery
+        // state machine used after a crash; if recovery itself fails, the journal
+        // stays in place and the gate remains fail-closed.
+        if let Err(why) = recover_optional_store(roots) {
+            tracing::warn!("optional plugin publish cleanup failed closed: {why}");
         }
     }
     result
 }
 
-/// Recover an interrupted optional store under the isolated root. Any corrupt
-/// or ambiguous journal fails closed and leaves the journal for inspection.
+/// Recover an interrupted optional store under the isolated root. The recovery
+/// is idempotent at every crash leg: a Prepared journal with a backup restores
+/// the previous version; OldMoved rolls back to backup when present and keeps a
+/// first-install copy with no backup; Installed keeps the published copy and
+/// clears backups. Corrupt/ambiguous journals fail closed and are left intact.
+/// A tmp-only journal is reported by health() and cleaned here consistently.
 pub fn recover_optional_store(roots: &Roots) -> Result<String, String> {
     let opt = optional_root(roots);
+    verify_fs_contained(&opt, roots.root()).map_err(|why| format!("fail-closed: unsafe optional store path: {why}"))?;
+    verify_store_entries(roots, &opt).map_err(|why| format!("fail-closed: {why}"))?;
     if !opt.exists() {
         return Ok("clean: no optional plugin store".to_owned());
     }
     let journal_file = opt.join(JOURNAL_FILE);
+    let tmp_file = opt.join(JOURNAL_TMP);
     if !journal_file.exists() {
+        let had_tmp = tmp_file.exists();
+        if had_tmp {
+            fs::remove_file(&tmp_file).map_err(|e| format!("fail-closed: cannot clear stale journal temporary file: {e}"))?;
+        }
         if dir_has_entries(&opt.join(STAGING_DIR)) || dir_has_entries(&opt.join(BACKUP_DIR)) {
             return Err("fail-closed: orphan staging/backup without a recovery journal".to_owned());
         }
         cleanup_empty_dirs(roots);
-        return Ok("clean: no recovery journal".to_owned());
+        return match health(roots) {
+            StoreHealth::Clean if had_tmp => Ok("recovered: cleaned stale recovery journal temporary file".to_owned()),
+            StoreHealth::Clean => Ok("clean: no recovery journal".to_owned()),
+            other => Err(format!("fail-closed: store remains {other:?} after cleaning journal temporary file")),
+        };
     }
     let text = fs::read_to_string(&journal_file).map_err(|e| format!("fail-closed: unreadable recovery journal: {e}"))?;
     let journal = parse_journal(&text).map_err(|e| format!("fail-closed: corrupt recovery journal: {e}"))?;
@@ -377,22 +376,42 @@ pub fn recover_optional_store(roots: &Roots) -> Result<String, String> {
     let backup = backup_dir(roots, &journal.backup);
     let detail = match journal.state {
         JournalState::Prepared => {
-            let _ = fs::remove_dir_all(&staging);
-            let _ = fs::remove_dir_all(&backup);
-            remove_journal(roots).map_err(|e| format!("fail-closed: cannot clear journal: {e}"))?;
-            "rolled back unprepared staging"
+            if backup.exists() {
+                if !backup.is_dir() {
+                    return Err("fail-closed: prepared journal backup is not a directory".to_owned());
+                }
+                if published.exists() {
+                    return Err("fail-closed: ambiguous prepared journal with published and backup present".to_owned());
+                }
+                fs::rename(&backup, &published).map_err(|e| format!("fail-closed: cannot restore prepared backup: {e}"))?;
+                let _ = fs::remove_dir_all(&staging);
+                "restored previous published version from backup after prepared crash"
+            } else {
+                let _ = fs::remove_dir_all(&staging);
+                "rolled back unprepared staging"
+            }
         }
         JournalState::OldMoved => {
-            if published.exists() {
-                return Err("fail-closed: ambiguous old_moved journal with published directory present".to_owned());
+            if backup.exists() {
+                if !backup.is_dir() {
+                    return Err("fail-closed: old_moved journal backup is not a directory".to_owned());
+                }
+                if published.exists() {
+                    fs::remove_dir_all(&published).map_err(|e| format!("fail-closed: cannot remove uncommitted published copy: {e}"))?;
+                }
+                fs::rename(&backup, &published).map_err(|e| format!("fail-closed: cannot restore backup: {e}"))?;
+                let _ = fs::remove_dir_all(&staging);
+                "restored previous published version from backup"
+            } else if published.exists() {
+                // First install: no previous version exists, so keeping the
+                // published copy (roll forward) is idempotent even if recovery
+                // itself is interrupted after the restore/decision.
+                let _ = fs::remove_dir_all(&staging);
+                "kept published first install (no backup)"
+            } else {
+                let _ = fs::remove_dir_all(&staging);
+                "cleaned interrupted first install (nothing published)"
             }
-            if !backup.is_dir() {
-                return Err("fail-closed: old_moved journal lacks backup directory".to_owned());
-            }
-            fs::rename(&backup, &published).map_err(|e| format!("fail-closed: cannot restore backup: {e}"))?;
-            let _ = fs::remove_dir_all(&staging);
-            remove_journal(roots).map_err(|e| format!("fail-closed: cannot clear journal: {e}"))?;
-            "restored previous published version from backup"
         }
         JournalState::Installed => {
             if !published.is_dir() {
@@ -400,10 +419,13 @@ pub fn recover_optional_store(roots: &Roots) -> Result<String, String> {
             }
             let _ = fs::remove_dir_all(&staging);
             let _ = fs::remove_dir_all(&backup);
-            remove_journal(roots).map_err(|e| format!("fail-closed: cannot clear journal: {e}"))?;
             "completed installed publish cleanup"
         }
     };
+    if tmp_file.exists() {
+        fs::remove_file(&tmp_file).map_err(|e| format!("fail-closed: cannot clear stale journal temporary file: {e}"))?;
+    }
+    remove_journal(roots).map_err(|e| format!("fail-closed: cannot clear journal: {e}"))?;
     cleanup_empty_dirs(roots);
     match health(roots) {
         StoreHealth::Clean => Ok(format!("recovered: {detail}")),
@@ -568,6 +590,89 @@ mod tests {
         assert!(matches!(health(&roots), StoreHealth::Interrupted(_)));
         assert!(recover_optional_store(&roots).is_err());
         assert_eq!(fs::read(&outside).unwrap(), b"outside");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn crash_legs_recover_without_data_loss_or_dead_ends() {
+        let (base, roots) = temp_roots("crash-legs");
+        let opt = optional_root(&roots);
+        let published = plugin_dir(&roots, "kerosene").unwrap();
+
+        // Leg 1: crash after published->backup rename but before OldMoved journal:
+        // journal=prepared + backup holds the only previous version. Recovery must
+        // restore it, never delete it.
+        fs::create_dir_all(backup_dir(&roots, "b1")).unwrap();
+        fs::write(backup_dir(&roots, "b1").join("plugin.asi"), b"old-prepared").unwrap();
+        fs::create_dir_all(staging_dir(&roots, "s1")).unwrap();
+        fs::write(staging_dir(&roots, "s1").join("plugin.asi"), b"new-prepared").unwrap();
+        write_journal(&roots, &Journal { plugin: "kerosene".into(), state: JournalState::Prepared, staging: "s1".into(), backup: "b1".into() }).unwrap();
+        assert!(matches!(health(&roots), StoreHealth::Interrupted(_)));
+        assert!(recover_optional_store(&roots).unwrap().contains("restored previous published version from backup after prepared crash"));
+        assert_eq!(fs::read(published.join("plugin.asi")).unwrap(), b"old-prepared");
+        assert!(!staging_dir(&roots, "s1").exists() && !backup_dir(&roots, "b1").exists());
+        assert_eq!(health(&roots), StoreHealth::Clean);
+
+        // Leg 2: crash after staging->published rename but before Installed journal:
+        // journal=old_moved + published(new) + backup(old). Recovery rolls back to old.
+        fs::create_dir_all(backup_dir(&roots, "b2")).unwrap();
+        fs::write(backup_dir(&roots, "b2").join("plugin.asi"), b"old-two").unwrap();
+        fs::write(published.join("plugin.asi"), b"new-two").unwrap();
+        write_journal(&roots, &Journal { plugin: "kerosene".into(), state: JournalState::OldMoved, staging: "s2".into(), backup: "b2".into() }).unwrap();
+        assert!(matches!(health(&roots), StoreHealth::Interrupted(_)));
+        assert!(recover_optional_store(&roots).unwrap().contains("restored previous published version from backup"));
+        assert_eq!(fs::read(published.join("plugin.asi")).unwrap(), b"old-two");
+        assert!(!backup_dir(&roots, "b2").exists());
+        assert_eq!(health(&roots), StoreHealth::Clean);
+
+        // Leg 3: first install crashed after staging->published with no previous
+        // version and no backup (roll forward idempotently; keep installed copy).
+        fs::write(published.join("plugin.asi"), b"first-installed").unwrap();
+        write_journal(&roots, &Journal { plugin: "kerosene".into(), state: JournalState::OldMoved, staging: "s3".into(), backup: "b3".into() }).unwrap();
+        assert!(matches!(health(&roots), StoreHealth::Interrupted(_)));
+        assert!(recover_optional_store(&roots).unwrap().contains("kept published first install"));
+        assert_eq!(fs::read(published.join("plugin.asi")).unwrap(), b"first-installed");
+        assert_eq!(health(&roots), StoreHealth::Clean);
+
+        // Leg 4: first install crashed before staging->published: journal=old_moved,
+        // no backup, no published, staging still present. Recovery cleans to empty.
+        fs::remove_dir_all(&published).unwrap();
+        fs::create_dir_all(staging_dir(&roots, "s4")).unwrap();
+        fs::write(staging_dir(&roots, "s4").join("plugin.asi"), b"first-staged").unwrap();
+        write_journal(&roots, &Journal { plugin: "kerosene".into(), state: JournalState::OldMoved, staging: "s4".into(), backup: "b4".into() }).unwrap();
+        assert!(matches!(health(&roots), StoreHealth::Interrupted(_)));
+        assert!(recover_optional_store(&roots).unwrap().contains("cleaned interrupted first install"));
+        assert!(!published.exists() && !staging_dir(&roots, "s4").exists());
+        assert_eq!(health(&roots), StoreHealth::Clean);
+
+        // Leg 5: journal.tmp-only (crash during first journal write): health reports
+        // it and recovery cleans it to Clean (health/recovery agree).
+        fs::write(opt.join(JOURNAL_TMP), b"partial journal").unwrap();
+        assert!(matches!(health(&roots), StoreHealth::Interrupted(_)));
+        assert!(recover_optional_store(&roots).unwrap().contains("cleaned stale recovery journal temporary file"));
+        assert!(!opt.join(JOURNAL_TMP).exists());
+        assert_eq!(health(&roots), StoreHealth::Clean);
+
+        // Leg 6: stale tmp beside a valid Prepared journal: recovery processes the
+        // journal and clears both tmp and journal; atomic replace leaves no tmp.
+        fs::write(opt.join(JOURNAL_TMP), b"stale tmp").unwrap();
+        fs::create_dir_all(staging_dir(&roots, "s6")).unwrap();
+        write_journal(&roots, &Journal { plugin: "kerosene".into(), state: JournalState::Prepared, staging: "s6".into(), backup: "b6".into() }).unwrap();
+        assert!(!opt.join(JOURNAL_TMP).exists());
+        fs::write(opt.join(JOURNAL_TMP), b"stale tmp again").unwrap();
+        assert!(matches!(health(&roots), StoreHealth::Interrupted(_)));
+        assert!(recover_optional_store(&roots).unwrap().contains("rolled back unprepared staging"));
+        assert!(!opt.join(JOURNAL_TMP).exists() && !journal_path(&roots).exists());
+        assert_eq!(health(&roots), StoreHealth::Clean);
+
+        // Atomic journal replace keeps the latest state readable with no tmp left.
+        write_journal(&roots, &Journal { plugin: "kerosene".into(), state: JournalState::Prepared, staging: "s7".into(), backup: "b7".into() }).unwrap();
+        write_journal(&roots, &Journal { plugin: "kerosene".into(), state: JournalState::Installed, staging: "s7".into(), backup: "b7".into() }).unwrap();
+        assert!(!opt.join(JOURNAL_TMP).exists());
+        assert!(fs::read_to_string(journal_path(&roots)).unwrap().contains("state = installed"));
+        remove_journal(&roots).unwrap();
+        cleanup_empty_dirs(&roots);
+        assert_eq!(health(&roots), StoreHealth::Clean);
         let _ = fs::remove_dir_all(&base);
     }
 }
