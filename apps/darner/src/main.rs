@@ -11,6 +11,7 @@
 
 mod agility;
 mod bare_start;
+mod first_run;
 mod packed;
 mod header;
 mod inspect;
@@ -28,6 +29,7 @@ mod profile_pick;
 mod sdk_offer;
 mod shader;
 mod shader_prints;
+mod shortcut;
 mod title;
 mod title_shaders;
 mod ziplogs;

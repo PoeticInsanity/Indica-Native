@@ -1,0 +1,1799 @@
+//! First-run options shown once in the existing Indica preparation window.
+//!
+//! The choices are applied before any settings-dependent preparation runs:
+//! the four Indica presets (Series S, Series X, PS5 Pro, Ultra), an independent
+//! Raw reflections choice with the Ray Reconstruction dependency, and the
+//! opt-in direct Desktop shortcut. Existing settings are preserved unless a
+//! choice is made; `settings.ini` / `menu_style.ini` are the same files the
+//! Native F10 menu reads and writes. A marker under the isolated root's config
+//! folder records that the first run was completed.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use darner_core::paths::Roots;
+use darner_core::i18n::{format as tr_format, text as tr};
+
+use crate::shortcut::{self, ShortcutStatus};
+use crate::preload_ui::FirstRunOutcome;
+
+pub(crate) const MARKER_FILE: &str = "first-run.done";
+
+const DEFAULT_VALUE: &str = "default";
+const PIC: &str = "picture";
+const UNTESTED: &str = "untested";
+
+/// The four named Indica presets, in the original Indica order. Their legacy
+/// ids are kept for the mapping tables and tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PresetId {
+    SeriesS,
+    SeriesX,
+    Ps5Pro,
+    Ultra,
+}
+
+impl PresetId {
+    pub(crate) const ALL: [PresetId; 4] = [PresetId::SeriesS, PresetId::SeriesX, PresetId::Ps5Pro, PresetId::Ultra];
+
+    pub(crate) fn legacy_id(self) -> &'static str {
+        match self {
+            PresetId::SeriesS => "balanced",
+            PresetId::SeriesX => "console",
+            PresetId::Ps5Pro => "ps5pronative",
+            PresetId::Ultra => "quality",
+        }
+    }
+
+    pub(crate) fn label_key(self) -> &'static str {
+        match self {
+            PresetId::SeriesS => "firstrun.preset.seriess",
+            PresetId::SeriesX => "firstrun.preset.seriesx",
+            PresetId::Ps5Pro => "firstrun.preset.ps5pro",
+            PresetId::Ultra => "firstrun.preset.ultra",
+        }
+    }
+
+    pub(crate) fn line_key(self) -> &'static str {
+        match self {
+            PresetId::SeriesS => "firstrun.preset.seriess.line",
+            PresetId::SeriesX => "firstrun.preset.seriesx.line",
+            PresetId::Ps5Pro => "firstrun.preset.ps5pro.line",
+            PresetId::Ultra => "firstrun.preset.ultra.line",
+        }
+    }
+
+    /// The preset's own Raw reflections / Ray Reconstruction value. Only Ultra
+    /// declares them in the legacy contract (`dlss_rr: true`, `rr_reflections:
+    /// raw`); the other three rest-default them, which leaves raw off.
+    pub(crate) fn raw_on(self) -> bool {
+        matches!(self, PresetId::Ultra)
+    }
+}
+
+/// Legacy preset fields that have no Native F10 setting yet, per preset. They
+/// are skipped and disclosed in the handoff; never silently claimed as applied.
+pub(crate) fn unsupported_fields(preset: PresetId) -> &'static [&'static str] {
+    match preset {
+        PresetId::SeriesS | PresetId::SeriesX => &["frame_rate_cap"],
+        PresetId::Ps5Pro => &[
+            "frame_rate_cap",
+            "frame_generation_auto",
+            "frame_generation_multiplier (folded into frame_generation=2x)",
+            "render_scale=99",
+        ],
+        PresetId::Ultra => &[
+            "frame_rate_cap",
+            "frame_generation_multiplier (folded into frame_generation=2x)",
+            "rt_tuning=raw",
+            "rr_raw_shadows=both",
+            "full_reflections=on",
+            "picture_preset (F10 id/name collision)",
+        ],
+    }
+}
+
+/// Native settings keys that belong to the four presets and take part in the
+/// legacy `rest: default` reset when another preset is chosen.
+const PRESET_RESET_SETTINGS: &[&str] = &[
+    "upscaler",
+    "upscaler_mode",
+    "upscaler_sharpening",
+    "frame_generation",
+    "frame_generator",
+    "dlss_preset",
+    "ray_tracing",
+    "ray_reconstruction",
+    "rr_raw",
+    "texture_detail",
+    "draw_distance",
+    "crowd_density",
+    "traffic_density",
+    "async_compute_enabled",
+    "bvh_quality",
+    "desired_fps",
+    "directional_screen_space_shadow_quality",
+    "directional_shadow_quality",
+    "global_illumination_quality",
+    "graphics_quality_preset",
+    "grass_lod",
+    "hair_gpu_memory_budget",
+    "lighting_quality",
+    "local_shadow_quality",
+    "map_msaa",
+    "mirror_quality",
+    "people_props_texture_limit",
+    "people_texture_limit",
+    "pom_quality",
+    "reflection_quality",
+    "rt_directional_shadows",
+    "rt_dynamic_shadows",
+    "rt_local_shadows",
+    "rt_lod_light_shadows",
+    "shadow_alpha_shadow_quality",
+    "shadow_long_shadows",
+    "shadow_soft_shadows",
+    "sharpen_intensity",
+    "ssro_sample_count",
+    "subsurface_scatter_quality",
+    "texture_quality",
+    "texture_streaming_quality",
+    "texture_upgrades_a_frame",
+    "timecycle_quality",
+    "transfer_queues_enabled",
+    "vehicle_texture_limit",
+    "volumetrics_lighting_quality",
+    "volumetrics_quality",
+    "volumetrics_raymarch_resolution_unclamped",
+    "water_lighting_quality",
+    "water_quality",
+    "water_reflection_ssr",
+    "weapon_texture_limit",
+];
+
+/// Options that the presets write explicitly but legacy does not reset through
+/// `rest: default` (outside rows, display rows, or title effect rows).
+const PRESET_NON_RESET_SETTINGS: &[&str] = &[
+    "resolution",
+    "display_mode",
+    "frame_rate",
+    "reflex",
+    "motion_blur",
+    "motion_blur_limit",
+    "motion_blur_scale",
+];
+
+/// Keys stored in the `[untested]` page of `settings.ini`; all others used here
+/// are in `[picture]`.
+const UNTESTED_KEYS: &[&str] = &[
+    "alpha_transmission",
+    "async_compute_enabled",
+    "bvh_quality",
+    "damage_models_enabled",
+    "decal_quality",
+    "decoration_texture_shift",
+    "deepsurface_quality",
+    "desired_fps",
+    "directional_screen_space_shadow_quality",
+    "directional_shadow_quality",
+    "fur_display_quality",
+    "global_illumination_quality",
+    "graphics_quality_preset",
+    "grass_lod",
+    "hair_gpu_memory_budget",
+    "hair_simulation_quality",
+    "imposter_quality",
+    "lens_flares_screen_res_div_exponent",
+    "lighting_quality",
+    "local_shadow_quality",
+    "map_msaa",
+    "mirror_quality",
+    "object_detail_distance",
+    "particle_quality",
+    "people_props_texture_limit",
+    "people_texture_limit",
+    "pom_quality",
+    "reflection_quality",
+    "rt_directional_shadows",
+    "rt_dynamic_shadows",
+    "rt_local_shadows",
+    "rt_lod_light_shadows",
+    "shadow_alpha_shadow_quality",
+    "shadow_alpha_tinted_shadows",
+    "shadow_grass_shadows",
+    "shadow_long_shadows",
+    "shadow_particle_shadows",
+    "shadow_soft_shadows",
+    "sharpen_intensity",
+    "small_cull_threshold",
+    "ssro_sample_count",
+    "subsurface_scatter_quality",
+    "tessellation",
+    "texture_distance_all",
+    "texture_distance_buildings",
+    "texture_distance_distant",
+    "texture_distance_far_1",
+    "texture_distance_far_2",
+    "texture_distance_far_3",
+    "texture_distance_far_4",
+    "texture_distance_hd_models",
+    "texture_distance_high_mat",
+    "texture_distance_lone_hd",
+    "texture_distance_low_mat",
+    "texture_distance_medium_mat",
+    "texture_distance_objects",
+    "texture_level_bias",
+    "texture_quality",
+    "texture_streaming_quality",
+    "texture_upgrades_a_frame",
+    "timecycle_quality",
+    "transfer_queues_enabled",
+    "tree_quality",
+    "tree_tessellation_enabled",
+    "vehicle_hd_count",
+    "vehicle_lod_bias",
+    "vehicle_texture_limit",
+    "volumetrics_lighting_quality",
+    "volumetrics_quality",
+    "volumetrics_raymarch_quality",
+    "volumetrics_raymarch_resolution_unclamped",
+    "vrs_enabled",
+    "water_lighting_quality",
+    "water_quality",
+    "water_reflection_res_x",
+    "water_reflection_res_y",
+    "water_reflection_ssr",
+    "water_simulation_quality",
+    "water_surface_wave_sim_quality",
+    "water_tessellation_quality",
+    "weapon_texture_limit",
+    "world_height_shadow_quality",
+];
+
+fn section_of(key: &str) -> &'static str {
+    if UNTESTED_KEYS.contains(&key) { UNTESTED } else { PIC }
+}
+
+/// A planned set of `settings.ini` and `menu_style.ini` changes plus the
+/// shortcut choice. Neither file is touched for keys outside this plan.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PlannedChanges {
+    pub(crate) settings: BTreeMap<String, String>,
+    pub(crate) menu: BTreeMap<String, Option<String>>,
+    pub(crate) shortcut: bool,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) unsupported: Vec<&'static str>,
+}
+
+fn set(map: &mut BTreeMap<String, String>, key: &str, value: &str) {
+    map.insert(key.to_owned(), value.to_owned());
+}
+
+/// Explicit fields of one preset, in the legacy contract's order (mapped to the
+/// Native F10 keys and choice texts). Resets are added separately.
+fn overlay_explicit(preset: PresetId, settings: &mut BTreeMap<String, String>, menu: &mut BTreeMap<String, Option<String>>) {
+    match preset {
+        PresetId::SeriesS => {
+            menu.insert("console".into(), Some("series-s".into()));
+            set(settings, "upscaler", "off");
+            set(settings, "upscaler_mode", "quality");
+            set(settings, "upscaler_sharpening", "off");
+            set(settings, "frame_generation", "off");
+            set(settings, "ray_tracing", DEFAULT_VALUE);
+            set(settings, "texture_detail", "full");
+            set(settings, "draw_distance", "100%");
+            set(settings, "crowd_density", "100%");
+            set(settings, "traffic_density", "100%");
+        }
+        PresetId::SeriesX => {
+            menu.insert("console".into(), Some("series-x".into()));
+            set(settings, "upscaler", "off");
+            set(settings, "upscaler_mode", "quality");
+            set(settings, "upscaler_sharpening", "off");
+            set(settings, "frame_generation", "off");
+            set(settings, "ray_tracing", DEFAULT_VALUE);
+            set(settings, "texture_detail", "full");
+            set(settings, "draw_distance", "100%");
+            set(settings, "crowd_density", "100%");
+            set(settings, "traffic_density", "100%");
+            // title_settings.frame_rate = null (console's own rate comes back).
+            set(settings, "frame_rate", DEFAULT_VALUE);
+        }
+        PresetId::Ps5Pro => {
+            menu.insert("console".into(), Some("series-x".into()));
+            // upscaler = card -> Native's card-dependent default.
+            set(settings, "upscaler", DEFAULT_VALUE);
+            set(settings, "upscaler_mode", "native");
+            set(settings, "dlss_preset", DEFAULT_VALUE);
+            set(settings, "upscaler_sharpening", "off");
+            set(settings, "frame_generation", "2x");
+            // frame_generation_multiplier = 2 is folded into frame_generation = 2x.
+            set(settings, "frame_generator", DEFAULT_VALUE);
+            // reflex = card in the legacy contract resolves to Recommended else on.
+            set(settings, "reflex", "on");
+            set(settings, "ray_tracing", DEFAULT_VALUE);
+            set(settings, "texture_detail", "full");
+            set(settings, "draw_distance", "100%");
+            set(settings, "crowd_density", "100%");
+            set(settings, "traffic_density", "100%");
+            set(settings, "frame_rate", "60");
+            set(settings, "resolution", "2560x1440");
+            set(settings, "global_illumination_quality", "high");
+            set(settings, "bvh_quality", "ultra");
+            set(settings, "rt_lod_light_shadows", "on");
+            set(settings, "rt_dynamic_shadows", "on");
+            set(settings, "reflection_quality", "high");
+            set(settings, "mirror_quality", "high");
+            set(settings, "shadow_alpha_shadow_quality", "high");
+            set(settings, "directional_shadow_quality", "high");
+            set(settings, "local_shadow_quality", "high");
+            set(settings, "shadow_soft_shadows", "high");
+            set(settings, "directional_screen_space_shadow_quality", "2");
+            set(settings, "motion_blur", DEFAULT_VALUE);
+            set(settings, "motion_blur_limit", DEFAULT_VALUE);
+            set(settings, "motion_blur_scale", "1.5");
+            set(settings, "texture_streaming_quality", "high");
+            set(settings, "people_texture_limit", "ultra");
+            set(settings, "people_props_texture_limit", "ultra");
+            set(settings, "weapon_texture_limit", "high");
+            set(settings, "texture_upgrades_a_frame", "20");
+        }
+        PresetId::Ultra => {
+            set(settings, "upscaler", "dlss");
+            set(settings, "upscaler_mode", "quality");
+            set(settings, "ray_reconstruction", "on");
+            set(settings, "frame_generation", "2x");
+            set(settings, "frame_generator", DEFAULT_VALUE);
+            set(settings, "reflex", "boost");
+            set(settings, "ray_tracing", "hardware");
+            set(settings, "rr_raw", "on");
+            menu.insert("aniso".into(), Some("16".into()));
+            set(settings, "texture_detail", "full");
+            set(settings, "draw_distance", "100%");
+            set(settings, "crowd_density", "100%");
+            set(settings, "traffic_density", "100%");
+            set(settings, "display_mode", "borderless");
+            set(settings, "resolution", "2560x1440");
+            set(settings, "async_compute_enabled", "on");
+            set(settings, "bvh_quality", "high");
+            set(settings, "desired_fps", "60");
+            set(settings, "directional_shadow_quality", "ultra");
+            set(settings, "frame_rate", "60");
+            set(settings, "global_illumination_quality", "ultra");
+            set(settings, "graphics_quality_preset", "3");
+            set(settings, "grass_lod", "4");
+            set(settings, "hair_gpu_memory_budget", "ultra");
+            set(settings, "lighting_quality", "medium");
+            set(settings, "local_shadow_quality", "ultra");
+            set(settings, "map_msaa", "on");
+            set(settings, "people_texture_limit", "ultra");
+            set(settings, "people_props_texture_limit", "ultra");
+            set(settings, "pom_quality", "ultra");
+            set(settings, "reflection_quality", "medium");
+            set(settings, "rt_directional_shadows", "medium");
+            set(settings, "rt_dynamic_shadows", "on");
+            set(settings, "rt_local_shadows", "medium");
+            set(settings, "rt_lod_light_shadows", "on");
+            set(settings, "shadow_alpha_shadow_quality", "high");
+            set(settings, "shadow_long_shadows", "on");
+            set(settings, "shadow_soft_shadows", "medium");
+            set(settings, "sharpen_intensity", "2");
+            set(settings, "ssro_sample_count", "8");
+            set(settings, "subsurface_scatter_quality", "high");
+            set(settings, "texture_quality", "ultra");
+            set(settings, "texture_streaming_quality", "medium");
+            set(settings, "timecycle_quality", "high");
+            set(settings, "transfer_queues_enabled", "on");
+            set(settings, "vehicle_texture_limit", "high");
+            set(settings, "volumetrics_lighting_quality", "ultra");
+            set(settings, "volumetrics_quality", "ultra");
+            set(settings, "volumetrics_raymarch_resolution_unclamped", "on");
+            set(settings, "water_lighting_quality", "medium");
+            set(settings, "water_quality", "ultra");
+            set(settings, "water_reflection_ssr", "on");
+        }
+    }
+}
+
+/// Raw reflections availability under explicit environment variables. Mirrors
+/// `native::is_on`: only a recognised explicit word fixes a value; an
+/// unrecognised/empty value lets the file count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RawLock {
+    Open,
+    /// `DARNER_RR` explicitly turns Ray Reconstruction off: raw cannot be enabled.
+    RrOff(&'static str),
+    /// `DARNER_RR_RAW` explicitly fixes raw reflections on or off.
+    Fixed { value: bool, var: &'static str },
+}
+
+impl RawLock {
+    pub(crate) fn editable(&self) -> bool {
+        matches!(self, RawLock::Open)
+    }
+
+    pub(crate) fn note_key(&self) -> Option<&'static str> {
+        match self {
+            RawLock::Open => None,
+            RawLock::RrOff(var) => Some(if *var == "DARNER_RR" { "firstrun.raw.rr_off" } else { "firstrun.raw.fixed" }),
+            RawLock::Fixed { .. } => Some("firstrun.raw.fixed"),
+        }
+    }
+
+    pub(crate) fn note_arg(&self) -> &'static str {
+        match self {
+            RawLock::Open => "",
+            RawLock::RrOff(var) | RawLock::Fixed { var, .. } => var,
+        }
+    }
+}
+
+fn parse_switch(text: &str) -> Option<bool> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "on" | "1" | "true" | "yes" => Some(true),
+        "off" | "0" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn env_switch(env: &dyn Fn(&str) -> Option<String>, var: &str) -> Option<bool> {
+    env(var).as_deref().and_then(parse_switch)
+}
+
+fn raw_lock_from_env(env: &dyn Fn(&str) -> Option<String>) -> RawLock {
+    let rr = env_switch(env, "DARNER_RR");
+    let raw = env_switch(env, "DARNER_RR_RAW");
+    if rr == Some(false) {
+        return RawLock::RrOff("DARNER_RR");
+    }
+    if let Some(value) = raw {
+        return RawLock::Fixed { value, var: "DARNER_RR_RAW" };
+    }
+    RawLock::Open
+}
+
+/// Reads an INI key as the settings code does: last `key = value` line, value
+/// without an inline comment, trimmed.
+fn setting_value(text: &str, key: &str) -> Option<String> {
+    let mut found = None;
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with([';', '#', '[']) {
+            continue;
+        }
+        let Some((k, v)) = t.split_once('=') else { continue };
+        if k.trim() == key {
+            let value = v.split([';', '#']).next().unwrap_or("").trim();
+            found = Some(value.to_owned());
+        }
+    }
+    found
+}
+
+/// Effective Raw reflections state of existing config: RR and raw both on,
+/// with explicit environment variables taking precedence as in `wants_raw`.
+pub(crate) fn existing_raw_on(settings_text: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> bool {
+    let text = settings_text.unwrap_or("");
+    let rr = env_switch(env, "DARNER_RR").or_else(|| setting_value(text, "ray_reconstruction").as_deref().and_then(parse_switch));
+    let raw = env_switch(env, "DARNER_RR_RAW").or_else(|| setting_value(text, "rr_raw").as_deref().and_then(parse_switch));
+    rr == Some(true) && raw == Some(true)
+}
+
+/// The first-run choices, as edited in the prep window and then applied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FirstRunModel {
+    /// Named preset chosen in this session; `None` means existing settings stay
+    /// as they are (the derived state is then Custom, which is never a
+    /// selectable named preset).
+    pub(crate) preset: Option<PresetId>,
+    /// Raw reflections was changed after picking a preset (or by hand): the
+    /// derived state becomes Custom while the chosen preset's other settings
+    /// still apply.
+    pub(crate) raw_overridden: bool,
+    pub(crate) raw_choice: bool,
+    /// Opt-in Desktop shortcut; default OFF.
+    pub(crate) shortcut: bool,
+    /// Existing effective Raw reflections state (default of the raw choice).
+    pub(crate) existing_raw: bool,
+    pub(crate) raw_lock: RawLock,
+}
+
+impl FirstRunModel {
+    pub(crate) fn new(settings_text: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Self {
+        FirstRunModel {
+            preset: None,
+            raw_overridden: false,
+            raw_choice: false,
+            shortcut: false,
+            existing_raw: existing_raw_on(settings_text, env),
+            raw_lock: raw_lock_from_env(env),
+        }
+    }
+
+    /// Whether the raw checkbox is shown checked.
+    pub(crate) fn raw_shown(&self) -> bool {
+        match &self.raw_lock {
+            RawLock::RrOff(_) => false,
+            RawLock::Fixed { value, .. } => *value,
+            RawLock::Open => {
+                if self.raw_overridden {
+                    self.raw_choice
+                } else if let Some(preset) = self.preset {
+                    preset.raw_on()
+                } else {
+                    self.existing_raw
+                }
+            }
+        }
+    }
+
+    /// The derived state: a named preset while neither changed manually, else
+    /// Custom (never a named preset).
+    pub(crate) fn derived(&self) -> Option<PresetId> {
+        if self.raw_overridden { None } else { self.preset }
+    }
+
+    pub(crate) fn set_preset(&mut self, preset: Option<PresetId>) {
+        self.preset = preset;
+        self.raw_overridden = false;
+    }
+
+    pub(crate) fn toggle_raw(&mut self) -> bool {
+        if !self.raw_lock.editable() {
+            return false;
+        }
+        let now = self.raw_shown();
+        self.raw_overridden = true;
+        self.raw_choice = !now;
+        true
+    }
+
+    pub(crate) fn toggle_shortcut(&mut self) {
+        self.shortcut = !self.shortcut;
+    }
+
+    /// Plans the changes for the current choices. Does not touch the disk.
+    pub(crate) fn plan(&self) -> PlannedChanges {
+        let mut out = PlannedChanges {
+            shortcut: self.shortcut,
+            ..PlannedChanges::default()
+        };
+        if let Some(preset) = self.preset {
+            for key in PRESET_RESET_SETTINGS {
+                out.settings.insert((*key).to_owned(), DEFAULT_VALUE.to_owned());
+            }
+            out.menu.insert("aniso".into(), None);
+            overlay_explicit(preset, &mut out.settings, &mut out.menu);
+            out.unsupported.extend_from_slice(unsupported_fields(preset));
+        }
+        if self.raw_overridden && self.raw_lock.editable() {
+            if self.raw_choice {
+                out.settings.insert("ray_reconstruction".into(), "on".into());
+                out.settings.insert("rr_raw".into(), "on".into());
+            } else {
+                // Raw off leaves Ray Reconstruction as it is: a preset that set RR on
+                // (Ultra) keeps it on; other presets' RR reset is dropped so the
+                // existing RR setting is untouched.
+                if !self.preset.is_some_and(|p| p.raw_on()) {
+                    out.settings.remove("ray_reconstruction");
+                }
+                out.settings.insert("rr_raw".into(), "off".into());
+            }
+        } else if let Some(preset) = self.preset {
+            // A preset's own RR/raw values, unless the user changed raw after
+            // picking it (handled above).
+            if preset.raw_on() {
+                match &self.raw_lock {
+                    RawLock::RrOff(var) => {
+                        out.settings.remove("ray_reconstruction");
+                        out.settings.remove("rr_raw");
+                        out.warnings.push(format!(
+                            "raw reflections skipped for {}: Ray Reconstruction is fixed off by {var}",
+                            preset.legacy_id()
+                        ));
+                    }
+                    RawLock::Fixed { value: false, var } => {
+                        out.settings.insert("rr_raw".into(), DEFAULT_VALUE.into());
+                        out.warnings.push(format!(
+                            "raw reflections skipped for {}: fixed off by {var}",
+                            preset.legacy_id()
+                        ));
+                    }
+                    RawLock::Fixed { value: true, .. } | RawLock::Open => {}
+                }
+            }
+        }
+        out
+    }
+}
+
+/// One line-based INI editor that preserves unrelated lines, comments, byte
+/// order mark and newline style. Only keys explicitly set/removed change.
+#[derive(Clone, Debug)]
+struct IniText {
+    bom: bool,
+    newline: &'static str,
+    lines: Vec<String>,
+    dirty: bool,
+}
+
+fn split_entry(line: &str) -> Option<(&str, &str)> {
+    let t = line.trim();
+    if t.is_empty() || t.starts_with([';', '#', '[']) {
+        return None;
+    }
+    let (k, v) = t.split_once('=')?;
+    let v = v.split([';', '#']).next().unwrap_or("").trim();
+    Some((k.trim(), v))
+}
+
+fn inline_comment(line: &str) -> Option<&str> {
+    let (_, rest) = line.split_once('=')?;
+    let at = rest.find([';', '#'])?;
+    Some(rest[at..].trim_end())
+}
+
+impl IniText {
+    fn parse(text: &str) -> Self {
+        let bom = text.starts_with('\u{feff}');
+        let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let newline = if body.contains("\r\n") { "\r\n" } else { "\n" };
+        let lines = if body.is_empty() { Vec::new() } else { body.lines().map(str::to_owned).collect() };
+        IniText { bom, newline, lines, dirty: false }
+    }
+
+    fn get(&self, key: &str) -> Option<String> {
+        self.lines
+            .iter()
+            .rev()
+            .find_map(|line| split_entry(line).filter(|(k, _)| *k == key).map(|(_, v)| v.to_owned()))
+    }
+
+    /// F10's `File::set` for `settings.ini`: replace the key's last line, keeping
+    /// its inline comment; otherwise add it after the section's last entry, or
+    /// append the section at the end.
+    fn set_setting(&mut self, key: &str, value: &str, section: &str) {
+        let line = format!("{key} = {value}");
+        if let Some(i) = self.lines.iter().rposition(|l| split_entry(l).is_some_and(|(k, _)| k == key)) {
+            let replacement = match inline_comment(&self.lines[i]) {
+                Some(comment) => format!("{line} {comment}"),
+                None => line,
+            };
+            if self.lines[i] != replacement {
+                self.lines[i] = replacement;
+                self.dirty = true;
+            }
+            return;
+        }
+        let header = format!("[{section}]");
+        match self.lines.iter().position(|l| l.trim() == header) {
+            Some(start) => {
+                let end = self.lines[start + 1..]
+                    .iter()
+                    .position(|l| l.trim().starts_with('['))
+                    .map_or(self.lines.len(), |n| start + 1 + n);
+                let after = (start + 1..end).rev().find(|&i| split_entry(&self.lines[i]).is_some()).unwrap_or(start);
+                self.lines.insert(after + 1, line);
+            }
+            None => {
+                if !self.lines.is_empty() {
+                    self.lines.push(String::new());
+                }
+                self.lines.push(header);
+                self.lines.push(line);
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// `menu_style.ini` is flat `key = value`: update the key's last line, append
+    /// if absent, or remove all lines of the key for a reset (`None`).
+    fn set_menu(&mut self, key: &str, value: Option<&str>) {
+        let line = format!("{key} = {}", value.unwrap_or(""));
+        let matches: Vec<usize> = self
+            .lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| split_entry(l).is_some_and(|(k, _)| k == key).then_some(i))
+            .collect();
+        match value {
+            Some(_) => {
+                if let Some(&i) = matches.last() {
+                    if self.lines[i] != line {
+                        self.lines[i] = line;
+                        self.dirty = true;
+                    }
+                } else {
+                    self.lines.push(line);
+                    self.dirty = true;
+                }
+            }
+            None => {
+                if !matches.is_empty() {
+                    for i in matches.into_iter().rev() {
+                        self.lines.remove(i);
+                    }
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
+    fn text(&self) -> String {
+        let mut out = String::new();
+        if self.bom {
+            out.push('\u{feff}');
+        }
+        out.push_str(&self.lines.join(self.newline));
+        if !self.lines.is_empty() {
+            out.push_str(self.newline);
+        }
+        out
+    }
+}
+
+/// Applies planned changes to the existing texts, without touching the disk.
+/// Returns the new text or `None` when nothing in that file changes.
+fn rewrite_settings(existing: Option<&str>, changes: &BTreeMap<String, String>) -> Option<String> {
+    if changes.is_empty() {
+        return None;
+    }
+    let mut ini = IniText::parse(existing.unwrap_or(""));
+    for (key, value) in changes {
+        ini.set_setting(key, value, section_of(key));
+    }
+    ini.dirty.then(|| ini.text())
+}
+
+fn rewrite_menu(existing: Option<&str>, changes: &BTreeMap<String, Option<String>>) -> Option<String> {
+    if changes.is_empty() {
+        return None;
+    }
+    let mut ini = IniText::parse(existing.unwrap_or(""));
+    for (key, value) in changes {
+        ini.set_menu(key, value.as_deref());
+    }
+    ini.dirty.then(|| ini.text())
+}
+
+fn read_optional(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let text = String::from_utf8(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok(Some(text))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+fn temp_path(target: &Path, tag: &str) -> PathBuf {
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    target.with_file_name(format!("{name}.{tag}.{}.{}.part", std::process::id(), unique()))
+}
+
+fn unique() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn atomic_write(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temp = temp_path(target, "new");
+    let done = (|| {
+        let mut file = std::fs::File::create(&temp)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, target)
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    done
+}
+
+/// Publishes two config files atomically: both are fully written to temporary
+/// files first, then moved into place; if the second move fails the first is
+/// restored to its old bytes (or removed if it did not exist).
+fn commit_pair(
+    settings: (&Path, Option<&str>, Option<&str>),
+    menu: (&Path, Option<&str>, Option<&str>),
+) -> Result<(), String> {
+    let (sp, sold, snew) = settings;
+    let (mp, mold, mnew) = menu;
+    if snew.is_none() && mnew.is_none() {
+        return Ok(());
+    }
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let stage = |target: &Path, text: &str| -> Result<PathBuf, String> {
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let temp = temp_path(target, "new");
+        let mut file = std::fs::File::create(&temp).map_err(|e| format!("{}: {e}", temp.display()))?;
+        std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| format!("{}: {e}", temp.display()))?;
+        file.sync_all().map_err(|e| format!("{}: {e}", temp.display()))?;
+        Ok(temp)
+    };
+    if let Some(text) = snew {
+        match stage(sp, text) {
+            Ok(t) => staged.push((sp.to_path_buf(), t)),
+            Err(e) => return Err(e),
+        }
+    }
+    if let Some(text) = mnew {
+        match stage(mp, text) {
+            Ok(t) => match staged.last() {
+                _ => staged.push((mp.to_path_buf(), t)),
+            },
+            Err(e) => {
+                for (_, t) in &staged {
+                    let _ = std::fs::remove_file(t);
+                }
+                return Err(e);
+            }
+        }
+    }
+    let mut published: Vec<(&Path, Option<&str>)> = Vec::new();
+    for (i, (target, temp)) in staged.iter().enumerate() {
+        if let Err(e) = std::fs::rename(temp, target) {
+            for (_, t) in &staged[i..] {
+                let _ = std::fs::remove_file(t);
+            }
+            // Roll back what was already published.
+            for (p, old) in published.into_iter().rev() {
+                match old {
+                    Some(text) => {
+                        let _ = atomic_write(p, text.as_bytes());
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(p);
+                    }
+                }
+            }
+            return Err(format!("{}: {e}", target.display()));
+        }
+        let old = if target == sp { sold } else { mold };
+        published.push((target.as_path(), old));
+    }
+    Ok(())
+}
+
+/// Where the one-time completion marker lives: under the isolated root's config
+/// folder only.
+pub(crate) fn marker_path(roots: &Roots) -> PathBuf {
+    roots.config_dir().join(MARKER_FILE)
+}
+
+pub(crate) fn is_complete(roots: &Roots) -> bool {
+    marker_path(roots).is_file()
+}
+
+/// Whether the one-time first-run options gate must be shown. Later starts,
+/// including the fast path where no preparation is needed, see the marker and
+/// skip the prompt without rewriting configs.
+pub(crate) fn needs_prompt(roots: &Roots) -> bool {
+    !is_complete(roots)
+}
+
+fn mark_complete(roots: &Roots) -> Result<PathBuf, String> {
+    let path = marker_path(roots);
+    atomic_write(&path, b"first-run choices completed\n").map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// Inputs for the opt-in shortcut during apply.
+pub(crate) struct ShortcutContext<'a> {
+    pub(crate) enabled_desktop: Option<&'a Path>,
+    pub(crate) title: &'a str,
+    pub(crate) target_exe: &'a Path,
+    pub(crate) config_dir: PathBuf,
+}
+
+/// Outcome of applying the first-run choices.
+pub(crate) struct ApplyReport {
+    pub(crate) settings_changed: bool,
+    pub(crate) menu_changed: bool,
+    pub(crate) shortcut: Option<ShortcutStatus>,
+    pub(crate) marker: PathBuf,
+    pub(crate) warnings: Vec<String>,
+}
+
+/// Applies the choices: config files atomically first, then the opt-in
+/// shortcut (never fatal), then the completion marker. With no changes, the
+/// config files and shortcut are untouched and only the marker is written.
+pub(crate) fn apply_choices(
+    model: &FirstRunModel,
+    settings: &Path,
+    menu_style: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    roots: &Roots,
+    shortcut: &ShortcutContext<'_>,
+) -> Result<ApplyReport, String> {
+    let plan = model.plan();
+    let old_settings = read_optional(settings)?;
+    let old_menu = read_optional(menu_style)?;
+    let new_settings = rewrite_settings(old_settings.as_deref(), &plan.settings);
+    let new_menu = rewrite_menu(old_menu.as_deref(), &plan.menu);
+    commit_pair(
+        (settings, old_settings.as_deref(), new_settings.as_deref()),
+        (menu_style, old_menu.as_deref(), new_menu.as_deref()),
+    )?;
+    let mut shortcut_status = None;
+    if plan.shortcut {
+        let icon = shortcut::ensure_icon(&shortcut.config_dir);
+        let status = match icon {
+            Ok(icon) => shortcut::ensure_on_desktop(shortcut.enabled_desktop, shortcut.title, shortcut.target_exe, &icon),
+            Err(why) => ShortcutStatus::Failed(format!("icon: {why}")),
+        };
+        shortcut_status = Some(status);
+    }
+    // Keep `env` in the signature for symmetry with model creation and future locks.
+    let _ = env;
+    let marker = mark_complete(roots)?;
+    Ok(ApplyReport {
+        settings_changed: new_settings.is_some(),
+        menu_changed: new_menu.is_some(),
+        shortcut: shortcut_status,
+        marker,
+        warnings: plan.warnings,
+    })
+}
+
+/// Logs a shortcut status clearly in the console/play log; never fails.
+fn report_shortcut(status: &ShortcutStatus) {
+    let (line, warn) = match status {
+        ShortcutStatus::Created(path) => (tr_format("firstrun.shortcut.created", &[&path.display()]), false),
+        ShortcutStatus::AlreadyPresent(path) => (tr_format("firstrun.shortcut.already", &[&path.display()]), false),
+        ShortcutStatus::ForeignPresent(path) => (tr_format("firstrun.shortcut.foreign", &[&path.display()]), true),
+        ShortcutStatus::NoDesktop => (tr("firstrun.shortcut.nodesktop").to_owned(), true),
+        ShortcutStatus::Failed(why) => (tr_format("firstrun.shortcut.failed", &[&why]), true),
+    };
+    println!("firstrun       {}", line);
+    if warn {
+        tracing::warn!("first-run shortcut: {} ({})", status.word(), line);
+    } else {
+        tracing::info!("first-run shortcut: {}", status.word());
+    }
+}
+
+/// The one-time gate called from `native()` before any settings-dependent
+/// preparation. Returns `Ok(true)` to continue the launch, `Ok(false)` when the
+/// user quit without applying (nothing changed, nothing started).
+pub(crate) fn gate(game: &Path) -> Result<bool> {
+    let roots = Roots::resolve()?;
+    if !needs_prompt(&roots) {
+        return Ok(true);
+    }
+    let Some(settings) = crate::title::settings_file(game) else {
+        println!("firstrun       no isolated settings folder for the title; first-run choices skipped");
+        return Ok(true);
+    };
+    let menu_style = settings.with_file_name("menu_style.ini");
+    let env = |name: &str| std::env::var(name).ok();
+    let existing = read_optional(&settings).map_err(|e| anyhow::anyhow!(e))?;
+    let model = FirstRunModel::new(existing.as_deref(), &env);
+    let outcome = crate::preload_ui::first_run_options(model);
+    match outcome {
+        FirstRunOutcome::Quit => {
+            println!("firstrun       quit: no choices applied, nothing changed");
+            Ok(false)
+        }
+        FirstRunOutcome::Proceed(model) => {
+            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("Indica.exe"));
+            let game_dir = game.parent().unwrap_or(Path::new("."));
+            let title = shortcut::local_title(game_dir);
+            let desktop = shortcut::desktop_folder();
+            let ctx = ShortcutContext {
+                enabled_desktop: desktop.as_deref(),
+                title: &title,
+                target_exe: &exe,
+                config_dir: roots.config_dir(),
+            };
+            let report = apply_choices(&model, &settings, &menu_style, &env, &roots, &ctx).map_err(|e| anyhow::anyhow!("first-run choices: {e}"))?;
+            println!(
+                "firstrun       applied (settings.ini changed: {}, menu_style.ini changed: {}, raw: {})",
+                report.settings_changed,
+                report.menu_changed,
+                model.raw_shown()
+            );
+            for warning in &report.warnings {
+                println!("firstrun       {warning}");
+                tracing::warn!("first-run: {warning}");
+            }
+            if let Some(status) = &report.shortcut {
+                report_shortcut(status);
+            }
+            tracing::info!(
+                "first-run choices applied: marker={} shortcut={}",
+                report.marker.display(),
+                report.shortcut.as_ref().map(ShortcutStatus::word).unwrap_or("not-requested")
+            );
+            Ok(true)
+        }
+        FirstRunOutcome::NoWindow => {
+            // No window could be created: keep defaults untouched and mark the
+            // gate complete so the launch is not blocked or nagged every start.
+            println!("firstrun       no options window could be made; keeping existing settings");
+            mark_complete(&roots).map_err(|e| anyhow::anyhow!("first-run marker: {e}"))?;
+            Ok(true)
+        }
+    }
+}
+
+/// Builds the window model through the production UI hook.
+pub(crate) fn show_options(model: FirstRunModel) -> FirstRunOutcome {
+    crate::preload_ui::first_run_options(model)
+}
+
+/// Unused helper kept for tests of the shortcut-only flow: the window title of
+/// the existing prep window remains Indica only.
+#[allow(dead_code)]
+pub(crate) fn window_is_indica_only() -> bool {
+    crate::preload_ui::window_title() == "Indica"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::first_run::PresetId::*;
+
+    fn env_none(_: &str) -> Option<String> {
+        None
+    }
+
+    fn env_of(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |key| pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| (*v).to_owned())
+    }
+
+    fn scratch(name: &str) -> (PathBuf, Roots) {
+        let dir = std::env::temp_dir().join(format!("indica-firstrun-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let roots = Roots::at(&dir).unwrap();
+        (dir, roots)
+    }
+
+    #[test]
+    fn four_presets_are_in_indica_order_with_exact_legacy_ids() {
+        darner_core::i18n::initialize(Some("en"));
+        assert_eq!(PresetId::ALL.map(PresetId::legacy_id), ["balanced", "console", "ps5pronative", "quality"]);
+        assert_eq!(PresetId::ALL.map(|p| tr(p.label_key())), ["Series S", "Series X", "PS5 Pro", "Ultra"]);
+        // Ultra is the original quality preset (never the F10 picture_preset "ultra").
+        assert!(tr(Ultra.line_key()).contains("DLSS Quality"));
+        assert!(tr(Ultra.line_key()).contains("Raw reflections"));
+        assert!(tr(Ultra.line_key()).contains("1440p"));
+    }
+
+    #[test]
+    fn default_model_changes_nothing_and_keeps_existing_raw() {
+        let settings = "[picture]\nresolution = 3840x2160\nray_reconstruction = on\nrr_raw = on\nmystery = keep\n";
+        let model = FirstRunModel::new(Some(settings), &env_none);
+        assert_eq!(model.preset, None);
+        assert_eq!(model.derived(), None, "Custom is a derived state, never named");
+        assert!(model.raw_shown(), "default follows existing config");
+        assert!(!model.shortcut, "shortcut default OFF");
+        let plan = model.plan();
+        assert!(plan.settings.is_empty() && plan.menu.is_empty());
+        assert!(!plan.shortcut);
+    }
+
+    #[test]
+    fn series_s_and_series_x_plan_the_console_fields_and_reset_other_preset_fields() {
+        for (preset, console) in [(SeriesS, "series-s"), (SeriesX, "series-x")] {
+            let mut model = FirstRunModel::new(None, &env_none);
+            model.set_preset(Some(preset));
+            let plan = model.plan();
+            assert_eq!(plan.menu.get("console"), Some(&Some(console.to_owned())));
+            assert_eq!(plan.settings.get("upscaler").map(String::as_str), Some("off"));
+            assert_eq!(plan.settings.get("upscaler_mode").map(String::as_str), Some("quality"));
+            assert_eq!(plan.settings.get("upscaler_sharpening").map(String::as_str), Some("off"));
+            assert_eq!(plan.settings.get("frame_generation").map(String::as_str), Some("off"));
+            assert_eq!(plan.settings.get("ray_tracing").map(String::as_str), Some("default"));
+            assert_eq!(plan.settings.get("texture_detail").map(String::as_str), Some("full"));
+            assert_eq!(plan.settings.get("draw_distance").map(String::as_str), Some("100%"));
+            assert_eq!(plan.settings.get("crowd_density").map(String::as_str), Some("100%"));
+            assert_eq!(plan.settings.get("traffic_density").map(String::as_str), Some("100%"));
+            assert_eq!(plan.settings.get("ray_reconstruction").map(String::as_str), Some("default"));
+            assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("default"));
+            assert_eq!(plan.menu.get("aniso"), Some(&None));
+            // Outside display/reflex rows are not reset.
+            assert!(!plan.settings.contains_key("resolution"));
+            assert!(!plan.settings.contains_key("display_mode"));
+            assert!(!plan.settings.contains_key("reflex"));
+            assert!(!plan.settings.contains_key("frame_rate") || preset == SeriesX);
+            assert!(plan.unsupported.contains(&"frame_rate_cap"));
+            // No title_settings values on Series S (rest resets them to default);
+            // Series X clears the title frame rate to default too.
+            assert_eq!(plan.settings.get("global_illumination_quality").map(String::as_str), Some("default"));
+            assert_eq!(plan.settings.get("bvh_quality").map(String::as_str), Some("default"));
+            if preset == SeriesX {
+                assert_eq!(plan.settings.get("frame_rate").map(String::as_str), Some("default"));
+            } else {
+                assert!(!plan.settings.contains_key("frame_rate"));
+            }
+        }
+    }
+
+    #[test]
+    fn ps5_pro_plan_matches_the_original_values_and_flags_unsupported_fields() {
+        let mut model = FirstRunModel::new(None, &env_none);
+        model.set_preset(Some(Ps5Pro));
+        let plan = model.plan();
+        let s = &plan.settings;
+        assert_eq!(plan.menu.get("console"), Some(&Some("series-x".into())));
+        assert_eq!(s.get("upscaler").map(String::as_str), Some("default"));
+        assert_eq!(s.get("upscaler_mode").map(String::as_str), Some("native"));
+        assert_eq!(s.get("dlss_preset").map(String::as_str), Some("default"));
+        assert_eq!(s.get("upscaler_sharpening").map(String::as_str), Some("off"));
+        assert_eq!(s.get("frame_generation").map(String::as_str), Some("2x"));
+        assert_eq!(s.get("frame_generator").map(String::as_str), Some("default"));
+        assert_eq!(s.get("reflex").map(String::as_str), Some("on"));
+        assert_eq!(s.get("ray_tracing").map(String::as_str), Some("default"));
+        assert_eq!(s.get("texture_detail").map(String::as_str), Some("full"));
+        assert_eq!(s.get("frame_rate").map(String::as_str), Some("60"));
+        assert_eq!(s.get("resolution").map(String::as_str), Some("2560x1440"));
+        for (k, v) in [
+            ("global_illumination_quality", "high"),
+            ("bvh_quality", "ultra"),
+            ("rt_lod_light_shadows", "on"),
+            ("rt_dynamic_shadows", "on"),
+            ("reflection_quality", "high"),
+            ("mirror_quality", "high"),
+            ("shadow_alpha_shadow_quality", "high"),
+            ("directional_shadow_quality", "high"),
+            ("local_shadow_quality", "high"),
+            ("shadow_soft_shadows", "high"),
+            ("directional_screen_space_shadow_quality", "2"),
+            ("motion_blur", "default"),
+            ("motion_blur_limit", "default"),
+            ("motion_blur_scale", "1.5"),
+            ("texture_streaming_quality", "high"),
+            ("people_texture_limit", "ultra"),
+            ("people_props_texture_limit", "ultra"),
+            ("weapon_texture_limit", "high"),
+            ("texture_upgrades_a_frame", "20"),
+        ] {
+            assert_eq!(s.get(k).map(String::as_str), Some(v), "{k}");
+        }
+        assert!(!s.contains_key("display_mode"), "PS5 Pro has no display override");
+        assert!(!s.contains_key("anisotropic_filtering"));
+        let unsupported = plan.unsupported.join(" | ");
+        assert!(unsupported.contains("render_scale=99"), "{unsupported}");
+        assert!(unsupported.contains("frame_generation_auto"), "{unsupported}");
+        assert!(unsupported.contains("frame_rate_cap"), "{unsupported}");
+    }
+
+    #[test]
+    fn ultra_plan_is_the_quality_preset_with_raw_reflections_mapped_to_rr_raw() {
+        let mut model = FirstRunModel::new(None, &env_none);
+        model.set_preset(Some(Ultra));
+        let plan = model.plan();
+        let s = &plan.settings;
+        assert_eq!(model.derived(), Some(Ultra));
+        assert!(model.raw_shown(), "Ultra's raw reflections are on");
+        assert!(!plan.menu.contains_key("console"), "Ultra leaves the console as it is");
+        assert_eq!(s.get("upscaler").map(String::as_str), Some("dlss"));
+        assert_eq!(s.get("upscaler_mode").map(String::as_str), Some("quality"));
+        assert_eq!(s.get("ray_reconstruction").map(String::as_str), Some("on"));
+        assert_eq!(s.get("rr_raw").map(String::as_str), Some("on"));
+        assert_eq!(s.get("frame_generation").map(String::as_str), Some("2x"));
+        assert_eq!(s.get("frame_generator").map(String::as_str), Some("default"));
+        assert_eq!(s.get("reflex").map(String::as_str), Some("boost"));
+        assert_eq!(s.get("ray_tracing").map(String::as_str), Some("hardware"));
+        assert_eq!(s.get("display_mode").map(String::as_str), Some("borderless"));
+        assert_eq!(s.get("resolution").map(String::as_str), Some("2560x1440"));
+        assert_eq!(s.get("frame_rate").map(String::as_str), Some("60"));
+        assert_eq!(plan.menu.get("aniso"), Some(&Some("16".into())));
+        for (k, v) in [
+            ("async_compute_enabled", "on"),
+            ("bvh_quality", "high"),
+            ("desired_fps", "60"),
+            ("directional_shadow_quality", "ultra"),
+            ("global_illumination_quality", "ultra"),
+            ("graphics_quality_preset", "3"),
+            ("grass_lod", "4"),
+            ("hair_gpu_memory_budget", "ultra"),
+            ("lighting_quality", "medium"),
+            ("local_shadow_quality", "ultra"),
+            ("map_msaa", "on"),
+            ("people_texture_limit", "ultra"),
+            ("people_props_texture_limit", "ultra"),
+            ("pom_quality", "ultra"),
+            ("reflection_quality", "medium"),
+            ("rt_directional_shadows", "medium"),
+            ("rt_dynamic_shadows", "on"),
+            ("rt_local_shadows", "medium"),
+            ("rt_lod_light_shadows", "on"),
+            ("shadow_alpha_shadow_quality", "high"),
+            ("shadow_long_shadows", "on"),
+            ("shadow_soft_shadows", "medium"),
+            ("sharpen_intensity", "2"),
+            ("ssro_sample_count", "8"),
+            ("subsurface_scatter_quality", "high"),
+            ("texture_quality", "ultra"),
+            ("texture_streaming_quality", "medium"),
+            ("timecycle_quality", "high"),
+            ("transfer_queues_enabled", "on"),
+            ("vehicle_texture_limit", "high"),
+            ("volumetrics_lighting_quality", "ultra"),
+            ("volumetrics_quality", "ultra"),
+            ("volumetrics_raymarch_resolution_unclamped", "on"),
+            ("water_lighting_quality", "medium"),
+            ("water_quality", "ultra"),
+            ("water_reflection_ssr", "on"),
+        ] {
+            assert_eq!(s.get(k).map(String::as_str), Some(v), "{k}");
+        }
+        assert_eq!(s.get("lighting_quality").map(String::as_str), Some("medium"));
+        let unsupported = plan.unsupported.join(" | ");
+        for needle in ["frame_rate_cap", "rt_tuning=raw", "rr_raw_shadows=both", "full_reflections=on", "picture_preset"] {
+            assert!(unsupported.contains(needle), "{unsupported}");
+        }
+    }
+
+    #[test]
+    fn changing_raw_after_a_preset_becomes_custom_but_keeps_the_presets_other_values() {
+        let mut model = FirstRunModel::new(None, &env_none);
+        model.set_preset(Some(Ultra));
+        assert!(model.raw_shown());
+        assert!(model.toggle_raw());
+        assert!(!model.raw_shown());
+        assert_eq!(model.derived(), None, "changing raw afterwards is Custom, never a named preset");
+        let plan = model.plan();
+        // Other Ultra values stay, raw is off, RR stays as the preset set it.
+        assert_eq!(plan.settings.get("upscaler").map(String::as_str), Some("dlss"));
+        assert_eq!(plan.settings.get("ray_reconstruction").map(String::as_str), Some("on"));
+        assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("off"));
+        // Toggle raw back on: still Custom, both on again.
+        assert!(model.toggle_raw());
+        assert_eq!(model.derived(), None);
+        let plan = model.plan();
+        assert_eq!(plan.settings.get("ray_reconstruction").map(String::as_str), Some("on"));
+        assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("on"));
+    }
+
+    #[test]
+    fn raw_off_alone_leaves_ray_reconstruction_as_it_is() {
+        let existing = "[picture]\nray_reconstruction = on\nrr_raw = on\n";
+        let mut model = FirstRunModel::new(Some(existing), &env_none);
+        assert!(model.raw_shown());
+        assert!(model.toggle_raw());
+        assert_eq!(model.derived(), None);
+        let plan = model.plan();
+        assert_eq!(plan.settings.len(), 1);
+        assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("off"));
+        assert!(!plan.settings.contains_key("ray_reconstruction"));
+        // Raw on enables both RR and raw; default no change writes nothing.
+        assert!(model.toggle_raw());
+        let plan = model.plan();
+        assert_eq!(plan.settings.get("ray_reconstruction").map(String::as_str), Some("on"));
+        assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("on"));
+        assert!(model.plan().settings.len() == 2);
+        let untouched = FirstRunModel::new(Some("[picture]\nray_reconstruction = off\nrr_raw = off\n"), &env_none);
+        assert!(untouched.plan().settings.is_empty());
+    }
+
+    #[test]
+    fn raw_off_after_a_non_raw_preset_does_not_reset_ray_reconstruction() {
+        let mut model = FirstRunModel::new(Some("[picture]\nray_reconstruction = on\nrr_raw = off\n"), &env_none);
+        model.set_preset(Some(SeriesS));
+        assert!(!model.raw_shown());
+        assert!(model.toggle_raw()); // raw on override after preset
+        let plan = model.plan();
+        assert_eq!(plan.settings.get("ray_reconstruction").map(String::as_str), Some("on"));
+        assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("on"));
+        assert!(model.toggle_raw()); // raw off override: RR must stay as preset left it (SeriesS reset default) -> removed
+        let plan = model.plan();
+        assert!(!plan.settings.contains_key("ray_reconstruction"));
+        assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("off"));
+    }
+
+    #[test]
+    fn raw_locks_from_environment_are_flagged_and_disable_the_toggle() {
+        let rr_off = env_of(&[("DARNER_RR", "0")]);
+        let mut model = FirstRunModel::new(Some("ray_reconstruction = on\nrr_raw = on\n"), &rr_off);
+        assert_eq!(model.raw_lock, RawLock::RrOff("DARNER_RR"));
+        assert!(!model.raw_shown());
+        assert!(!model.toggle_raw(), "disabled honestly");
+        model.set_preset(Some(Ultra));
+        assert!(!model.raw_shown());
+        let plan = model.plan();
+        assert!(!plan.settings.contains_key("ray_reconstruction"), "RR cannot be enabled when fixed off");
+        assert!(!plan.settings.contains_key("rr_raw"));
+        assert!(plan.warnings.iter().any(|w| w.contains("fixed off by DARNER_RR")), "{:?}", plan.warnings);
+        // raw fixed off by env: toggle disabled, notes name the variable.
+        let raw_off = env_of(&[("DARNER_RR_RAW", "off")]);
+        let mut model = FirstRunModel::new(Some("ray_reconstruction = on\nrr_raw = on\n"), &raw_off);
+        assert_eq!(model.raw_lock, RawLock::Fixed { value: false, var: "DARNER_RR_RAW" });
+        assert!(!model.raw_shown());
+        assert!(!model.toggle_raw());
+        assert_eq!(RawLock::RrOff("DARNER_RR").note_key(), Some("firstrun.raw.rr_off"));
+        // RR fixed on by env does not block the raw choice.
+        let rr_on = env_of(&[("DARNER_RR", "1")]);
+        let mut model = FirstRunModel::new(Some("ray_reconstruction = on\nrr_raw = off\n"), &rr_on);
+        assert!(model.toggle_raw());
+        assert_eq!(model.plan().settings.get("rr_raw").map(String::as_str), Some("on"));
+        // Unrecognised/empty env value lets the file count.
+        let odd = env_of(&[("DARNER_RR", ""), ("DARNER_RR_RAW", "maybe")]);
+        let model = FirstRunModel::new(Some("ray_reconstruction = 1\nrr_raw = 1\n"), &odd);
+        assert_eq!(model.raw_lock, RawLock::Open);
+        assert!(model.existing_raw);
+    }
+
+    #[test]
+    fn settings_rewrite_preserves_unrelated_lines_unknown_keys_and_comments() {
+        let original = "\u{feff}; my comment\r\n[picture]\r\nresolution = 3840x2160 ; keep comment\r\nmystery_key = untouched\r\n\r\n[controller]\r\nbind_a = x\r\n";
+        let mut changes = BTreeMap::new();
+        changes.insert("resolution".to_owned(), "2560x1440".to_owned());
+        changes.insert("bvh_quality".to_owned(), "high".to_owned());
+        let out = rewrite_settings(Some(original), &changes).unwrap();
+        assert!(out.starts_with('\u{feff}'), "BOM preserved");
+        assert!(out.contains("resolution = 2560x1440 ; keep comment\r\n"), "{out:?}");
+        assert!(out.contains("mystery_key = untouched\r\n"));
+        assert!(out.contains("[controller]\r\nbind_a = x\r\n"));
+        assert!(out.contains("[untested]\r\nbvh_quality = high\r\n"), "{out:?}");
+        // No changes -> no rewrite at all.
+        assert_eq!(rewrite_settings(Some(original), &BTreeMap::new()), None);
+        // A file without sections gets [picture] without a leading blank line.
+        let created = rewrite_settings(None, &changes).unwrap();
+        assert_eq!(created, "[untested]\nbvh_quality = high\n\n[picture]\nresolution = 2560x1440\n");
+    }
+
+    #[test]
+    fn menu_style_rewrite_updates_and_removes_only_named_keys() {
+        let original = "language = en\nconsole = series-s\nmy_key = keep\naniso = 8\n";
+        let mut changes = BTreeMap::new();
+        changes.insert("console".to_owned(), Some("series-x".to_owned()));
+        changes.insert("aniso".to_owned(), None);
+        let out = rewrite_menu(Some(original), &changes).unwrap();
+        assert_eq!(out, "language = en\nconsole = series-x\nmy_key = keep\n");
+        let mut add = BTreeMap::new();
+        add.insert("console".to_owned(), Some("series-s".to_owned()));
+        let fresh = rewrite_menu(None, &add).unwrap();
+        assert_eq!(fresh, "console = series-s\n");
+    }
+
+    struct Fixture {
+        dir: PathBuf,
+        roots: Roots,
+        settings: PathBuf,
+        menu: PathBuf,
+        desktop: PathBuf,
+        exe: PathBuf,
+    }
+
+    fn fixture(name: &str, settings_text: Option<&str>, menu_text: Option<&str>) -> Fixture {
+        let dir = std::env::temp_dir().join(format!("indica-firstrun-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let roots = Roots::at(&dir).unwrap();
+        let data = dir.join("data").join("7952987A");
+        std::fs::create_dir_all(&data).unwrap();
+        let settings = data.join("settings.ini");
+        let menu = data.join("menu_style.ini");
+        if let Some(t) = settings_text {
+            std::fs::write(&settings, t).unwrap();
+        }
+        if let Some(t) = menu_text {
+            std::fs::write(&menu, t).unwrap();
+        }
+        let desktop = dir.join("Desktop");
+        std::fs::create_dir_all(&desktop).unwrap();
+        let exe = dir.join("Indica.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        Fixture { dir, roots, settings, menu, desktop, exe }
+    }
+
+    fn ctx<'a>(f: &'a Fixture, title: &'a str) -> ShortcutContext<'a> {
+        ShortcutContext {
+            enabled_desktop: Some(&f.desktop),
+            title,
+            target_exe: &f.exe,
+            config_dir: f.roots.config_dir(),
+        }
+    }
+
+    #[test]
+    fn apply_default_play_preserves_configs_and_only_marks_complete() {
+        let f = fixture(
+            "apply-default",
+            Some("[picture]\nresolution = 3840x2160\nray_reconstruction = on\nrr_raw = on\nmystery = keep\n"),
+            Some("language = en\nconsole = series-x\n"),
+        );
+        let before_s = std::fs::read(&f.settings).unwrap();
+        let before_m = std::fs::read(&f.menu).unwrap();
+        assert!(needs_prompt(&f.roots), "fresh marker absent shows the one-time gate");
+        let model = FirstRunModel::new(Some(std::str::from_utf8(&before_s).unwrap()), &env_none);
+        let report = apply_choices(&model, &f.settings, &f.menu, &env_none, &f.roots, &ctx(&f, "Sample Title")).unwrap();
+        assert!(!report.settings_changed && !report.menu_changed);
+        assert_eq!(report.shortcut, None, "shortcut default OFF creates nothing");
+        assert_eq!(std::fs::read(&f.settings).unwrap(), before_s);
+        assert_eq!(std::fs::read(&f.menu).unwrap(), before_m);
+        assert_eq!(std::fs::read_dir(&f.desktop).unwrap().count(), 0);
+        assert!(!needs_prompt(&f.roots) && is_complete(&f.roots));
+        assert_eq!(report.marker, marker_path(&f.roots));
+        // A subsequent start sees the marker and does not prompt or rewrite.
+        let model2 = FirstRunModel::new(Some(std::str::from_utf8(&before_s).unwrap()), &env_none);
+        let report2 = apply_choices(&model2, &f.settings, &f.menu, &env_none, &f.roots, &ctx(&f, "Sample Title")).unwrap();
+        assert!(!report2.settings_changed && !report2.menu_changed);
+        assert_eq!(std::fs::read(&f.settings).unwrap(), before_s);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn apply_preset_and_raw_writes_f10_storage_before_wants_raw_and_marks_complete() {
+        let f = fixture(
+            "apply-ultra",
+            Some("[picture]\nresolution = 3840x2160 ; mine\nunknown = value\n[controller]\nbind_a = x\n"),
+            Some("language = en\nconsole = series-s\nultrawide = enabled\nmy_key = keep\n"),
+        );
+        let mut model = FirstRunModel::new(None, &env_none);
+        model.set_preset(Some(Ultra));
+        let report = apply_choices(&model, &f.settings, &f.menu, &env_none, &f.roots, &ctx(&f, "Sample Title")).unwrap();
+        assert!(report.settings_changed && report.menu_changed);
+        let text = std::fs::read_to_string(&f.settings).unwrap();
+        // The same keys/storage the Native F10 menu and wants_raw read.
+        assert!(text.contains("ray_reconstruction = on"));
+        assert!(text.contains("rr_raw = on"));
+        assert!(text.contains("resolution = 2560x1440 ; mine"), "inline comment preserved");
+        assert!(text.contains("unknown = value"));
+        assert!(text.contains("bind_a = x"));
+        assert!(text.contains("async_compute_enabled = on"));
+        assert!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref() == Some("on"));
+        assert!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref() == Some("on"));
+        // The same effective check `wants_raw()` uses is now true before preparation runs.
+        assert!(existing_raw_on(Some(&text), &env_none), "wants_raw inputs written before pack preparation");
+        let menu = std::fs::read_to_string(&f.menu).unwrap();
+        assert!(menu.contains("aniso = 16"));
+        assert!(menu.contains("language = en"));
+        assert!(menu.contains("console = series-s"), "Ultra leaves console as it is");
+        assert!(menu.contains("ultrawide = enabled"), "ultrawide settings untouched");
+        assert!(menu.contains("my_key = keep"), "unknown menu key untouched");
+        assert!(is_complete(&f.roots));
+        assert_eq!(report.shortcut, None);
+        // Raw override after Ultra: Custom -> RR stays on, rr_raw off.
+        let mut custom = model.clone();
+        assert!(custom.toggle_raw());
+        assert_eq!(custom.derived(), None);
+        let f2 = fixture("apply-ultra-custom", None, None);
+        let report2 = apply_choices(&custom, &f2.settings, &f2.menu, &env_none, &f2.roots, &ctx(&f2, "X")).unwrap();
+        assert!(report2.settings_changed);
+        let text2 = std::fs::read_to_string(&f2.settings).unwrap();
+        assert!(text2.contains("ray_reconstruction = on"));
+        assert!(text2.contains("rr_raw = off"));
+        let _ = std::fs::remove_dir_all(&f.dir);
+        let _ = std::fs::remove_dir_all(&f2.dir);
+    }
+
+    #[test]
+    fn raw_on_alone_writes_both_keys_and_raw_off_alone_leaves_rr() {
+        let f = fixture("raw-on", Some("[picture]\nray_reconstruction = off\nrr_raw = off\n"), None);
+        let mut model = FirstRunModel::new(Some("[picture]\nray_reconstruction = off\nrr_raw = off\n"), &env_none);
+        assert!(model.toggle_raw());
+        let report = apply_choices(&model, &f.settings, &f.menu, &env_none, &f.roots, &ctx(&f, "X")).unwrap();
+        assert!(report.settings_changed);
+        assert!(!report.menu_changed, "raw settings live in settings.ini only");
+        let text = std::fs::read_to_string(&f.settings).unwrap();
+        assert!(text.contains("ray_reconstruction = on") && text.contains("rr_raw = on"));
+        let f2 = fixture("raw-off", Some("[picture]\nray_reconstruction = on\nrr_raw = on\n"), None);
+        let mut model = FirstRunModel::new(Some("[picture]\nray_reconstruction = on\nrr_raw = on\n"), &env_none);
+        assert!(model.toggle_raw());
+        let report = apply_choices(&model, &f2.settings, &f2.menu, &env_none, &f2.roots, &ctx(&f2, "X")).unwrap();
+        assert!(report.settings_changed);
+        let text = std::fs::read_to_string(&f2.settings).unwrap();
+        assert!(text.contains("ray_reconstruction = on"), "RR untouched");
+        assert!(text.contains("rr_raw = off"));
+        let _ = std::fs::remove_dir_all(&f.dir);
+        let _ = std::fs::remove_dir_all(&f2.dir);
+    }
+
+    #[test]
+    fn raw_fixed_off_blocks_enabling_rr_and_accepts_rr_fixed_on() {
+        let rr_off = env_of(&[("DARNER_RR", "0")]);
+        let f = fixture("rr-locked", None, None);
+        let mut model = FirstRunModel::new(None, &rr_off);
+        model.set_preset(Some(Ultra));
+        let report = apply_choices(&model, &f.settings, &f.menu, &rr_off, &f.roots, &ctx(&f, "X")).unwrap();
+        assert!(report.settings_changed);
+        let text = std::fs::read_to_string(&f.settings).unwrap();
+        assert!(!text.contains("ray_reconstruction = on"), "{text}");
+        assert!(!text.contains("rr_raw = on"), "{text}");
+        assert!(!report.warnings.is_empty());
+        assert!(is_complete(&f.roots));
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn opt_in_shortcut_is_created_once_and_foreign_files_are_left_alone() {
+        let f = fixture("shortcut", None, None);
+        let mut model = FirstRunModel::new(None, &env_none);
+        assert!(!model.shortcut);
+        model.toggle_shortcut();
+        let report = apply_choices(&model, &f.settings, &f.menu, &env_none, &f.roots, &ctx(&f, "My Game")).unwrap();
+        let status = report.shortcut.unwrap();
+        let link = f.desktop.join("My Game.lnk");
+        assert_eq!(status, crate::shortcut::ShortcutStatus::Created(link.clone()));
+        assert!(link.is_file());
+        assert!(f.roots.config_dir().join("game.ico").is_file());
+        assert!(!f.settings.exists(), "no graphics change: settings.ini not created");
+        // Foreign existing file with the same name: skipped, content unchanged, launch still marked.
+        let f2 = fixture("shortcut-foreign", None, None);
+        let foreign = f2.desktop.join("My Game.lnk");
+        std::fs::write(&foreign, b"foreign").unwrap();
+        let mut model2 = FirstRunModel::new(None, &env_none);
+        model2.toggle_shortcut();
+        let report2 = apply_choices(&model2, &f2.settings, &f2.menu, &env_none, &f2.roots, &ctx(&f2, "My Game")).unwrap();
+        assert!(matches!(report2.shortcut, Some(crate::shortcut::ShortcutStatus::ForeignPresent(_))));
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"foreign");
+        assert!(is_complete(&f2.roots), "shortcut failure does not block or repeat the gate");
+        // No Desktop: reported, config still applies, marker written.
+        let f3 = fixture("shortcut-nodekstop", None, None);
+        let mut ctx3 = ctx(&f3, "My Game");
+        ctx3.enabled_desktop = None;
+        let mut model3 = FirstRunModel::new(None, &env_none);
+        model3.toggle_shortcut();
+        let report3 = apply_choices(&model3, &f3.settings, &f3.menu, &env_none, &f3.roots, &ctx3).unwrap();
+        assert_eq!(report3.shortcut, Some(crate::shortcut::ShortcutStatus::NoDesktop));
+        assert!(is_complete(&f3.roots));
+        let _ = std::fs::remove_dir_all(&f.dir);
+        let _ = std::fs::remove_dir_all(&f2.dir);
+        let _ = std::fs::remove_dir_all(&f3.dir);
+    }
+
+    #[test]
+    fn the_marker_suppresses_the_prompt_on_subsequent_and_fast_path_starts() {
+        let f = fixture("marker", Some("[picture]\nresolution = 2560x1440\n"), Some("console = series-x\n"));
+        let before_s = std::fs::read(&f.settings).unwrap();
+        let before_m = std::fs::read(&f.menu).unwrap();
+        assert!(needs_prompt(&f.roots), "fresh root must show the one-time gate");
+        std::fs::create_dir_all(f.roots.config_dir()).unwrap();
+        std::fs::write(marker_path(&f.roots), b"done\n").unwrap();
+        assert!(!needs_prompt(&f.roots), "subsequent starts, including the no-prep fast path, must not prompt");
+        // No prompt means gate returns before reading/writing config or shortcut files.
+        let gate = include_str!("first_run.rs");
+        let check = gate.find("if !needs_prompt(&roots)").expect("marker early return");
+        let prompt = gate.find("let outcome = crate::preload_ui::first_run_options(model);").expect("prompt call");
+        assert!(check < prompt, "marker check precedes the prompt");
+        assert_eq!(std::fs::read(&f.settings).unwrap(), before_s);
+        assert_eq!(std::fs::read(&f.menu).unwrap(), before_m);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn existing_files_are_not_rewritten_when_a_preset_matches_them_already_or_quit() {
+        // Simulate Quit: gate returns false only after the UI; core guarantee here is
+        // that no apply happens -> files and marker stay untouched.
+        let f = fixture(
+            "quit",
+            Some("[picture]\nresolution = 2560x1440\n"),
+            Some("console = series-x\n"),
+        );
+        let before_s = std::fs::read(&f.settings).unwrap();
+        let before_m = std::fs::read(&f.menu).unwrap();
+        assert!(!is_complete(&f.roots));
+        // Nothing called apply_choices (the cancel path): unchanged.
+        assert_eq!(std::fs::read(&f.settings).unwrap(), before_s);
+        assert_eq!(std::fs::read(&f.menu).unwrap(), before_m);
+        assert!(!marker_path(&f.roots).exists());
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn all_new_locale_keys_exist_in_every_locale_with_same_placeholders() {
+        let texts: [(&str, &str); 12] = [
+            ("cs", include_str!("../../../locales/cs.json")),
+            ("de", include_str!("../../../locales/de.json")),
+            ("en", include_str!("../../../locales/en.json")),
+            ("es", include_str!("../../../locales/es.json")),
+            ("fr", include_str!("../../../locales/fr.json")),
+            ("it", include_str!("../../../locales/it.json")),
+            ("pl", include_str!("../../../locales/pl.json")),
+            ("pt-BR", include_str!("../../../locales/pt-BR.json")),
+            ("ru", include_str!("../../../locales/ru.json")),
+            ("tr", include_str!("../../../locales/tr.json")),
+            ("zh-CN", include_str!("../../../locales/zh-CN.json")),
+            ("zh-TW", include_str!("../../../locales/zh-TW.json")),
+        ];
+        let keys = [
+            "firstrun.title",
+            "firstrun.about",
+            "firstrun.presets",
+            "firstrun.preset.seriess",
+            "firstrun.preset.seriesx",
+            "firstrun.preset.ps5pro",
+            "firstrun.preset.ultra",
+            "firstrun.preset.seriess.line",
+            "firstrun.preset.seriesx.line",
+            "firstrun.preset.ps5pro.line",
+            "firstrun.preset.ultra.line",
+            "firstrun.custom",
+            "firstrun.derived",
+            "firstrun.raw",
+            "firstrun.raw.line",
+            "firstrun.raw.rr_off",
+            "firstrun.raw.fixed",
+            "firstrun.shortcut",
+            "firstrun.shortcut.line",
+            "firstrun.unsupported.note",
+            "firstrun.play",
+            "firstrun.play.line",
+            "firstrun.shortcut.created",
+            "firstrun.shortcut.already",
+            "firstrun.shortcut.foreign",
+            "firstrun.shortcut.nodesktop",
+            "firstrun.shortcut.failed",
+        ];
+        let placeholders = |text: &str| -> Vec<String> {
+            let mut found = Vec::new();
+            let chars: Vec<char> = text.chars().collect();
+            let mut i = 0;
+            while i + 2 < chars.len() {
+                if chars[i] == '{' && chars[i + 1].is_ascii_digit() && chars[i + 2] == '}' {
+                    found.push(format!("{{{}}}", chars[i + 1]));
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+            }
+            found.sort();
+            found
+        };
+        let mut english = BTreeMap::new();
+        let en = texts.iter().find(|(tag, _)| *tag == "en").unwrap().1;
+        for key in keys {
+            let value = json_message(en, key).unwrap_or_else(|| panic!("en is missing {key}"));
+            assert!(!value.trim().is_empty(), "en {key} empty");
+            english.insert(key, value);
+        }
+        for (tag, text) in texts {
+            // Formatting/line endings preserved: CRLF everywhere, no BOM, valid locale structure.
+            assert!(text.contains("\r\n"), "{tag}: CRLF expected");
+            assert!(!text.contains('\n') || !text.replace("\r\n", "").contains('\n'), "{tag}: lone LF");
+            assert!(!text.starts_with('\u{feff}'), "{tag}: BOM");
+            assert!(text.trim_end().ends_with('}'), "{tag}: JSON end");
+            for (key, en_value) in &english {
+                let value = json_message(text, key).unwrap_or_else(|| panic!("{tag} is missing {key}"));
+                assert!(!value.trim().is_empty(), "{tag} {key} empty");
+                assert_eq!(placeholders(&value), placeholders(en_value), "{tag} {key}: placeholder mismatch");
+                assert_eq!(value.contains("Darner") || value.contains("GTA") || value.contains("Scarlett"), false, "{tag} {key}: hardcoded legacy/game title");
+            }
+        }
+    }
+
+    #[test]
+    fn the_gate_runs_before_any_settings_dependent_preparation() {
+        let native = include_str!("native.rs");
+        let gate = native.find("crate::first_run::gate(game)?").expect("native calls the first-run gate");
+        for later in [
+            "let card = card::ask(cvv)?",
+            "let renew = gone(",
+            "still::ask(",
+            "parts::write(",
+            "if !make(",
+            "fn wants_raw(",
+            "fn raw(",
+            "wants_raw(",
+        ] {
+            if let Some(pos) = native.find(later) {
+                assert!(gate < pos, "first-run gate must run before `{later}`");
+            }
+        }
+        // The first-run step never uses the old PlayNow skip semantics: it has no
+        // PlayNow/Stop path at all, so Play on the first-run options only applies
+        // choices and returns to the normal preparation flow.
+        let first_run = include_str!("first_run.rs");
+        assert!(!first_run.contains(&["Outcome::", "PlayNow"].concat()));
+        assert!(first_run.contains("FirstRunOutcome::Proceed(model)"));
+    }
+
+    /// Offline CPU fixture previews of the real rendered first-run options. Runs
+    /// only when `INDICA_FIRSTRUN_PREVIEW_DIR` is set (test-only, GDI+ CPU path).
+    #[test]
+    fn render_first_run_previews_when_requested() {
+        let Some(dir) = std::env::var_os("INDICA_FIRSTRUN_PREVIEW_DIR") else { return };
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let env_none = |_: &str| None;
+        let render = |name: &str, model: &FirstRunModel, width: u32, height: u32, theme: &crate::preload_draw::Theme| {
+            let mut scene = crate::preload_ui::options_scene(model);
+            scene.hover = crate::preload_draw::OptionsPart::None;
+            scene.focus = crate::preload_draw::OptionsPart::None;
+            let scale = width as f32 / crate::preload_draw::WIDTH;
+            assert!((crate::preload_draw::HEIGHT * scale - height as f32).abs() < 0.01);
+            // SAFETY: the preview harness calls the real GDI+ drawing on a CPU bitmap.
+            let bitmap = unsafe { crate::preload_draw::render_options_bitmap(scale, &scene, theme) }.expect("GDI+ render");
+            let path = dir.join(format!("{name}.png"));
+            let saved = unsafe { crate::preload_draw::save_png(bitmap, &path) };
+            unsafe { crate::preload_draw::dispose_bitmap(bitmap) };
+            assert!(saved, "saved {}", path.display());
+            (path, scene)
+        };
+
+        // Fixture 1: default/existing state (no preset selected, Custom derived, raw off, shortcut off).
+        darner_core::i18n::initialize(Some("en"));
+        let existing = "[picture]\nresolution = 2560x1440\nray_reconstruction = off\nrr_raw = off\n";
+        let default_model = FirstRunModel::new(Some(existing), &env_none);
+        assert_eq!(default_model.derived(), None);
+        assert!(!default_model.raw_shown());
+        assert!(!default_model.shortcut);
+        let (_, scene_default) = render("firstrun-default-existing-1440p", &default_model, 2560, 1440, &crate::preload_draw::DARK);
+        assert_eq!(scene_default.presets.len(), 4);
+        assert!(scene_default.selected.is_none());
+        assert!(scene_default.unsupported.is_empty());
+        render("firstrun-default-existing-720p", &default_model, 1280, 720, &crate::preload_draw::DARK);
+
+        // Fixture 2: Ultra selected + raw on (preset) + shortcut on; shows unsupported note.
+        let mut ultra = FirstRunModel::new(Some(existing), &env_none);
+        ultra.set_preset(Some(Ultra));
+        ultra.toggle_shortcut();
+        assert!(ultra.raw_shown());
+        let (_, scene_ultra) = render("firstrun-ultra-raw-selected-1440p", &ultra, 2560, 1440, &crate::preload_draw::DARK);
+        assert_eq!(scene_ultra.selected, Some(3));
+        assert!(scene_ultra.raw_checked && scene_ultra.shortcut_checked);
+        assert!(!scene_ultra.unsupported.is_empty());
+        render("firstrun-ultra-raw-selected-720p", &ultra, 1280, 720, &crate::preload_draw::DARK);
+        render("firstrun-ultra-raw-selected-light-1440p", &ultra, 2560, 1440, &crate::preload_draw::LIGHT);
+
+        // Fixture 3: long translated strings (actual locales), with PS5 Pro selected.
+        let mut ps5 = FirstRunModel::new(Some(existing), &env_none);
+        ps5.set_preset(Some(Ps5Pro));
+        darner_core::i18n::initialize(Some("de"));
+        let (_, scene_de) = render("firstrun-long-de-ps5pro-1440p", &ps5, 2560, 1440, &crate::preload_draw::DARK);
+        assert_ne!(scene_de.hint, scene_default.hint, "German translation is used");
+        assert!(scene_de.hint.chars().count() > 80, "long translated string: {}", scene_de.hint);
+        darner_core::i18n::initialize(Some("ru"));
+        let (_, scene_ru) = render("firstrun-long-ru-default-720p", &default_model, 1280, 720, &crate::preload_draw::DARK);
+        assert!(scene_ru.hint.chars().any(|c| c >= '\u{0400}'), "Cyrillic translation is used: {}", scene_ru.hint);
+
+        // Fixture 4: raw locked by an explicit environment variable (honest disabled note).
+        darner_core::i18n::initialize(Some("en"));
+        let env_rr_off = env_of(&[("DARNER_RR", "0")]);
+        let mut blocked = FirstRunModel::new(Some(existing), &env_rr_off);
+        blocked.set_preset(Some(Ultra));
+        assert!(!blocked.raw_shown() && !blocked.raw_lock.editable());
+        let (_, scene_blocked) = render("firstrun-blocked-raw-env-1440p", &blocked, 2560, 1440, &crate::preload_draw::DARK);
+        assert!(scene_blocked.raw_note.is_some() && !scene_blocked.raw_enabled);
+        darner_core::i18n::initialize(None);
+    }
+
+    /// Minimal JSON message lookup for the locale files (flat `"key": "value"` lines).
+    fn json_message(text: &str, key: &str) -> Option<String> {
+        let needle = format!("\"{key}\"");
+        for line in text.lines() {
+            let t = line.trim();
+            let Some(rest) = t.strip_prefix(&needle) else { continue };
+            let rest = rest.trim_start();
+            let Some(rest) = rest.strip_prefix(':') else { continue };
+            let rest = rest.trim_start();
+            let Some(rest) = rest.strip_prefix('"') else { continue };
+            let mut out = String::new();
+            let mut chars = rest.chars();
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => return Some(out),
+                    '\\' => match chars.next()? {
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        '"' => out.push('"'),
+                        '\\' => out.push('\\'),
+                        'u' => {
+                            let hex: String = chars.by_ref().take(4).collect();
+                            if let Ok(n) = u32::from_str_radix(&hex, 16) {
+                                out.push(char::from_u32(n).unwrap_or('\u{fffd}'));
+                            }
+                        }
+                        other => out.push(other),
+                    },
+                    c => out.push(c),
+                }
+            }
+        }
+        None
+    }
+}

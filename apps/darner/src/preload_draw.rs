@@ -1246,3 +1246,523 @@ pub unsafe fn save_png(bitmap: *mut GpBitmap, path: &std::path::Path) -> bool {
     }
     status == Ok
 }
+
+// ---------------------------------------------------------------------------
+// First-run options screen (same window, Indica Purple Haze design)
+// ---------------------------------------------------------------------------
+
+/// The controls of the first-run options screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum OptionsPart {
+    #[default]
+    None,
+    Preset(usize),
+    Raw,
+    Shortcut,
+    Play,
+    Quit,
+}
+
+/// One preset tile on the first-run options screen.
+#[derive(Clone, Debug, Default)]
+pub struct PresetTile {
+    pub name: String,
+    pub line: String,
+}
+
+/// Everything the first-run options screen draws for one frame.
+#[derive(Clone, Debug, Default)]
+pub struct OptionsScene {
+    pub heading: String,
+    pub hint: String,
+    pub presets_label: String,
+    pub derived: String,
+    pub presets: Vec<PresetTile>,
+    pub selected: Option<usize>,
+    pub raw: String,
+    pub raw_line: String,
+    pub raw_checked: bool,
+    pub raw_enabled: bool,
+    pub raw_note: Option<String>,
+    pub shortcut: String,
+    pub shortcut_line: String,
+    pub shortcut_checked: bool,
+    pub unsupported: String,
+    pub play: String,
+    pub play_line: String,
+    pub quit: String,
+    pub hover: OptionsPart,
+    pub focus: OptionsPart,
+    pub script: Script,
+}
+
+pub const OPTIONS_PANEL: [f32; 4] = [32.0, 204.0, 896.0, 306.0];
+const OPTIONS_HEADING: [f32; 4] = [44.0, 124.0, 872.0, 42.0];
+const OPTIONS_HINT: [f32; 4] = [64.0, 170.0, 832.0, 32.0];
+const OPTIONS_INNER_LEFT: f32 = 64.0;
+const OPTIONS_INNER_RIGHT: f32 = 896.0;
+const OPTIONS_TILE_TOP: f32 = 240.0;
+const OPTIONS_TILE_HEIGHT: f32 = 70.0;
+const OPTIONS_TILE_GAP: f32 = 10.0;
+const OPTIONS_RAW_TOP: f32 = 316.0;
+const OPTIONS_SHORTCUT_TOP: f32 = 370.0;
+const OPTIONS_UNSUPPORTED_TOP: f32 = 408.0;
+const OPTIONS_BUTTON_TOP: f32 = 454.0;
+const OPTIONS_BUTTON_HEIGHT: f32 = 42.0;
+const OPTIONS_CHECK: f32 = 20.0;
+
+struct OptionsLayout {
+    tiles: Vec<[f32; 4]>,
+    raw_box: [f32; 4],
+    raw_row: [f32; 4],
+    shortcut_box: [f32; 4],
+    shortcut_row: [f32; 4],
+    play: [f32; 4],
+    quit: [f32; 4],
+}
+
+fn options_layout(f: &Fonts, g: *mut GpGraphics, scene: &OptionsScene, scale: f32) -> OptionsLayout {
+    let inner = OPTIONS_INNER_RIGHT - OPTIONS_INNER_LEFT;
+    let count = scene.presets.len().max(1);
+    let gap = OPTIONS_TILE_GAP;
+    let tile_w = (inner - gap * (count.saturating_sub(1)) as f32) / count as f32;
+    let tiles = (0..count)
+        .map(|i| [OPTIONS_INNER_LEFT + i as f32 * (tile_w + gap), OPTIONS_TILE_TOP, tile_w, OPTIONS_TILE_HEIGHT])
+        .collect();
+    let raw_box = [OPTIONS_INNER_LEFT, OPTIONS_RAW_TOP + 2.0, OPTIONS_CHECK, OPTIONS_CHECK];
+    let raw_row = [OPTIONS_INNER_LEFT, OPTIONS_RAW_TOP, inner, 26.0];
+    let shortcut_box = [OPTIONS_INNER_LEFT, OPTIONS_SHORTCUT_TOP + 2.0, OPTIONS_CHECK, OPTIONS_CHECK];
+    let shortcut_row = [OPTIONS_INNER_LEFT, OPTIONS_SHORTCUT_TOP, inner, 26.0];
+    let quit_label = if scene.quit.is_empty() { "Quit" } else { &scene.quit };
+    let quit_w = (unsafe { measure_width(f, g, quit_label, Kind::SansBold, scene.script, 15.0, scale) } + 48.0).max(96.0);
+    let quit = [OPTIONS_INNER_RIGHT - quit_w, OPTIONS_BUTTON_TOP, quit_w, OPTIONS_BUTTON_HEIGHT];
+    let play_label = if scene.play.is_empty() { "Play" } else { &scene.play };
+    let play_w = (unsafe { measure_width(f, g, play_label, Kind::SansBold, scene.script, 15.0, scale) } + 48.0).max(136.0);
+    let play = [quit[0] - 12.0 - play_w, OPTIONS_BUTTON_TOP, play_w, OPTIONS_BUTTON_HEIGHT];
+    OptionsLayout { tiles, raw_box, raw_row, shortcut_box, shortcut_row, play, quit }
+}
+
+/// Hit-test logical client coordinates (0..960, 0..540) on the first-run screen.
+pub fn options_hit_test(scene: &OptionsScene, x: f32, y: f32) -> OptionsPart {
+    let Some(f) = fonts() else { return OptionsPart::None };
+    unsafe {
+        use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
+        let hdc = GetDC(std::ptr::null_mut());
+        let mut g: *mut GpGraphics = std::ptr::null_mut();
+        if hdc.is_null() || GdipCreateFromHDC(hdc, &mut g) != Ok || g.is_null() {
+            if !hdc.is_null() {
+                ReleaseDC(std::ptr::null_mut(), hdc);
+            }
+            return OptionsPart::None;
+        }
+        let lay = options_layout(f, g, scene, 1.0);
+        GdipDeleteGraphics(g);
+        ReleaseDC(std::ptr::null_mut(), hdc);
+        let inside = |r: [f32; 4]| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
+        for (i, tile) in lay.tiles.iter().enumerate() {
+            if inside(*tile) {
+                return OptionsPart::Preset(i);
+            }
+        }
+        if inside(lay.raw_row) {
+            return OptionsPart::Raw;
+        }
+        if inside(lay.shortcut_row) {
+            return OptionsPart::Shortcut;
+        }
+        if inside(lay.play) {
+            return OptionsPart::Play;
+        }
+        if inside(lay.quit) {
+            return OptionsPart::Quit;
+        }
+        OptionsPart::None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_options_button(
+    g: *mut GpGraphics,
+    f: &Fonts,
+    theme: &Theme,
+    scene: &OptionsScene,
+    rect: [f32; 4],
+    label: &str,
+    primary: bool,
+    hover: bool,
+    focused: bool,
+    scale: f32,
+) {
+    let x = rect[0] * scale;
+    let y = rect[1] * scale;
+    let w = rect[2] * scale;
+    let h = rect[3] * scale;
+    let r = BUTTON_RADIUS * scale;
+    // SAFETY: live graphics; helpers own their GDI+ objects.
+    unsafe {
+        if primary {
+            let (top, bottom) = if hover && theme.dark { (theme.brass, theme.accent_hover) } else { (theme.accent_hover, theme.accent) };
+            fill_round_gradient(g, x, y, w, h, r, top, bottom, true);
+            if !theme.dark {
+                stroke_round_rect(g, x, y, w, h, r, theme.accent_line, 1.0, 1.0 * scale);
+            }
+            draw_line(f, g, label, Kind::SansBold, scene.script, 15.0, theme.accent_ink, 1.0, rect, HAlign::Center, StringTrimmingEllipsisCharacter, scale);
+        } else {
+            fill_round_rect(g, x, y, w, h, r, theme.raised, if hover { 1.0 } else { 0.55 });
+            let border = if hover { theme.accent_hover } else { theme.muted };
+            stroke_round_rect(g, x, y, w, h, r, border, if hover { 0.9 } else { 0.45 }, 1.0 * scale);
+            draw_line(f, g, label, Kind::SansBold, scene.script, 15.0, theme.ink, 0.95, rect, HAlign::Center, StringTrimmingEllipsisCharacter, scale);
+        }
+        if focused {
+            let off = 3.0 * scale;
+            stroke_round_rect(g, x - off, y - off, w + off * 2.0, h + off * 2.0, r + off, theme.accent_line, 1.0, 2.0 * scale);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_options_check(
+    g: *mut GpGraphics,
+    f: &Fonts,
+    theme: &Theme,
+    scene: &OptionsScene,
+    box_rect: [f32; 4],
+    row_rect: [f32; 4],
+    title: &str,
+    line: &str,
+    checked: bool,
+    enabled: bool,
+    hot: bool,
+    focused: bool,
+    scale: f32,
+) {
+    let box_r = [box_rect[0] * scale, box_rect[1] * scale, box_rect[2] * scale, box_rect[3] * scale];
+    let radius = 6.0 * scale;
+    let alpha = if enabled { 1.0 } else { 0.5 };
+    // SAFETY: live graphics; helpers own their GDI+ objects.
+    unsafe {
+        if checked {
+            let (a, b) = if enabled { (theme.accent_hover, theme.accent) } else { (theme.muted, theme.faint) };
+            fill_round_gradient(g, box_r[0], box_r[1], box_r[2], box_r[3], radius, a, b, true);
+            if !theme.dark {
+                stroke_round_rect(g, box_r[0], box_r[1], box_r[2], box_r[3], radius, theme.accent_line, alpha, 1.0 * scale);
+            }
+            let mut pen: *mut GpPen = std::ptr::null_mut();
+            if GdipCreatePen1(argb(theme.accent_ink, alpha), 2.2 * scale, UnitPixel, &mut pen) == Ok && !pen.is_null() {
+                GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, 0);
+                GdipSetPenLineJoin(pen, LineJoinRound);
+                let (x, y, w, h) = (box_r[0], box_r[1], box_r[2], box_r[3]);
+                GdipDrawLine(g, pen, x + w * 0.24, y + h * 0.52, x + w * 0.43, y + h * 0.70);
+                GdipDrawLine(g, pen, x + w * 0.43, y + h * 0.70, x + w * 0.77, y + h * 0.31);
+                GdipDeletePen(pen);
+            }
+        } else {
+            fill_round_rect(g, box_r[0], box_r[1], box_r[2], box_r[3], radius, theme.field, alpha);
+            let border = if hot { theme.accent_hover } else { theme.muted };
+            stroke_round_rect(g, box_r[0], box_r[1], box_r[2], box_r[3], radius, border, if hot { 1.0 } else { alpha * 0.85 }, 1.4 * scale);
+        }
+        if focused {
+            let off = 3.0 * scale;
+            stroke_round_rect(g, box_r[0] - off, box_r[1] - off, box_r[2] + off * 2.0, box_r[3] + off * 2.0, radius + off, theme.accent_line, 1.0, 2.0 * scale);
+        }
+        let tx = row_rect[0] + OPTIONS_CHECK + 10.0;
+        let tw = row_rect[2] - OPTIONS_CHECK - 10.0;
+        let title_rect = [tx, row_rect[1] - 2.0, tw, 21.0];
+        draw_line(
+            f,
+            g,
+            title,
+            Kind::SansBold,
+            scene.script,
+            14.5,
+            theme.ink,
+            if enabled { 1.0 } else { 0.62 },
+            title_rect,
+            HAlign::Left,
+            StringTrimmingEllipsisCharacter,
+            scale,
+        );
+        draw_line(
+            f,
+            g,
+            line,
+            Kind::Sans,
+            scene.script,
+            11.5,
+            theme.muted,
+            if enabled { 1.0 } else { 0.6 },
+            [tx, row_rect[1] + 18.0, tw, 16.0],
+            HAlign::Left,
+            StringTrimmingEllipsisCharacter,
+            scale,
+        );
+    }
+}
+
+/// Draw the first-run options screen into `g` at `scale` (same window and tokens
+/// as the preparation window).
+///
+/// # Safety
+/// `g` must be a valid GDI+ graphics context for a surface at least `ceil(960*scale)` x
+/// `ceil(540*scale)` pixels, used on one thread.
+pub unsafe fn draw_options(g: *mut GpGraphics, scale: f32, scene: &OptionsScene, theme: &Theme) {
+    if g.is_null() || !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
+    let Some(f) = fonts() else { return };
+    // SAFETY: caller guarantees a valid graphics context and target size.
+    unsafe {
+        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        GdipSetTextRenderingHint(g, TextRenderingHintAntiAlias);
+        GdipSetPixelOffsetMode(g, PixelOffsetModeHighQuality);
+        GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
+        GdipSetCompositingQuality(g, CompositingQualityHighQuality);
+        GdipSetCompositingMode(g, CompositingModeSourceOver);
+        GdipSetPageUnit(g, UnitPixel);
+
+        GdipGraphicsClear(g, opaque(theme.base));
+        draw_aura(g, f, theme, scale);
+        draw_lockup(g, theme, scale);
+
+        let mut heading_px = 31.0f32;
+        while heading_px > 22.0 {
+            let w = measure_width(f, g, &scene.heading, Kind::Heading, scene.script, heading_px, scale);
+            if w <= OPTIONS_HEADING[2] {
+                break;
+            }
+            heading_px -= 1.0;
+        }
+        draw_line(
+            f,
+            g,
+            &scene.heading,
+            Kind::Heading,
+            scene.script,
+            heading_px,
+            theme.ink,
+            1.0,
+            OPTIONS_HEADING,
+            HAlign::Left,
+            StringTrimmingEllipsisCharacter,
+            scale,
+        );
+        draw_wrapped(f, g, &scene.hint, Kind::Sans, scene.script, 13.5, theme.muted, 1.0, OPTIONS_HINT, HAlign::Left, scale);
+
+        let card = [OPTIONS_PANEL[0] * scale, OPTIONS_PANEL[1] * scale, OPTIONS_PANEL[2] * scale, OPTIONS_PANEL[3] * scale];
+        fill_round_rect(g, card[0], card[1], card[2], card[3], 28.0 * scale, theme.card, 1.0);
+        stroke_round_rect(g, card[0], card[1], card[2], card[3], 28.0 * scale, theme.ink, 0.10, 1.0 * scale);
+
+        // Heading row inside the panel: section label and derived state.
+        draw_line(
+            f,
+            g,
+            &scene.presets_label,
+            Kind::SansBold,
+            scene.script,
+            11.5,
+            theme.muted,
+            1.0,
+            [OPTIONS_INNER_LEFT, 214.0, 320.0, 18.0],
+            HAlign::Left,
+            StringTrimmingEllipsisCharacter,
+            scale,
+        );
+        draw_line(
+            f,
+            g,
+            &scene.derived,
+            Kind::Sans,
+            scene.script,
+            11.5,
+            theme.brass,
+            1.0,
+            [360.0, 214.0, OPTIONS_INNER_RIGHT - 360.0, 18.0],
+            HAlign::Right,
+            StringTrimmingEllipsisCharacter,
+            scale,
+        );
+
+        let lay = options_layout(f, g, scene, scale);
+        for (i, tile) in scene.presets.iter().enumerate() {
+            let Some(rect) = lay.tiles.get(i) else { continue };
+            let selected = scene.selected == Some(i);
+            let hot = scene.hover == OptionsPart::Preset(i);
+            let focused = scene.focus == OptionsPart::Preset(i);
+            let x = rect[0] * scale;
+            let y = rect[1] * scale;
+            let w = rect[2] * scale;
+            let h = rect[3] * scale;
+            let r = 12.0 * scale;
+            fill_round_rect(g, x, y, w, h, r, if selected { theme.raised } else { theme.field }, if selected { 1.0 } else { 0.85 });
+            if selected {
+                fill_round_gradient_alpha(g, x, y, w, h, r, theme.accent, 0.22, theme.accent, 0.10, true);
+                stroke_round_rect(g, x, y, w, h, r, theme.accent_line, 1.0, 2.0 * scale);
+            } else {
+                stroke_round_rect(g, x, y, w, h, r, if hot { theme.accent_hover } else { theme.muted }, if hot { 0.95 } else { 0.55 }, 1.2 * scale);
+            }
+            if focused {
+                let off = 3.0 * scale;
+                stroke_round_rect(g, x - off, y - off, w + off * 2.0, h + off * 2.0, r + off, theme.accent_line, 1.0, 2.0 * scale);
+            }
+            draw_line(
+                f,
+                g,
+                &tile.name,
+                Kind::SansBold,
+                scene.script,
+                14.5,
+                theme.ink,
+                1.0,
+                [rect[0] + 12.0, rect[1] + 7.0, rect[2] - 24.0, 21.0],
+                HAlign::Left,
+                StringTrimmingEllipsisCharacter,
+                scale,
+            );
+            draw_wrapped(
+                f,
+                g,
+                &tile.line,
+                Kind::Sans,
+                scene.script,
+                10.2,
+                if selected { theme.ink } else { theme.muted },
+                if selected { 0.92 } else { 1.0 },
+                [rect[0] + 12.0, rect[1] + 27.0, rect[2] - 24.0, 40.0],
+                HAlign::Left,
+                scale,
+            );
+        }
+
+        draw_options_check(
+            g,
+            f,
+            theme,
+            scene,
+            lay.raw_box,
+            lay.raw_row,
+            &scene.raw,
+            &scene.raw_line,
+            scene.raw_checked,
+            scene.raw_enabled,
+            scene.hover == OptionsPart::Raw,
+            scene.focus == OptionsPart::Raw,
+            scale,
+        );
+        if let Some(note) = scene.raw_note.as_deref() {
+            draw_line(
+                f,
+                g,
+                note,
+                Kind::Sans,
+                scene.script,
+                11.0,
+                theme.amber,
+                1.0,
+                [560.0, 316.0, OPTIONS_INNER_RIGHT - 560.0, 18.0],
+                HAlign::Right,
+                StringTrimmingEllipsisCharacter,
+                scale,
+            );
+        }
+        draw_options_check(
+            g,
+            f,
+            theme,
+            scene,
+            lay.shortcut_box,
+            lay.shortcut_row,
+            &scene.shortcut,
+            &scene.shortcut_line,
+            scene.shortcut_checked,
+            true,
+            scene.hover == OptionsPart::Shortcut,
+            scene.focus == OptionsPart::Shortcut,
+            scale,
+        );
+        if !scene.unsupported.is_empty() {
+            draw_wrapped(
+                f,
+                g,
+                &scene.unsupported,
+                Kind::Sans,
+                scene.script,
+                10.5,
+                theme.faint,
+                1.0,
+                [OPTIONS_INNER_LEFT, OPTIONS_UNSUPPORTED_TOP, OPTIONS_INNER_RIGHT - OPTIONS_INNER_LEFT, 32.0],
+                HAlign::Left,
+                scale,
+            );
+        }
+        if !scene.play_line.is_empty() {
+            draw_wrapped(
+                f,
+                g,
+                &scene.play_line,
+                Kind::Sans,
+                scene.script,
+                11.5,
+                theme.muted,
+                1.0,
+                [OPTIONS_INNER_LEFT, OPTIONS_BUTTON_TOP + 2.0, (lay.play[0] - OPTIONS_INNER_LEFT - 14.0).max(80.0), 38.0],
+                HAlign::Left,
+                scale,
+            );
+        }
+        draw_options_button(
+            g,
+            f,
+            theme,
+            scene,
+            lay.play,
+            &scene.play,
+            true,
+            scene.hover == OptionsPart::Play,
+            scene.focus == OptionsPart::Play,
+            scale,
+        );
+        draw_options_button(
+            g,
+            f,
+            theme,
+            scene,
+            lay.quit,
+            &scene.quit,
+            false,
+            scene.hover == OptionsPart::Quit,
+            scene.focus == OptionsPart::Quit,
+            scale,
+        );
+    }
+}
+
+/// Render the first-run options screen to a GDI+ bitmap (offline preview harness).
+///
+/// # Safety
+/// Returned bitmap is owned by the caller and must be disposed with `GdipDisposeImage`.
+#[cfg(test)]
+pub unsafe fn dispose_bitmap(bitmap: *mut GpBitmap) {
+    // SAFETY: caller hands over a live GDI+ bitmap once.
+    unsafe { GdipDisposeImage(bitmap as *mut GpImage) };
+}
+
+#[cfg(test)]
+pub unsafe fn render_options_bitmap(scale: f32, scene: &OptionsScene, theme: &Theme) -> Option<*mut GpBitmap> {
+    // GDI+ must be started before a GDI+ bitmap is allocated (the fonts initialiser starts it).
+    let _ = fonts();
+    let w = (WIDTH * scale).round() as i32;
+    let h = (HEIGHT * scale).round() as i32;
+    let mut bitmap: *mut GpBitmap = std::ptr::null_mut();
+    // SAFETY: GDI+ bitmap allocation; null scan0 lets GDI+ own the pixels.
+    if unsafe { GdipCreateBitmapFromScan0(w, h, 0, PIXEL_FORMAT_32BPP_ARGB, std::ptr::null(), &mut bitmap) } != Ok || bitmap.is_null() {
+        return None;
+    }
+    let mut graphics: *mut GpGraphics = std::ptr::null_mut();
+    if unsafe { GdipGetImageGraphicsContext(bitmap as *mut GpImage, &mut graphics) } != Ok || graphics.is_null() {
+        unsafe { GdipDisposeImage(bitmap as *mut GpImage) };
+        return None;
+    }
+    unsafe { draw_options(graphics, scale, scene, theme) };
+    unsafe { GdipDeleteGraphics(graphics) };
+    Some(bitmap)
+}
