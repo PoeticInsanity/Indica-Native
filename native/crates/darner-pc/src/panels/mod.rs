@@ -201,8 +201,28 @@ pub(crate) fn over(size: [u32; 2]) -> Vec<Arc<Pane>> {
 }
 
 /// The menu reads what the player chose in it. (`settings`: the file they are in, which has been read.)
+/// This startup boundary also resolves the persisted trainer preference through
+/// the fail-closed production gate and applies the active trainer.
 pub fn load(settings: std::path::PathBuf) {
+    crate::optional_mods::load_menu_preferences(&settings);
+    match crate::optional_mods::roots_from_settings(&settings) {
+        Some(roots) => {
+            let preference = crate::optional_mods::trainer_preference_from_settings_file(&settings);
+            let _ = crate::optional_mods::apply_production_preference(&roots, preference);
+        }
+        None => tracing::warn!("optional mods: settings path is outside an isolated root; keeping fail-closed Native trainer"),
+    }
     f1::load(settings);
+}
+
+/// Whether a keydown message routes to the Kerosene menu. Only ordinary
+/// WM_KEYDOWN is taken; WM_SYSKEYDOWN (including Alt+F4 / system chords) is
+/// never swallowed by the plugin menu route.
+pub(crate) fn kerosene_menu_key_message(message: u32, wparam: usize, active: crate::optional_mods::ActiveTrainer, menu_key: u8) -> bool {
+    message == WM_KEYDOWN
+        && u8::try_from(wparam).ok().is_some_and(|vk| {
+            crate::optional_mods::route_trainer_key(active, vk, menu_key, false) == crate::optional_mods::KeyRoute::KeroseneMenu
+        })
 }
 
 /// A message for the game's window. True: it was for a panel, and Windows has nothing more to do with it.
@@ -226,7 +246,31 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
     let key = |down| tell(Event::Key { vk: which(wparam, lparam), down });
     // (While the menu waits for a key, any may be it.)
     let ours = !mnk::capturing_rebind();
+    let trainer_route = u8::try_from(wparam).ok().map(|vk| {
+        crate::optional_mods::route_trainer_key(
+            crate::optional_mods::active_trainer(),
+            vk,
+            crate::optional_mods::kerosene_menu_key(),
+            again,
+        )
+    });
     match message {
+        // Optional plugin menu key (Kerosene active): one action per press, repeats swallowed without a second action.
+        // Ordinary WM_KEYDOWN only: Alt+F4/WM_SYSKEYDOWN stays a Windows system chord.
+        WM_KEYDOWN
+            if ours
+                && kerosene_menu_key_message(
+                    message,
+                    wparam,
+                    crate::optional_mods::active_trainer(),
+                    crate::optional_mods::kerosene_menu_key(),
+                ) =>
+        {
+            if !again {
+                crate::optional_mods::kerosene_menu_action();
+            }
+            true
+        }
         WM_KEYDOWN | WM_SYSKEYDOWN if ours && wparam == F2 => {
             if !again {
                 rows::turn_limits();
@@ -234,8 +278,9 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
             true
         }
         // (With Alt it closes the window, which is Windows' affair.)
+        // Native/Off/unavailable and custom Kerosene menu-key F4 remain the native FPS line.
         WM_KEYDOWN if ours && wparam == F4 => {
-            if !again {
+            if trainer_route == Some(crate::optional_mods::KeyRoute::NativeFpsLine) {
                 rows::turn_fps_line();
             }
             true
@@ -659,5 +704,16 @@ mod tests {
     fn a_pad_goes_through_the_menu() {
         let of = |buttons, left_x, left_y| wanted_of_pad(&pad::PadState { buttons, left_x, left_y, ..Default::default() });
         assert_eq!([of(pad::A, 0.0, 0.9), of(0, -0.7, 0.3)], [f1::CONFIRM | f1::UP, f1::LEFT]);
+    }
+
+    #[test]
+    fn kerosene_menu_key_route_rejects_w_s_and_never_swallows_alt_f4_system_key() {
+        let kerosene = crate::optional_mods::ActiveTrainer::Kerosene;
+        assert!(kerosene_menu_key_message(WM_KEYDOWN, 0x73, kerosene, 0x73));
+        // Alt+F4 arrives as WM_SYSKEYDOWN; it must stay a Windows system chord, not a Kerosene action.
+        assert!(!kerosene_menu_key_message(WM_SYSKEYDOWN, 0x73, kerosene, 0x73));
+        assert!(!kerosene_menu_key_message(WM_KEYDOWN, b'W' as usize, kerosene, b'W'));
+        assert!(!kerosene_menu_key_message(WM_KEYDOWN, b'S' as usize, kerosene, b'S'));
+        assert!(!kerosene_menu_key_message(WM_KEYDOWN, 0x73, crate::optional_mods::ActiveTrainer::Off, 0x73));
     }
 }

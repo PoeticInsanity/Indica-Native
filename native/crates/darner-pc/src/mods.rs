@@ -223,9 +223,17 @@ fn misplaced(program: &Path, is_file: impl Fn(&Path) -> bool) -> Vec<&'static st
 
 /// N2: automatic mod/plugin loading is disabled by default. No proxy, `.dll`
 /// or `.asi` file is scanned or loaded at startup; root-local optional mods
-/// remain N6-gated.
+/// remain gated behind [`crate::optional_mods`] (no startup/auto loading).
 pub fn load_mods() {
-    tracing::info!("mods: automatic loading is disabled in Indica Native (N2; optional mods are N6-gated)");
+    tracing::info!("mods: automatic loading is disabled in Indica Native (N2; optional mods are gated by optional_mods)");
+}
+
+/// Loader boundary for the N6 optional-plugin gate: only call after
+/// [`crate::optional_mods::evaluate_and_maybe_load`] verified an allowlisted
+/// package with an explicit compatibility proof. Existing folder loader tests
+/// and startup no-auto-load behavior are unchanged.
+pub(crate) fn load_optional_library(path: &Path) -> Result<(), u32> {
+    load_library(path)
 }
 
 #[cfg(test)]

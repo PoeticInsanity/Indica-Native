@@ -26,6 +26,8 @@ pub mod d3d;
 pub mod engine;
 mod impulse;
 pub mod mods;
+pub mod optional_mods;
+pub mod plugin_recovery;
 pub mod online;
 pub mod panels;
 pub mod player;

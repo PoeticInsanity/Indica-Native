@@ -454,7 +454,7 @@ pub fn set_locked(on: bool) {
 
 /// Asks for a vehicle of model `key` (`VEHICLE_CLASSES`) in front of the player.
 pub fn spawn_vehicle(key: u64) {
-    if !locked() {
+    if builtin_active() && !locked() {
         SPAWN_KEY.store(key, Ordering::Relaxed);
         set_spawn_stage(Some(SpawnStage::Asked));
         SPAWN.store(key, Ordering::Relaxed);
@@ -463,14 +463,14 @@ pub fn spawn_vehicle(key: u64) {
 
 /// Asks for weapon `id` (`WEAPON_CLASSES`) to be given to the player.
 pub fn give_weapon(id: u32) {
-    if !locked() {
+    if builtin_active() && !locked() {
         GIVE.store(id, Ordering::Relaxed);
     }
 }
 
 /// Asks for loadout `set` (`LOADOUTS`) to be given to the player, weapon by weapon.
 pub fn give_loadout(set: usize) {
-    if !locked() && set < LOADOUTS.len() {
+    if builtin_active() && !locked() && set < LOADOUTS.len() {
         *LOADOUT.lock().unwrap_or_else(|e| e.into_inner()) = Some((set, 0, false));
     }
 }
@@ -499,9 +499,15 @@ static KEYS_DOWN: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 /// Script functions that matched, bit per [`N`].
 static MATCHED: [AtomicBool; COUNT] = [const { AtomicBool::new(false) }; COUNT];
 
-/// Whether the trainer can act (build b99f876b, the script update hooked).
+/// Whether the built-in Native trainer owns actions/hotkeys in this session.
+fn builtin_active() -> bool {
+    crate::optional_mods::builtin_trainer_enabled(crate::optional_mods::active_trainer())
+}
+
+/// Whether the trainer can act (build b99f876b, the script update hooked, and
+/// the built-in Native backend is the active trainer; Kerosene/Off are inert).
 pub fn ready() -> bool {
-    READY.load(Ordering::Acquire)
+    READY.load(Ordering::Acquire) && builtin_active()
 }
 
 /// The keys of the options whose bits are set.
@@ -578,6 +584,9 @@ fn toggle_mask() -> u128 {
 /// Runs option `i`: a switch is flipped, an action asked for (it runs at the
 /// next script update). Safe from any thread; does nothing for an unknown `i`.
 pub fn fire(i: usize) {
+    if !builtin_active() {
+        return;
+    }
     let Some(d) = ACTIONS.get(i).filter(|_| !locked()) else { return };
     if let Some(g) = group_of(i) {
         // A held row steps to its next pick; another runs the action picked.
@@ -709,7 +718,7 @@ pub fn set_key(i: usize, vk: u16) {
 pub fn key_poll(down: &[u8], menu_open: bool) -> Vec<u8> {
     let bound: Vec<(usize, u16)> = (0..ACTIONS.len()).map(|i| (i, key(i))).filter(|&(_, k)| k != 0).collect();
     let mut before = KEYS_DOWN.lock().unwrap_or_else(|e| e.into_inner());
-    if menu_open || bound.is_empty() || locked() {
+    if menu_open || bound.is_empty() || locked() || !builtin_active() {
         *before = down.to_vec();
         return Vec::new();
     }
@@ -3252,6 +3261,8 @@ mod tests {
 
     #[test]
     fn fire_flips_switches_and_asks_actions() {
+        // fire() checks the active trainer; serialize with tests that change it.
+        let _active_guard = crate::optional_mods::TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let inv = idx("invincible");
         let was = is_on(inv);
         fire(inv);

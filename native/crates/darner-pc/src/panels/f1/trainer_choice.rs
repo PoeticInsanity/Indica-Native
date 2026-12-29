@@ -1,11 +1,16 @@
-//! UI-only Trainer choice for the N3 F10 menu: Kerosene / Native / Off.
+//! Trainer choice for F10: Kerosene / Native / Off, wired to the fail-closed N6 gate.
 //!
-//! N3 stores the user's preference in `menu_style.ini` (`trainer_choice`) and shows the N6-gated
-//! status, conflict notices and future restart need. It never loads, scans for or switches to a
-//! trainer backend: the active trainer remains the existing Native built-in trainer in N3.
-//! Kerosene remains gated on loader/build compatibility verification and N6 scope (contract 5.2).
+//! The preference is stored in `menu_style.ini` (`trainer_choice`) and applied to the active
+//! runtime through [`crate::optional_mods::apply_menu_preference`] when changed (Native is
+//! active; Off disables both trainers). Production Kerosene compatibility is not live-verified,
+//! so the gate is always unavailable: choosing Kerosene explicitly reports it unavailable and
+//! falls back to the safe built-in Native trainer for this session (never silently substituting
+//! or loading an unverified plugin). Startup resolves the persisted preference through
+//! [`crate::optional_mods::apply_production_preference`]; no loader/filesystem call happens in
+//! this UI module.
 
 use super::{State, menu};
+use crate::optional_mods::{ActiveTrainer, KeroseneGate, TrainerPreference};
 
 /// Independent persisted preference key in `menu_style.ini` (not `trainer.ini`, `settings.ini` or any Trainer config).
 pub(super) const KEY: &str = "trainer_choice";
@@ -89,9 +94,25 @@ impl TrainerChoice {
             Self::Off => "trainer.choice.note.off",
         }
     }
+
+    fn preference(self) -> TrainerPreference {
+        match self {
+            Self::Kerosene => TrainerPreference::Kerosene,
+            Self::Native => TrainerPreference::Native,
+            Self::Off => TrainerPreference::Off,
+        }
+    }
+
+    fn from_active(active: ActiveTrainer) -> Self {
+        match active {
+            ActiveTrainer::Kerosene => Self::Kerosene,
+            ActiveTrainer::Native => Self::Native,
+            ActiveTrainer::Off => Self::Off,
+        }
+    }
 }
 
-/// N3 status: preferred choice from the user, fixed active backend, and Kerosene availability (false in N3).
+/// Gate-aware status: preferred choice from the user, truthful active backend, and Kerosene availability.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Status {
     pub preferred: TrainerChoice,
@@ -99,11 +120,22 @@ pub(super) struct Status {
     pub kerosene_available: bool,
 }
 
+/// Production status: gate is honestly unavailable offline (explicit unavailable notice,
+/// zero plugin reads/loads). Off is genuinely Off; unavailable Kerosene explicitly reports
+/// unavailable with the safe built-in Native fallback; Native stays Native.
 pub(super) fn status(preference: Option<&str>) -> Status {
+    let preferred = TrainerChoice::from_pref(preference);
+    status_with_gate(preferred, &crate::optional_mods::production_kerosene_gate())
+}
+
+/// Pure gate status seam: Off is always Off; unavailable Kerosene reports unavailable with the
+/// explicit Native fallback; available -> selected backend.
+pub(super) fn status_with_gate(preferred: TrainerChoice, gate: &KeroseneGate) -> Status {
+    let runtime = crate::optional_mods::resolve_trainer_runtime(preferred.preference(), gate);
     Status {
-        preferred: TrainerChoice::from_pref(preference),
-        active: TrainerChoice::Native,
-        kerosene_available: false,
+        preferred,
+        active: TrainerChoice::from_active(runtime.active),
+        kerosene_available: runtime.kerosene_available,
     }
 }
 
@@ -124,6 +156,7 @@ pub(super) fn current(s: &State) -> TrainerChoice {
 
 pub(super) fn set(s: &mut State, choice: TrainerChoice) {
     menu::set_value(s, KEY, Some(choice.as_str()));
+    let _ = crate::optional_mods::apply_menu_preference(choice.preference());
 }
 
 #[cfg(test)]
@@ -131,11 +164,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_preference_is_kerosene_and_n3_active_remains_native() {
-        let status = status(None);
-        assert_eq!(status.preferred, TrainerChoice::Kerosene);
-        assert_eq!(status.active, TrainerChoice::Native);
-        assert!(!status.kerosene_available);
+    fn default_preference_is_kerosene_and_unavailable_falls_back_to_explicit_native() {
+        let default_status = status(None);
+        assert_eq!(default_status.preferred, TrainerChoice::Kerosene);
+        assert_eq!(default_status.active, TrainerChoice::Native);
+        assert!(!default_status.kerosene_available);
+        assert_eq!(status(Some("off")).active, TrainerChoice::Off);
         assert_eq!(TrainerChoice::ALL.map(TrainerChoice::as_str), ["kerosene", "native", "off"]);
         assert_eq!(TrainerChoice::ALL.map(TrainerChoice::index), [0, 1, 2]);
     }
@@ -170,5 +204,32 @@ mod tests {
         assert!(is_item(ITEM_INDEX));
         assert!(!is_item(0));
         assert!(!is_item(usize::MAX - 1));
+    }
+
+    #[test]
+    fn gate_status_is_truthful_for_unavailable_and_verified_seams() {
+        let unavailable = KeroseneGate::unavailable("not verified");
+        for (choice, expected_active) in [
+            (TrainerChoice::Kerosene, TrainerChoice::Native),
+            (TrainerChoice::Native, TrainerChoice::Native),
+            (TrainerChoice::Off, TrainerChoice::Off),
+        ] {
+            let status = status_with_gate(choice, &unavailable);
+            assert_eq!(status.preferred, choice);
+            assert_eq!(status.active, expected_active, "unavailable gate must keep Off truly Off");
+            assert!(!status.kerosene_available);
+        }
+        let opt_out = KeroseneGate::unavailable("DARNER_NO_MODS=1 opt-out");
+        let opt_out_status = status_with_gate(TrainerChoice::Kerosene, &opt_out);
+        assert!(!opt_out_status.kerosene_available);
+        assert_eq!(opt_out_status.active, TrainerChoice::Native);
+        let verified = KeroseneGate::Verified {
+            plugin_id: crate::optional_mods::KEROSENE_ID.to_owned(),
+            version: crate::optional_mods::KEROSENE_VERSION.to_owned(),
+        };
+        assert_eq!(status_with_gate(TrainerChoice::Kerosene, &verified).active, TrainerChoice::Kerosene);
+        assert_eq!(status_with_gate(TrainerChoice::Native, &verified).active, TrainerChoice::Native);
+        assert_eq!(status_with_gate(TrainerChoice::Off, &verified).active, TrainerChoice::Off);
+        assert!(status_with_gate(TrainerChoice::Kerosene, &verified).kerosene_available);
     }
 }
