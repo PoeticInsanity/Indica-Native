@@ -93,6 +93,37 @@ pub(crate) const MAX_DIRS_V2: usize = MAX_FILES_V2;
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_REASON_CHARS: usize = 240;
 
+/// Private-preview-only second-start allowance for files the pinned plugins legitimately create
+/// at runtime. Exact relative paths only, regular non-reparse files bounded in size; they are
+/// never manifest pins and never passed to the loader.
+#[cfg(indica_private_preview)]
+const PREVIEW_RUNTIME_FILES: [(&str, u64); 7] = [
+    ("live/FairRaces.log", PREVIEW_RUNTIME_MAX_BYTES),
+    ("live/ViceConsole.log", PREVIEW_RUNTIME_MAX_BYTES),
+    ("live/ViceHook.log", PREVIEW_RUNTIME_MAX_BYTES),
+    ("live/vi_radio.log", PREVIEW_RUNTIME_MAX_BYTES),
+    ("live/vi_radio_state.json", PREVIEW_RUNTIME_MAX_BYTES),
+    ("live/Kerosene/restore_point.ini", PREVIEW_RUNTIME_MAX_BYTES),
+    ("live/Kerosene/state.ini", PREVIEW_RUNTIME_MAX_BYTES),
+];
+/// Exact mutable seed pins whose bytes may change after a user edits them; they stay
+/// manifest/allowlist pins and are never rewritten or passed to the loader.
+#[cfg(indica_private_preview)]
+const PREVIEW_MUTABLE_SEEDS: [(&str, u64); 3] = [
+    ("live/Kerosene/settings.ini", PREVIEW_SEED_MAX_BYTES),
+    ("live/ViceHook.ini", PREVIEW_SEED_MAX_BYTES),
+    ("live/vi_radio.toml", PREVIEW_SEED_MAX_BYTES),
+];
+#[cfg(indica_private_preview)]
+const PREVIEW_RUNTIME_MAX_BYTES: u64 = 64 * 1024 * 1024;
+#[cfg(indica_private_preview)]
+const PREVIEW_SEED_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+#[cfg(indica_private_preview)]
+fn preview_mutable_seed_limit(name: &str) -> Option<u64> {
+    PREVIEW_MUTABLE_SEEDS.iter().find(|(path, _)| *path == name).map(|(_, limit)| *limit)
+}
+
 /// What one verified plugin file must be.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginFilePin {
@@ -1117,6 +1148,15 @@ fn scan_tree_dir(
 /// directory set against the manifest pins (plus optional/required root
 /// `manifest.txt`). Bounded by the format's file/depth/component caps.
 pub(crate) fn scan_and_match_tree(root: &Path, manifest: &PluginManifest, require_manifest: bool) -> Result<(), String> {
+    scan_and_match_tree_allowed(root, manifest, require_manifest, &[])
+}
+
+fn scan_and_match_tree_allowed(
+    root: &Path,
+    manifest: &PluginManifest,
+    require_manifest: bool,
+    allowed_extra: &[(&str, u64)],
+) -> Result<(), String> {
     validate_manifest_shape(manifest)?;
     let limits = package_limits(&manifest.format)?;
     let root_meta = std::fs::symlink_metadata(root).map_err(|_| "package directory is missing or unreadable".to_owned())?;
@@ -1136,6 +1176,29 @@ pub(crate) fn scan_and_match_tree(root: &Path, manifest: &PluginManifest, requir
     let mut expected_files: std::collections::BTreeSet<String> = manifest.files.iter().map(|p| p.name.clone()).collect();
     if manifest_present {
         expected_files.insert(MANIFEST_FILE.to_owned());
+    }
+    // Private-preview only (empty for public builds): accept exact listed extra regular files
+    // within their individual byte bounds; missing extras are fine, directories/reparse/unknown
+    // names are not admitted. `scan.files` holds the on-disk spelling, so this is exact-case.
+    for &(rel, max_bytes) in allowed_extra {
+        if !safe_relative_path(rel) {
+            return Err("unsafe preview runtime allowance path".to_owned());
+        }
+        if !scan.files.contains(rel) {
+            continue;
+        }
+        let path = root.join(rel);
+        let meta = std::fs::symlink_metadata(&path).map_err(|_| "package entry could not be inspected".to_owned())?;
+        if metadata_is_reparse(&meta) {
+            return Err(format!("package tree contains a reparse point: '{}'", sanitize_reason(rel)));
+        }
+        if !meta.is_file() {
+            return Err(format!("preview runtime allowance '{}' is not a regular file", sanitize_reason(rel)));
+        }
+        if meta.len() > max_bytes {
+            return Err(format!("preview runtime file '{}' exceeds size limit", sanitize_reason(rel)));
+        }
+        expected_files.insert(rel.to_owned());
     }
     if scan.files != expected_files {
         if scan.files.iter().any(|file| !expected_files.contains(file)) {
@@ -1601,7 +1664,13 @@ pub fn evaluate_and_maybe_load(
     if let Err(why) = io.verify_contained(&dir, &optional_base) {
         return unavailable(&format!("unsafe plugin directory: {why}"));
     }
-    if let Err(why) = scan_and_match_tree(&dir, &manifest, true) {
+    // Private-preview-only second-start allowance here at the gate; source-tree
+    // validation/install and public builds keep the strict `scan_and_match_tree` path.
+    #[cfg(indica_private_preview)]
+    let scan_result = scan_and_match_tree_allowed(&dir, &manifest, true, &PREVIEW_RUNTIME_FILES);
+    #[cfg(not(indica_private_preview))]
+    let scan_result = scan_and_match_tree(&dir, &manifest, true);
+    if let Err(why) = scan_result {
         return unavailable(&format!("invalid plugin package tree: {why}"));
     }
     for pin in &entry.files {
@@ -1617,6 +1686,13 @@ pub fn evaluate_and_maybe_load(
         }
         if !io.is_file(&path) {
             return unavailable(&format!("pinned plugin file '{}' is missing", pin.name));
+        }
+        #[cfg(indica_private_preview)]
+        if let Some(limit) = preview_mutable_seed_limit(&pin.name) {
+            if io.read_limited(&path, limit).is_err() {
+                return unavailable(&format!("mutable preview seed '{}' could not be read or exceeds its size limit", pin.name));
+            }
+            continue;
         }
         let bytes = match io.read_limited(&path, pin.size.min(MAX_FILE_BYTES)) {
             Ok(bytes) => bytes,
@@ -4388,12 +4464,17 @@ mod private_preview_tests {
     #[derive(Default)]
     struct RecordingLoader {
         requests: Vec<PluginLoadRequest>,
+        fail: bool,
     }
 
     impl PluginLoader for RecordingLoader {
         fn load(&mut self, request: &PluginLoadRequest) -> Result<(), String> {
             self.requests.push(request.clone());
-            Ok(())
+            if self.fail {
+                Err("synthetic host load failure".to_owned())
+            } else {
+                Ok(())
+            }
         }
     }
 
@@ -4486,7 +4567,26 @@ mod private_preview_tests {
         assert_eq!(recovery.calls, 0);
         assert!(loader.requests.is_empty());
 
-        // A tampered pinned file fails closed with zero loader calls.
+        // Observed second start: all 7 runtime files exist and the 3 exact
+        // mutable seeds changed; production allowlist still loads only the host.
+        let expected_second = write_second_session_files(&pkg);
+        let manifest_before = std::fs::read(pkg.join(MANIFEST_FILE)).unwrap();
+        let mut io = FsIo;
+        let mut loader = RecordingLoader::default();
+        let mut recovery = RecordingRecovery::default();
+        let (out, runtime) =
+            apply_startup_settings_with(&settings, crate::title::BUILD, &production_allowlist(), false, &mut io, &mut loader, &mut recovery)
+                .unwrap();
+        assert!(matches!(out, GateOutcome::Loaded { .. }), "real payload second start: {out:?}");
+        assert_eq!(runtime.active, ActiveTrainer::Kerosene);
+        assert_eq!(loader.requests.len(), 1, "second start loads only the host");
+        assert_eq!(loader.requests[0].file_name, "ViceHook.dll");
+        for (rel, bytes) in &expected_second {
+            assert_eq!(&std::fs::read(pkg.join(rel)).unwrap(), bytes, "preserved: {rel}");
+        }
+        assert_eq!(std::fs::read(pkg.join(MANIFEST_FILE)).unwrap(), manifest_before);
+
+        // A tampered immutable pinned file fails closed with zero loader calls.
         let target = pkg.join("live/FairRaces.ini");
         let mut bytes = std::fs::read(&target).unwrap();
         bytes.push(b' ');
@@ -4503,4 +4603,445 @@ mod private_preview_tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    // ---- Private-preview second-start runtime data/mutable-seed allowance tests ----
+
+    const SECOND_START_RUNTIME_PATHS: [&str; 7] = [
+        "live/FairRaces.log",
+        "live/ViceConsole.log",
+        "live/ViceHook.log",
+        "live/vi_radio.log",
+        "live/vi_radio_state.json",
+        "live/Kerosene/restore_point.ini",
+        "live/Kerosene/state.ini",
+    ];
+    const SECOND_START_SEED_PATHS: [&str; 3] = [
+        "live/Kerosene/settings.ini",
+        "live/ViceHook.ini",
+        "live/vi_radio.toml",
+    ];
+
+    fn preview_test_files() -> Vec<(&'static str, &'static [u8])> {
+        vec![
+            ("live/ViceHook.dll", b"host".as_slice()),
+            ("live/Kerosene.asi", b"plugin".as_slice()),
+            ("live/FairRaces.asi", b"fairraces".as_slice()),
+            ("live/FairRaces.ini", b"immutable-ini\n".as_slice()),
+            ("live/Kerosene/settings.ini", b"menu_key=F4\n".as_slice()),
+            ("live/ViceHook.ini", b"[keys]\nconsole_key=none\n".as_slice()),
+            ("live/vi_radio.toml", b"auto_update = false\n".as_slice()),
+        ]
+    }
+
+    fn preview_test_manifest() -> PluginManifest {
+        let files = preview_test_files();
+        PluginManifest {
+            format: MANIFEST_FORMAT_V2.to_owned(),
+            id: KEROSENE_ID.to_owned(),
+            version: KEROSENE_VERSION.to_owned(),
+            guest_build: crate::title::BUILD.to_owned(),
+            proof: "a".repeat(64),
+            entry: "live/Kerosene.asi".to_owned(),
+            files: files
+                .iter()
+                .map(|(name, bytes)| PluginFilePin {
+                    name: (*name).to_owned(),
+                    size: bytes.len() as u64,
+                    sha256: sha256_hex(bytes),
+                })
+                .collect(),
+        }
+    }
+
+    fn preview_allowlist_for(manifest: &PluginManifest) -> AllowlistEntry {
+        AllowlistEntry::verified(
+            &manifest.id,
+            &manifest.version,
+            &manifest.guest_build,
+            &manifest.proof,
+            &manifest.entry,
+            manifest.files.clone(),
+        )
+    }
+
+    fn write_preview_package(roots: &Roots, manifest: &PluginManifest, files: &[(&str, &[u8])]) -> PathBuf {
+        let dir = plugin_dir(roots, KEROSENE_ID).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        for (rel, bytes) in files {
+            let path = dir.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(path, bytes).unwrap();
+        }
+        std::fs::write(dir.join(MANIFEST_FILE), render_manifest(manifest).unwrap()).unwrap();
+        dir
+    }
+
+    fn preview_fixture(tag: &str) -> (PathBuf, PathBuf, Vec<AllowlistEntry>, PathBuf) {
+        let base = std::env::temp_dir().join(format!("indica-preview-second-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let roots = Roots::at(base.join("root")).unwrap();
+        let settings = roots.data_dir().join(format!("{:08X}", crate::title::ID)).join("settings.ini");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, b"").unwrap();
+        let manifest = preview_test_manifest();
+        let dir = write_preview_package(&roots, &manifest, &preview_test_files());
+        let allow = vec![preview_allowlist_for(&manifest)];
+        (base, settings, allow, dir)
+    }
+
+    fn startup_with_fs(settings: &Path, allow: &[AllowlistEntry]) -> (GateOutcome, TrainerRuntime, RecordingLoader) {
+        let mut io = FsIo;
+        let mut loader = RecordingLoader::default();
+        let mut recovery = FsRecovery;
+        let (out, runtime) = apply_startup_settings_with(
+            settings,
+            crate::title::BUILD,
+            allow,
+            false,
+            &mut io,
+            &mut loader,
+            &mut recovery,
+        )
+        .expect("settings under isolated root");
+        (out, runtime, loader)
+    }
+
+    fn write_second_session_files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+        let mut expected = BTreeMap::new();
+        for (index, rel) in SECOND_START_RUNTIME_PATHS.iter().enumerate() {
+            let bytes = format!("synthetic runtime log/state {index} for {rel}\nsecond line\r\n").into_bytes();
+            std::fs::write(dir.join(rel), &bytes).unwrap();
+            expected.insert((*rel).to_owned(), bytes);
+        }
+        for rel in SECOND_START_SEED_PATHS {
+            let bytes = format!("; synthetic user-edited seed {rel}\nuser_setting = changed\n").into_bytes();
+            std::fs::write(dir.join(rel), &bytes).unwrap();
+            expected.insert(rel.to_owned(), bytes);
+        }
+        expected
+    }
+
+    fn flip_first_byte(path: &Path) {
+        let mut bytes = std::fs::read(path).unwrap();
+        assert!(!bytes.is_empty(), "fixture file empty: {}", path.display());
+        bytes[0] ^= 0x01;
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn make_oversized(path: &Path, limit: u64) {
+        let file = std::fs::File::create(path).unwrap();
+        file.set_len(limit + 1).unwrap();
+        file.sync_all().unwrap();
+    }
+
+    #[cfg(windows)]
+    fn try_junction_preview(link: &Path, target: &Path) -> Result<(), String> {
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .map_err(|error| format!("spawn failed: {error}"))?;
+        if output.status.success() && link.exists() {
+            Ok(())
+        } else {
+            Err(format!(
+                "status={:?} link_exists={} stdout={} stderr={}",
+                output.status,
+                link.exists(),
+                String::from_utf8_lossy(&output.stdout).trim(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ))
+        }
+    }
+
+    #[test]
+    fn preview_allowance_lists_are_exact_bounded_nonexecutable_and_match_pins() {
+        assert_eq!(PREVIEW_RUNTIME_FILES.map(|(path, _)| path), SECOND_START_RUNTIME_PATHS);
+        assert_eq!(PREVIEW_MUTABLE_SEEDS.map(|(path, _)| path), SECOND_START_SEED_PATHS);
+        for (rel, limit) in PREVIEW_RUNTIME_FILES {
+            assert!(safe_relative_path(rel), "{rel}");
+            assert!(limit > 0 && limit <= PREVIEW_RUNTIME_MAX_BYTES, "{rel}");
+            let ext = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+            assert!(!matches!(ext.as_str(), "dll" | "asi" | "exe"), "runtime allowance must not be executable: {rel}");
+        }
+        for (rel, limit) in PREVIEW_MUTABLE_SEEDS {
+            assert!(safe_relative_path(rel), "{rel}");
+            assert!(limit > 0 && limit <= PREVIEW_SEED_MAX_BYTES, "{rel}");
+            let ext = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+            assert!(matches!(ext.as_str(), "ini" | "toml"), "unexpected mutable seed type: {rel}");
+        }
+        let allowlist = production_allowlist();
+        assert_eq!(allowlist.len(), 1);
+        let entry = &allowlist[0];
+        assert_eq!(entry.files.len(), 261, "embedded preview manifest pins");
+        assert_eq!(
+            entry.files.iter().filter(|pin| SECOND_START_SEED_PATHS.contains(&pin.name.as_str())).count(),
+            3,
+            "only the three exact mutable seeds may accept changed bytes"
+        );
+        assert_eq!(
+            entry.files.len() - SECOND_START_SEED_PATHS.len(),
+            258,
+            "all other pins stay strict size + SHA-256 (261 pins - 3 mutable seeds)"
+        );
+        assert!(SECOND_START_RUNTIME_PATHS.iter().all(|rel| !SECOND_START_SEED_PATHS.contains(rel)));
+        let pinned: std::collections::BTreeSet<&str> = entry.files.iter().map(|pin| pin.name.as_str()).collect();
+        for seed in SECOND_START_SEED_PATHS {
+            assert!(pinned.contains(seed), "mutable seed must remain an allowlisted pin: {seed}");
+        }
+        for runtime in SECOND_START_RUNTIME_PATHS {
+            assert!(!pinned.contains(runtime), "runtime data must not be an allowlisted/loadable pin: {runtime}");
+        }
+        assert!(pinned.contains("live/FairRaces.ini"), "FairRaces.ini stays an immutable pin");
+        assert!(!SECOND_START_SEED_PATHS.contains(&"live/FairRaces.ini"));
+    }
+
+    #[test]
+    fn second_start_accepts_runtime_files_and_changed_seeds_and_loads_host_once() {
+        let _guard = TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_active_trainer(ActiveTrainer::Native);
+        let (base, settings, allow, dir) = preview_fixture("second-start");
+
+        // First start: pristine package loads only the verified host and delegates ASIs.
+        let (out, runtime, loader) = startup_with_fs(&settings, &allow);
+        assert!(matches!(out, GateOutcome::Loaded { .. }), "{out:?}");
+        assert_eq!(runtime.active, ActiveTrainer::Kerosene);
+        assert_eq!(loader.requests.len(), 1, "only the host may reach the library loader directly");
+        assert_eq!(loader.requests[0].file_name, "ViceHook.dll");
+        assert_eq!(loader.requests[0].sha256, sha256_hex(b"host"));
+
+        // Second start: observed runtime files exist and the three exact seeds have user-changed bytes.
+        let expected = write_second_session_files(&dir);
+        let manifest_before = std::fs::read(dir.join(MANIFEST_FILE)).unwrap();
+        let (out, runtime, loader) = startup_with_fs(&settings, &allow);
+        assert!(matches!(out, GateOutcome::Loaded { .. }), "second start rejected valid runtime files/mutated seeds: {out:?}");
+        assert_eq!(runtime.active, ActiveTrainer::Kerosene);
+        assert_eq!(loader.requests.len(), 1, "host still loads once; ASIs remain delegated");
+        assert_eq!(loader.requests[0].file_name, "ViceHook.dll");
+        assert_eq!(loader.requests[0].size, 4);
+        assert_eq!(loader.requests[0].sha256, sha256_hex(b"host"));
+        assert!(loader.requests.iter().all(|request| {
+            let name = request.entry_path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            name != "settings.ini" && name != "FairRaces.log" && !name.ends_with(".log") && !name.ends_with(".json")
+        }));
+        for (rel, bytes) in &expected {
+            assert_eq!(&std::fs::read(dir.join(rel)).unwrap(), bytes, "runtime/seed file must not be rewritten: {rel}");
+        }
+        assert_eq!(std::fs::read(dir.join(MANIFEST_FILE)).unwrap(), manifest_before, "manifest must not be rewritten");
+        let entry = &allow[0];
+        for seed in SECOND_START_SEED_PATHS {
+            let pin = entry.files.iter().find(|pin| pin.name == seed).unwrap();
+            let bytes = &expected[seed];
+            assert!(
+                pin.sha256 != sha256_hex(bytes) || pin.size != bytes.len() as u64,
+                "fixture must really change seed bytes: {seed}"
+            );
+        }
+        set_active_trainer(ActiveTrainer::Native);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn preview_opt_outs_stay_zero_read_zero_loader_with_runtime_files_and_changed_seeds() {
+        let _guard = TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_active_trainer(ActiveTrainer::Native);
+        let (base, settings, allow, dir) = preview_fixture("preview-opt-out");
+        let _ = write_second_session_files(&dir);
+        let style = settings.with_file_name("menu_style.ini");
+
+        for (choice, expected) in [("off", ActiveTrainer::Off), ("native", ActiveTrainer::Native)] {
+            std::fs::write(&style, format!("trainer_choice = {choice}\n")).unwrap();
+            let mut io = RecordingIo { reads: 0 };
+            let mut loader = RecordingLoader::default();
+            let mut recovery = RecordingRecovery::default();
+            let (out, runtime) = apply_startup_settings_with(
+                &settings,
+                crate::title::BUILD,
+                &allow,
+                false,
+                &mut io,
+                &mut loader,
+                &mut recovery,
+            )
+            .unwrap();
+            assert!(matches!(out, GateOutcome::NotRequested { .. }), "{choice}: {out:?}");
+            assert_eq!(runtime.active, expected);
+            assert_eq!(io.reads, 0);
+            assert_eq!(recovery.calls, 0);
+            assert!(loader.requests.is_empty());
+        }
+        let _ = std::fs::remove_file(&style);
+        let mut io = RecordingIo { reads: 0 };
+        let mut loader = RecordingLoader::default();
+        let mut recovery = RecordingRecovery::default();
+        let (out, runtime) = apply_startup_settings_with(
+            &settings,
+            crate::title::BUILD,
+            &allow,
+            true,
+            &mut io,
+            &mut loader,
+            &mut recovery,
+        )
+        .unwrap();
+        assert!(matches!(out, GateOutcome::Disabled { .. }), "{out:?}");
+        assert_eq!(runtime.active, ActiveTrainer::Native);
+        assert_eq!(io.reads, 0);
+        assert_eq!(recovery.calls, 0);
+        assert!(loader.requests.is_empty());
+        set_active_trainer(ActiveTrainer::Native);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn second_start_rejects_unknown_executable_tamper_oversize_and_missing_seed_cases() {
+        let _guard = TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_active_trainer(ActiveTrainer::Native);
+        let scenarios = [
+            "unknown_file",
+            "unknown_dll",
+            "unknown_asi",
+            "unknown_exe",
+            "wrong_case_runtime",
+            "new_dir",
+            "tampered_immutable_ini",
+            "tampered_host",
+            "tampered_entry",
+            "tampered_adjacent_asi",
+            "runtime_as_dir",
+            "oversize_runtime",
+            "oversize_seed",
+            "missing_seed",
+        ];
+        for scenario in scenarios {
+            let (base, settings, allow, dir) = preview_fixture(&format!("reject-{scenario}"));
+            // Every rejection case starts from the valid second-start state:
+            // all 7 runtime files present and all 3 mutable seeds changed.
+            let _ = write_second_session_files(&dir);
+            match scenario {
+                "unknown_file" => std::fs::write(dir.join("live/unknown.log"), b"unknown").unwrap(),
+                "unknown_dll" => std::fs::write(dir.join("live/evil.dll"), b"not-a-real-dll").unwrap(),
+                "unknown_asi" => std::fs::write(dir.join("live/Kerosene/evil.asi"), b"not-a-real-asi").unwrap(),
+                "unknown_exe" => std::fs::write(dir.join("live/Kerosene/evil.exe"), b"not-a-real-exe").unwrap(),
+                "wrong_case_runtime" => {
+                    // Without the correctly-cased runtime file, a lowercase-only
+                    // spelling must not match the exact-case allowance.
+                    std::fs::remove_file(dir.join("live/FairRaces.log")).unwrap();
+                    std::fs::write(dir.join("live/fairraces.log"), b"wrong case must not count").unwrap();
+                }
+                "new_dir" => std::fs::create_dir_all(dir.join("live/Kerosene/extra")).unwrap(),
+                "tampered_immutable_ini" => flip_first_byte(&dir.join("live/FairRaces.ini")),
+                "tampered_host" => flip_first_byte(&dir.join("live/ViceHook.dll")),
+                "tampered_entry" => flip_first_byte(&dir.join("live/Kerosene.asi")),
+                "tampered_adjacent_asi" => flip_first_byte(&dir.join("live/FairRaces.asi")),
+                "runtime_as_dir" => {
+                    std::fs::remove_file(dir.join("live/FairRaces.log")).unwrap();
+                    std::fs::create_dir_all(dir.join("live/FairRaces.log")).unwrap();
+                }
+                "oversize_runtime" => make_oversized(&dir.join("live/FairRaces.log"), PREVIEW_RUNTIME_MAX_BYTES),
+                "oversize_seed" => make_oversized(&dir.join("live/ViceHook.ini"), PREVIEW_SEED_MAX_BYTES),
+                "missing_seed" => std::fs::remove_file(dir.join("live/ViceHook.ini")).unwrap(),
+                _ => unreachable!(),
+            }
+            let (out, runtime, loader) = startup_with_fs(&settings, &allow);
+            assert!(matches!(out, GateOutcome::Unavailable { .. }), "{scenario} must fail closed: {out:?}");
+            assert_eq!(runtime.active, ActiveTrainer::Native, "{scenario}");
+            assert!(loader.requests.is_empty(), "{scenario} reached loader: {:?}", loader.requests);
+            let _ = std::fs::remove_dir_all(&base);
+        }
+        set_active_trainer(ActiveTrainer::Native);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn preview_reparse_junctions_at_allowed_runtime_and_seed_paths_are_rejected() {
+        let _guard = TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_active_trainer(ActiveTrainer::Native);
+        for rel in ["live/Kerosene/state.ini", "live/ViceHook.ini"] {
+            let (base, settings, allow, dir) = preview_fixture(&format!("junction-{}", rel.replace(['/', '.'], "-")));
+            let outside = base.join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("state.ini"), b"outside").unwrap();
+            // Build with native separators: cmd.exe parses `live/...` as switches for mklink.
+            let link = rel.split('/').fold(dir.clone(), |path, part| path.join(part));
+            // Seed paths already exist as pinned files in the fixture; replace with the junction.
+            if std::fs::symlink_metadata(&link).is_ok() {
+                std::fs::remove_file(&link).unwrap();
+            }
+            if let Err(error) = try_junction_preview(&link, &outside) {
+                let _ = std::fs::remove_dir_all(&base);
+                panic!("could not create preview test junction for {rel}: {error}");
+            }
+            let (out, runtime, loader) = startup_with_fs(&settings, &allow);
+            assert!(matches!(out, GateOutcome::Unavailable { .. }), "{rel} junction accepted: {out:?}");
+            assert_eq!(runtime.active, ActiveTrainer::Native);
+            assert!(loader.requests.is_empty(), "{rel} junction reached loader: {:?}", loader.requests);
+            let _ = std::fs::remove_dir(&link);
+            let _ = std::fs::remove_dir_all(&base);
+        }
+        set_active_trainer(ActiveTrainer::Native);
+    }
+
+    #[test]
+    fn second_start_host_failure_fails_closed_without_asi_fallback() {
+        let _guard = TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_active_trainer(ActiveTrainer::Native);
+        let (base, settings, allow, dir) = preview_fixture("second-start-host-fail");
+        let expected = write_second_session_files(&dir);
+        let mut io = FsIo;
+        let mut loader = RecordingLoader { fail: true, ..Default::default() };
+        let mut recovery = FsRecovery;
+        let (out, runtime) = apply_startup_settings_with(
+            &settings,
+            crate::title::BUILD,
+            &allow,
+            false,
+            &mut io,
+            &mut loader,
+            &mut recovery,
+        )
+        .expect("settings under isolated root");
+        assert!(matches!(out, GateOutcome::Unavailable { .. }), "host failure must fail closed: {out:?}");
+        assert_eq!(runtime.active, ActiveTrainer::Native);
+        assert_eq!(loader.requests.len(), 1, "only the failing host is attempted; no ASI fallback");
+        assert_eq!(loader.requests[0].file_name, "ViceHook.dll");
+        assert!(loader.requests.iter().all(|request| request.file_name != "Kerosene.asi" && request.file_name != "FairRaces.asi"));
+        for (rel, bytes) in &expected {
+            assert_eq!(&std::fs::read(dir.join(rel)).unwrap(), bytes, "failure must not rewrite runtime/seed files: {rel}");
+        }
+        set_active_trainer(ActiveTrainer::Native);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn empty_allowance_still_rejects_extra_runtime_files_for_public_scan_path() {
+        let (base, _settings, _allow, dir) = preview_fixture("public-empty-allowance");
+        let manifest = preview_test_manifest();
+        std::fs::write(dir.join("live/FairRaces.log"), b"runtime").unwrap();
+        let err = scan_and_match_tree_allowed(&dir, &manifest, true, &[]).unwrap_err();
+        assert!(err.contains("file not in manifest pins"), "{err}");
+        let err = scan_and_match_tree(&dir, &manifest, true).unwrap_err();
+        assert!(err.contains("file not in manifest pins"), "strict scan must stay unchanged: {err}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn source_tree_validation_stays_strict_under_preview_cfg() {
+        let (base, _settings, _allow, dir) = preview_fixture("source-strict");
+        let manifest = preview_test_manifest();
+        // Runtime extras are rejected by the strict source-tree/install path.
+        std::fs::write(dir.join("live/FairRaces.log"), b"runtime").unwrap();
+        let err = read_source_directory(&manifest, &dir).unwrap_err();
+        assert!(err.contains("file not in manifest pins"), "{err}");
+        std::fs::remove_file(dir.join("live/FairRaces.log")).unwrap();
+        // A same-size changed mutable seed is still rejected by source validation.
+        flip_first_byte(&dir.join("live/ViceHook.ini"));
+        let err = read_source_directory(&manifest, &dir).unwrap_err();
+        assert!(err.contains("SHA-256 mismatch for 'live/ViceHook.ini'"), "{err}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
 }
