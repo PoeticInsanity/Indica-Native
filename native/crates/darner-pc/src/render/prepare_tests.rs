@@ -479,3 +479,15 @@ fn a_new_beginning_is_not_kept_from_looking() {
     assert!(std::env::var(ANEW).is_err());
     assert_eq!((not_now("later: 5 GB are free"), not_now("0"), not_now("")), (Some("5 GB are free"), None, None));
 }
+
+/// The outer launcher now hands the game `deferred: <why>` (N2: no background
+/// native-later); the native start must honour it as it honoured `later:`.
+#[test]
+fn the_outer_launchers_deferred_reason_stops_the_native_look_too() {
+    assert_eq!(not_now("deferred: what needs no list was made; the rest waits for the next start"), Some("what needs no list was made; the rest waits for the next start"));
+    assert_eq!(not_now("deferred:  not all were made: no list of pipelines yet  "), Some("not all were made: no list of pipelines yet"));
+    assert_eq!(not_now("later: 5 GB are free"), Some("5 GB are free"), "older later: spelling stays accepted");
+    assert_eq!(not_now("0"), None);
+    assert_eq!(not_now(""), None);
+    assert_eq!(not_now("deferred"), None, "only the prefix with a colon defers");
+}
