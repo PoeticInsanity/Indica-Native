@@ -8,11 +8,12 @@
 //! one) and shows them as a bar.
 //!
 //! The window says what is done as well as how far: the time in the step, and a note when the count of pipelines has stood still for a minute (a large
-//! pipeline, not a hang). The lines, printed and logged, are also written to `<root>\logs\darner-preload-<time>-<pid>.log`, which a player can
-//! attach to a report.
+//! pipeline, not a hang). The lines, printed and logged, are also written to `<root>\logs\indica-preload-<time>-<pid>.log`, which a player can
+//! attach to a report. Older `darner-preload-*.log` files are left untouched.
 //!
-//! Drawn by hand with GDI in the colours, face and shapes of the settings menu, so it needs no manifest and no common controls. It follows Windows'
-//! light or dark app theme (`theme`): chosen when it opens, changed live when the system changes it.
+//! Drawn by hand with GDI in the Indica Native Purple Haze palette (the same tokens as the native F10/F9 panels), with the owned Indica leaf
+//! icon and Alpha 1 identity, so it needs no manifest and no common controls. It follows Windows' light or dark app theme (`theme`): chosen when
+//! it opens, changed live when the system changes it.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -22,6 +23,16 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use darner_core::i18n::{format as tr_format, text as tr};
+
+/// Product identity shown in the preparation window (proper names; localized work text stays in the locale files).
+const PRODUCT_NAME: &str = "Indica Native";
+const EDITION_NAME: &str = "Purple Haze";
+const MILESTONE_LABEL: &str = "Alpha 1";
+
+/// What the window's title bar says: product, edition, milestone, then the localized work title.
+fn window_title() -> String {
+    format!("{PRODUCT_NAME} — {EDITION_NAME} — {MILESTONE_LABEL} — {}", tr(look().title))
+}
 
 /// What the window says of the work it shows, and which of its controls that work has.
 pub(crate) struct Look {
@@ -313,10 +324,11 @@ fn stamp(seconds: u64) -> String {
     format!("{year:04}{month:02}{day:02}-{:02}{:02}{:02}", rest / 3600, rest % 3600 / 60, rest % 60)
 }
 
-/// The log file prefix; the five newest of them are kept.
-const LOG_PREFIX: &str = "darner-preload-";
+/// The log file prefix for new user-visible preload logs; the five newest of them are kept.
+/// Older `darner-preload-*.log` files are preserved and are not rotated by this new prefix.
+const LOG_PREFIX: &str = "indica-preload-";
 
-/// Where this preload's log goes: `<logs>\darner-preload-<time>-<pid>.log`, the five newest
+/// Where this preload's log goes: `<logs>\indica-preload-<time>-<pid>.log`, the five newest
 /// of those kept. `None` when the folder cannot be made (the lines then go to the console only).
 fn log_path_in(logs: &Path, now: u64, pid: u32) -> Option<PathBuf> {
     std::fs::create_dir_all(logs).ok()?;
@@ -453,19 +465,19 @@ mod window {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AdjustWindowRect, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-        GetMessageW, GetSystemMetrics, IDC_ARROW, KillTimer, LoadCursorW, LoadIconW, MSG, PostQuitMessage, RegisterClassExW,
-        SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, WM_CLOSE, WM_DESTROY,
-        WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX,
-        WS_SYSMENU,
+        AdjustWindowRect, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW,
+        DrawIconEx, GetClientRect, GetMessageW, GetSystemMetrics, IDC_ARROW, IMAGE_ICON, KillTimer, LoadCursorW, LoadIconW, LoadImageW, MSG,
+        PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage,
+        WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_CAPTION,
+        WS_MINIMIZEBOX, WS_SYSMENU,
     };
 
     /// The client area at 96 dots an inch.
-    const SIZE: (i32, i32) = (600, 306);
+    const SIZE: (i32, i32) = (620, 340);
     const MARGIN: i32 = 26;
     /// The row of the buttons (at 96 dots an inch): top and bottom. Play now and Quit sit at its
     /// right, the "start the game when done" box at its left, all on one vertical centre.
-    const ROW: [i32; 2] = [226, 262];
+    const ROW: [i32; 2] = [258, 294];
     /// The box's side, and the room left and right of a button's label.
     const BOX: i32 = 20;
     const PAD: i32 = 22;
@@ -512,27 +524,28 @@ mod window {
     }
     const DT_LEFT: u32 = 0x0;
     const DT_CENTER: u32 = 0x1;
-    const DT_RIGHT: u32 = 0x2;
     const DT_VCENTER: u32 = 0x4;
     const DT_SINGLELINE: u32 = 0x20;
     const DT_NOPREFIX: u32 = 0x800;
     const DT_PATH_ELLIPSIS: u32 = 0x4000;
     const DT_END_ELLIPSIS: u32 = 0x8000;
 
-    /// A colour (sRGB, 0 to 255 each), as in the settings menu (`darner-gpu` `overlay/dfont.rs`).
+    /// A colour (sRGB, 0 to 255 each), as in the native Purple Haze panels.
     type Rgb = (u8, u8, u8);
 
-    /// The colours of the window. Dark is the F10 settings menu's, copied from
-    /// `overlay/dfont.rs` `theme` (that module is private to `darner-gpu`): keep the two in
-    /// step. Light keeps its two accents and turns the ground and the text round; it follows the
-    /// system's app theme (`darner_hle::modules::theme`, as the game window's title bar does).
+    /// The colours of the window: the Indica Native Purple Haze palette from the native
+    /// `panels/theme.rs` (`BG`, `ROW_HI`, `BORDER`, `PINK`, `CYAN`, `MINT`, `AMBER`, `TEXT`,
+    /// `LABEL`, `MUTED`, `SHADOW`), used here so the preparation window and the native F10/F9
+    /// panels cannot drift apart. Light keeps the two accents and turns the ground and text
+    /// round; it follows the system's app theme (`darner_hle::modules::theme`, as the game
+    /// window's title bar does).
     #[derive(Clone, Copy)]
     pub(super) struct Theme {
         /// The box's background, its border, and the bar behind the row picked.
         pub(super) bg: Rgb,
         pub(super) border: Rgb,
         pub(super) row_hi: Rgb,
-        /// The two accents: the bar on top runs from one to the other.
+        /// The two Purple Haze accents: the bar, badge and progress run from one to the other.
         pub(super) pink: Rgb,
         pub(super) cyan: Rgb,
         /// On and live; notes.
@@ -549,32 +562,32 @@ mod window {
     }
 
     pub(super) const DARK: Theme = Theme {
-        bg: (17, 13, 28),
-        border: (58, 43, 82),
-        row_hi: (35, 26, 56),
-        pink: (255, 79, 163),
-        cyan: (92, 235, 255),
-        mint: (92, 255, 184),
-        amber: (255, 184, 92),
-        text: (232, 226, 244),
-        label: (198, 190, 218),
-        muted: (146, 136, 172),
-        on_accent: (17, 13, 28),
-        lift: (232, 226, 244),
+        bg: (20, 10, 38),
+        border: (104, 64, 154),
+        row_hi: (44, 22, 74),
+        pink: (255, 86, 196),
+        cyan: (124, 226, 255),
+        mint: (104, 255, 190),
+        amber: (255, 190, 110),
+        text: (240, 232, 255),
+        label: (206, 192, 232),
+        muted: (166, 150, 196),
+        on_accent: (20, 10, 38),
+        lift: (240, 232, 255),
     };
 
     pub(super) const LIGHT: Theme = Theme {
-        bg: (250, 247, 253),
-        border: (190, 178, 214),
-        row_hi: (232, 225, 245),
-        pink: (255, 79, 163),
-        cyan: (92, 235, 255),
+        bg: (250, 247, 255),
+        border: (168, 144, 206),
+        row_hi: (234, 224, 250),
+        pink: (255, 86, 196),
+        cyan: (124, 226, 255),
         mint: (0, 112, 70),
-        amber: (146, 80, 0),
-        text: (28, 21, 46),
-        label: (62, 52, 90),
-        muted: (96, 85, 126),
-        on_accent: (17, 13, 28),
+        amber: (148, 78, 0),
+        text: (26, 14, 44),
+        label: (62, 44, 94),
+        muted: (92, 74, 126),
+        on_accent: (20, 10, 38),
         lift: (255, 255, 255),
     };
 
@@ -674,6 +687,24 @@ mod window {
         }
     }
 
+    /// The owned Indica leaf icon (resource id 1, written into the executable from `indica.ico` by `build.rs`).
+    ///
+    /// # Safety
+    /// `dc` is a device context to draw into.
+    unsafe fn brand_icon(dc: HDC, left: i32, top: i32, size: i32) {
+        // SAFETY: the module instance and resource id are valid for this executable; the image is
+        // destroyed after drawing. If the build carries no icon, drawing is skipped.
+        unsafe {
+            let instance = GetModuleHandleW(std::ptr::null());
+            let pixel = scaled(size);
+            let icon = LoadImageW(instance, std::ptr::without_provenance(1), IMAGE_ICON, pixel, pixel, 0);
+            if !icon.is_null() {
+                DrawIconEx(dc, scaled(left), scaled(top), icon, pixel, pixel, 0, std::ptr::null_mut(), DI_NORMAL);
+                DestroyIcon(icon);
+            }
+        }
+    }
+
     /// `draw` with its drawing cut to `r` with round ends (a radius of half its height is a pill).
     ///
     /// # Safety
@@ -711,8 +742,8 @@ mod window {
         }
     }
 
-    /// A pill with a label, as the menu's buttons: pink to cyan with dark text when `on` (the
-    /// menu's picked button), an outline in `ink` otherwise. `hot`: under the pointer.
+    /// A pill with a label, as the menu's buttons: Purple Haze accent gradient with dark text when
+    /// `on` (the primary button or badge), an outline in `ink` otherwise. `hot`: under the pointer.
     ///
     /// # Safety
     /// `dc` is a device context to draw into.
@@ -823,7 +854,7 @@ mod window {
         // are live references; the helpers are called with that same `dc`, as their contracts need. The closures only
         // call helpers on the same `dc` and borrow locals that outlive each `rounded` call.
         unsafe {
-            // The menu's ground: dark, a little more violet to the right, a frame, the gradient on top.
+            // Purple Haze ground: deep violet, a little more violet to the right, a frame, the accent line on top.
             gradient(dc, client, theme().bg, theme().row_hi);
             let frame = CreateSolidBrush(col(theme().border));
             FrameRect(dc, client, frame);
@@ -831,14 +862,31 @@ mod window {
             gradient(dc, &RECT { left: 0, top: 0, right: client.right, bottom: scaled(4) }, theme().pink, theme().cyan);
             SetBkMode(dc, 1);
             let right = SIZE.0 - MARGIN;
-            // The header, small caps style: capitals, spaced.
-            text(dc, &super::tr(look().title).to_uppercase(), [MARGIN, 18, right, 50], 21, true, theme().text, DT_LEFT | DT_VCENTER, 2);
-            text(dc, crate::header::build_name(), [MARGIN, 30, right, 50], 13, false, theme().muted, DT_RIGHT, 0);
-            gradient(dc, &rect([MARGIN, 54, right, 55]), theme().pink, theme().cyan);
+
+            // Indica Native Purple Haze identity: owned leaf icon, product name, edition, and Alpha 1 badge.
+            brand_icon(dc, MARGIN, 16, 44);
+            text(dc, &super::PRODUCT_NAME.to_uppercase(), [MARGIN + 56, 12, right - 114, 38], 25, true, theme().text, DT_LEFT | DT_VCENTER, 1);
+            text(dc, &super::EDITION_NAME.to_uppercase(), [MARGIN + 56, 36, right - 114, 54], 12, true, theme().label, DT_LEFT | DT_VCENTER, 2);
+            pill(dc, [right - 104, 18, right, 46], super::MILESTONE_LABEL, true, false, theme().on_accent, 12);
+            gradient(dc, &rect([MARGIN, 64, right, 65]), theme().pink, theme().cyan);
+
+            // Localized work title and explanation.
+            text(
+                dc,
+                &super::tr(look().title).to_uppercase(),
+                [MARGIN, 72, right, 96],
+                19,
+                true,
+                theme().text,
+                DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+                1,
+            );
+            text(dc, super::tr(look().about), [MARGIN, 98, right, 118], 13, false, theme().muted, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS, 0);
+
+            // Progress: step, readable bar, count, activity note and what is kept.
             let step_colour = if p.finished { theme().mint } else { theme().label };
-            text(dc, &step, [MARGIN, 62, right, 84], 15, false, step_colour, DT_LEFT | DT_END_ELLIPSIS, 0);
-            // The bar: a rounded track, filled pink to cyan.
-            let bar = rect([MARGIN, 94, right, 108]);
+            text(dc, &step, [MARGIN, 126, right, 148], 15, true, step_colour, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS, 0);
+            let bar = rect([MARGIN, 154, right, 170]);
             let radius = (bar.bottom - bar.top) / 2;
             rounded(dc, &bar, radius, || fill(dc, &bar, theme().row_hi));
             let full = p.finished && p.total > 0;
@@ -849,16 +897,15 @@ mod window {
                 rounded(dc, &part, radius, || gradient(dc, &part, theme().pink, theme().cyan));
             }
             outline(dc, &bar, radius, theme().border, 1, None);
-            text(dc, &count, [MARGIN, 116, right, 138], 15, false, theme().text, DT_LEFT, 0);
-            text(dc, &activity, [MARGIN, 140, right, 160], 13, false, theme().amber, DT_LEFT, 0);
-            text(dc, super::tr(look().about), [MARGIN, 172, right, 192], 13, false, theme().muted, DT_LEFT, 0);
-            text(dc, super::tr(look().kept), [MARGIN, 192, right, 212], 13, false, theme().muted, DT_LEFT, 0);
+            text(dc, &count, [MARGIN, 178, right, 200], 15, true, theme().text, DT_LEFT | DT_VCENTER, 0);
+            text(dc, &activity, [MARGIN, 202, right, 222], 13, false, theme().amber, DT_LEFT | DT_VCENTER, 0);
+            text(dc, super::tr(look().kept), [MARGIN, 224, right, 244], 13, false, theme().muted, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS, 0);
             if look().check {
                 check(dc, v.start_when_done, hover == 8);
             }
             if !v.log.is_empty() {
                 let shown = super::tr_format("preload.log", &[&v.log]);
-                text(dc, &shown, [MARGIN, 276, right, 296], 11, false, theme().muted, DT_LEFT | DT_PATH_ELLIPSIS, 0);
+                text(dc, &shown, [MARGIN, 306, right, 326], 11, false, theme().muted, DT_LEFT | DT_PATH_ELLIPSIS, 0);
             }
             let (play, quit) = buttons();
             if let (Some(at), Some(label)) = (play, look().play) {
@@ -964,7 +1011,7 @@ mod window {
                 lpfnWndProc: Some(proc),
                 hInstance: instance,
                 hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
-                // The program's own icon (the first in its resources, `build.rs`).
+                // The program's Indica leaf icon (resource 1, `build.rs` prefers `indica.ico`).
                 hIcon: LoadIconW(instance, std::ptr::without_provenance(1)),
                 lpszClassName: class.as_ptr(),
                 ..std::mem::zeroed()
@@ -975,7 +1022,7 @@ mod window {
             AdjustWindowRect(&mut r, style, 0);
             let (w, h) = (r.right - r.left, r.bottom - r.top);
             let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2);
-            let title = wide("Indica Native");
+            let title = wide(&super::window_title());
             let hwnd = CreateWindowExW(
                 0,
                 class.as_ptr(),
@@ -1077,6 +1124,23 @@ mod tests {
     }
 
     #[test]
+    fn the_prep_window_carries_indica_native_purple_haze_identity() {
+        assert_eq!(PRODUCT_NAME, "Indica Native");
+        assert_eq!(EDITION_NAME, "Purple Haze");
+        assert_eq!(MILESTONE_LABEL, "Alpha 1");
+        assert_eq!(LOG_PREFIX, "indica-preload-");
+        let title = window_title();
+        assert!(title.contains("Indica Native") && title.contains("Purple Haze") && title.contains("Alpha 1"), "{title}");
+        // Dark tokens match the approved native Purple Haze palette (`native/.../panels/theme.rs`).
+        let d = &window::DARK;
+        assert_eq!((d.bg, d.border, d.row_hi), ((20, 10, 38), (104, 64, 154), (44, 22, 74)));
+        assert_eq!((d.pink, d.cyan), ((255, 86, 196), (124, 226, 255)));
+        assert_eq!((d.mint, d.amber), ((104, 255, 190), (255, 190, 110)));
+        assert_eq!((d.text, d.label, d.muted), ((240, 232, 255), (206, 192, 232), (166, 150, 196)));
+        assert_eq!(d.on_accent, (20, 10, 38));
+    }
+
+    #[test]
     fn a_choice_and_the_end_make_the_outcome() {
         assert_eq!(resolve(0, true), Resolved::Finished);
         assert_eq!(resolve(0, false), Resolved::Finished);
@@ -1173,17 +1237,21 @@ mod tests {
         std::fs::write(dir.join("play.log"), "kept").unwrap();
         let report = format!("{LOG_PREFIX}20261201-report.zip");
         std::fs::write(dir.join(&report), "saved report").unwrap();
+        std::fs::write(dir.join("darner-preload-20261201-000000-1.log"), "legacy preload").unwrap();
+        std::fs::write(dir.join("darner-play-20261201-000000-1.log"), "legacy play").unwrap();
         let path = log_path_in(&dir, 1_796_385_600, 42).unwrap();
         let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         left.sort();
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(path.file_name().unwrap(), "darner-preload-20261204-120000-42.log");
-        // Four old preload logs, the play log and the report ZIP.
-        assert_eq!(left.len(), 6, "{left:?}");
+        assert_eq!(path.file_name().unwrap(), "indica-preload-20261204-120000-42.log");
+        // Four old Indica preload logs, play.log, the report ZIP, and both legacy-brand logs preserved.
+        assert_eq!(left.len(), 8, "{left:?}");
         assert!(left.contains(&report));
         assert!(left.contains(&"play.log".to_owned()));
         assert!(!left.contains(&format!("{LOG_PREFIX}20261202-000000-1.log")));
         assert!(left.contains(&format!("{LOG_PREFIX}20261206-000000-1.log")));
+        assert!(left.contains(&"darner-preload-20261201-000000-1.log".to_owned()));
+        assert!(left.contains(&"darner-play-20261201-000000-1.log".to_owned()));
     }
 
     #[test]

@@ -43,7 +43,7 @@ the play logs are plain files in the prefix:
 `~/.local/share/Steam/steamapps/compatdata/<id>/pfx/drive_c/users/steamuser/AppData/Local/darner/logs/`.
 If you moved the Darner folder in F1 or set `DARNER_HOME`, open the `logs` folder there. If Darner could not
 write to its home, also check the `logs` folder beside `darner.exe`.
-Attach the newest `darner-play-*.log` (the run that showed the problem), zipped if it is large. Paths in it show
+Attach the newest `indica-play-*.log` (the run that showed the problem), zipped if it is large. Paths in it show
 your Linux home folder (`Z:\home\<name>\...`); replace your name if you like.
 
 To find the `<id>`: `ls -d ~/.local/share/Steam/steamapps/compatdata/*/pfx/drive_c/users/steamuser/AppData/Local/darner`.

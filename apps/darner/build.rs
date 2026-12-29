@@ -2,9 +2,9 @@
 //! SDK's runtime (`src/agility.rs`), and packs what the program carries: Microsoft's D3D12 runtime, the game's Windows program (`native/`) and the list
 //! of its pipelines. (Our own shaders are compiled by `crates/darner-pack/build.rs`.)
 //!
-//! The program's icon (`darner.ico` beside this file) goes in as a compiled resource file
-//! written here, so no resource compiler is needed: the icon of the file in Explorer and on
-//! the taskbar.
+//! The program's icon (`indica.ico` beside this file, with `darner.ico` kept as fallback) goes
+//! in as a compiled resource file written here, so no resource compiler is needed: the icon
+//! of the file in Explorer, on the taskbar and in the Indica Native preparation window.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -120,17 +120,20 @@ fn main() {
     }
 }
 
-/// Writes `darner.ico` as a `.res` (an empty first entry, each picture as RT_ICON, then the
-/// RT_GROUP_ICON that lists them) and hands it to the linker.
+/// Writes the Indica icon (`indica.ico`, else the legacy `darner.ico`) as a `.res` (an empty
+/// first entry, each picture as RT_ICON, then the RT_GROUP_ICON that lists them) and hands it
+/// to the linker.
 fn icon() {
     let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
-    let file = std::path::Path::new(&dir).join("darner.ico");
+    let preferred = std::path::Path::new(&dir).join("indica.ico");
+    let legacy = std::path::Path::new(&dir).join("darner.ico");
+    let file = if preferred.is_file() { preferred } else { legacy };
     println!("cargo:rerun-if-changed={}", file.display());
     let Ok(ico) = std::fs::read(&file) else { return };
     let word = |at: usize| u16::from_le_bytes([ico[at], ico[at + 1]]) as usize;
     let long = |at: usize| u32::from_le_bytes([ico[at], ico[at + 1], ico[at + 2], ico[at + 3]]) as usize;
     if ico.len() < 6 || word(0) != 0 || word(2) != 1 || ico.len() < 6 + 16 * word(4) {
-        println!("cargo:warning=darner.ico is not an icon file: no icon");
+        println!("cargo:warning={} is not an icon file: no icon", file.display());
         return;
     }
     fn entry(out: &mut Vec<u8>, kind: u16, id: u16, data: &[u8]) {
@@ -156,7 +159,7 @@ fn icon() {
         let at = 6 + 16 * i;
         let (size, offset) = (long(at + 8), long(at + 12));
         let Some(picture) = ico.get(offset..offset + size) else {
-            println!("cargo:warning=darner.ico is cut short: no icon");
+            println!("cargo:warning={} is cut short: no icon", file.display());
             return;
         };
         entry(&mut res, 3, i as u16 + 1, picture);

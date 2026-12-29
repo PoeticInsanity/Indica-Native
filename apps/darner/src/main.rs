@@ -334,7 +334,7 @@ fn start(args: Vec<std::ffi::OsString>) -> Result<()> {
     let folder_lines = if asks_help { Vec::new() } else { unsafe { darner_core::folders::apply() } };
     let cli = Cli::parse_from(args);
     let played = cli.command.plays();
-    // A game run's console output also goes to logs\darner-play-*.log (SAFETY: no other thread yet).
+    // A game run's console output also goes to logs\indica-play-*.log (SAFETY: no other thread yet).
     let play_log = played.is_some().then(|| unsafe { play_log::start() });
     if let Some(lang) = &cli.lang {
         // SAFETY: as above. (The game's program reads it there.)

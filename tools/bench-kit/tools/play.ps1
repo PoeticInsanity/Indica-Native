@@ -144,7 +144,7 @@ $nvRepo = if ($Repo -and (Test-Path -LiteralPath (Join-Path $repo 'nvidia-sdk'))
 $env:DARNER_STREAMLINE_DIR = if ($nvRepo -ne $origRepo) { Join-Path $nvRepo 'nvidia-sdk\Streamline\bin\x64' } else { $cfg.StreamlineDir }
 
 # The settings of a run go in as environment switches, which win over F1's files and settings.ini, so the player's own
-# stay as they are. The log is kept as LogsDir\darner-play-<time>.log (Classic), or by native itself (*-native.log).
+# stay as they are. The log is kept as LogsDir\indica-play-<time>.log (Classic), or by native itself (*-native.log).
 if ($SeriesS) { 'REFUSED: -SeriesS is not set up in this kit.'; return }
 $env:NO_COLOR = '1'   # the log without colour codes (the kit reads each line's time from its first 19 characters)
 $env:DARNER_RESOLUTION = switch ($Res) { { $_ -in '2160', '4k' } { '3840x2160' } '1440' { '2560x1440' } '1080' { '1920x1080' } '720' { '1280x720' } }
@@ -166,7 +166,7 @@ if ($env:DARNER_PANEL -eq '1') { $env:DARNER_PERF_OVERLAY = '1' } elseif ($env:D
 "$($cfg.Engine): resolution $env:DARNER_RESOLUTION  upscaler $env:DARNER_UPSCALER  frame generation $env:DARNER_FRAME_GENERATION  cache $cache"
 $logDir = $cfg.LogsDir
 if (-not (Test-Path -LiteralPath $logDir)) { [void](New-Item -ItemType Directory -Path $logDir -Force) }
-$log = Join-Path $($logDir) ('darner-play-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))
+$log = Join-Path $($logDir) ('indica-play-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))
 # The button presses of the start: tape-remote.py plays them through the remote block's scripted pads, its clock from the
 # game's first poll of the pads. DARNER_INPUT_REPLAY names the tape for that script only; Darner does not read it.
 if ($env:DARNER_INPUT_REPLAY -and $env:DARNER_REMOTE) {

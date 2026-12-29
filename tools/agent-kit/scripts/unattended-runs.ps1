@@ -266,7 +266,7 @@ try {
         $log = $null; $headerOk = $false; $worldAt = $null; $goneAt = $null
         while ($true) {
             Start-Sleep -Seconds 3
-            if (-not $log) { $log = Get-ChildItem $logsDir -Filter 'darner-play-*.log' -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -ge $t0 } | Sort-Object CreationTime | Select-Object -First 1 }
+            if (-not $log) { $log = Get-ChildItem $logsDir -Filter 'indica-play-*.log' -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -ge $t0 } | Sort-Object CreationTime | Select-Object -First 1 }
             if ($log -and -not $headerOk) {
                 $head = [string](Get-Content -LiteralPath $log.FullName -TotalCount 1)
                 if ($head.StartsWith('# ')) {

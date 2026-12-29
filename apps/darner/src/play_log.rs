@@ -52,7 +52,8 @@ fn open_first(places: &[PathBuf]) -> Result<(PathBuf, std::fs::File), String> {
 }
 
 /// A new log's path under `logs`, the older ones beyond the newest
-/// [`KEEP`] - 1 removed (the new one makes [`KEEP`]).
+/// [`KEEP`] - 1 removed (the new one makes [`KEEP`]). Only `indica-play-` logs are
+/// rotated; older `darner-play-*.log` files are left untouched.
 fn new_log(logs: &Path) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(logs)?;
     let mut old: Vec<PathBuf> = std::fs::read_dir(logs)?
@@ -262,6 +263,7 @@ mod tests {
             std::fs::write(dir.join(format!("{PREFIX}202612{day:02}-000000-1.log")), "x").unwrap();
         }
         std::fs::write(dir.join("darner-preload-20261201-000000-1.log"), "kept").unwrap();
+        std::fs::write(dir.join("darner-play-20261201-000000-1.log"), "kept legacy play").unwrap();
         let new = new_log(&dir).unwrap();
         assert!(new.file_name().unwrap().to_string_lossy().starts_with(PREFIX));
         let left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -269,6 +271,7 @@ mod tests {
         assert!(left.contains(&format!("{PREFIX}20261224-000000-1.log")));
         assert!(!left.contains(&format!("{PREFIX}20261207-000000-1.log")));
         assert!(left.contains(&"darner-preload-20261201-000000-1.log".to_owned()));
+        assert!(left.contains(&"darner-play-20261201-000000-1.log".to_owned()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

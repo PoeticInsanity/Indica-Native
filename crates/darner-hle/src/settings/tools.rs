@@ -908,8 +908,8 @@ mod tests {
 
     #[test]
     fn the_zip_path_is_read_from_zip_logs_output() {
-        let out = "in the zip: logs/a.log\nLogs zipped (12 KB): C:\\Games\\darner\\logs\\darner-logs-1.zip\nReview the ZIP before sharing.\n";
-        assert_eq!(zipped_path(out), Some(PathBuf::from(r"C:\Games\darner\logs\darner-logs-1.zip")));
+        let out = "in the zip: logs/a.log\nLogs zipped (12 KB): C:\\Games\\darner\\logs\\indica-logs-1.zip\nReview the ZIP before sharing.\n";
+        assert_eq!(zipped_path(out), Some(PathBuf::from(r"C:\Games\darner\logs\indica-logs-1.zip")));
         assert_eq!(zipped_path("No log files found yet.\n"), None);
     }
 

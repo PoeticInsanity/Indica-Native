@@ -3,7 +3,7 @@
 Use this guide to diagnose any startup error, exit code, or mid-game crash using the play log and `crashes.log`.
 
 Both are in the Darner folder: `%LOCALAPPDATA%\darner`, unless you picked another one in **F1 > Tools > Darner folder**.
-- Play logs: `logs\darner-play-<date>-<time>-<pid>.log` (the 24 newest are kept). This page calls the newest one `play.log`.
+- Play logs: `logs\indica-play-<date>-<time>-<pid>.log` (the 24 newest are kept). This page calls the newest one `play.log`.
 - Native's own log is beside it, `...-native.log`. If Native could not write there, it is `native\logs\native.log` in the game folder. If
   `play.log` says that Native left no log, something else ended it before it began, a security program for example, or lets it write nowhere.
 - If `play.log` says that Windows holds a folder "for untrusted", the game folder carries Windows' label "Low", and `native\darner.exe` took it over:
@@ -193,7 +193,7 @@ If your issue isn't solved above, bundle your logs. The zip masks common Windows
      ```
      It prints the zip's path (`Logs zipped (... KB): <path>`).
 2. Open a new issue at **[git.gtahub.st/TrustNo1/Darner/issues](https://git.gtahub.st/TrustNo1/Darner/issues)** and attach:
-   - The `darner-logs-*.zip` file
+   - The `indica-logs-*.zip` file
    - Your **GPU model + VRAM**, **driver version**, **CPU**, and **RAM** (the log's first lines already have them, see below)
    - Which console you run as (**F1 > Picture > Console**: Series X or Series S)
 
