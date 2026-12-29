@@ -24,6 +24,7 @@ mod advice;
 mod bench_remote;
 pub mod d3d;
 pub mod engine;
+pub mod gallery;
 mod impulse;
 pub mod mods;
 pub mod optional_mods;
