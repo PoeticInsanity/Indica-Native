@@ -928,7 +928,7 @@ unsafe fn draw_button(
     // SAFETY: live graphics; helpers own their GDI+ objects.
     unsafe {
         if primary {
-            let (top, bottom) = if hot {
+            let (top, bottom) = if hot && theme.dark {
                 (theme.brass, theme.accent_hover)
             } else {
                 (theme.accent_hover, theme.accent)

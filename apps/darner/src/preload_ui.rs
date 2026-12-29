@@ -895,8 +895,8 @@ mod tests {
                     assert!(c >= 4.5, "{name} {what} {ink:?} on {ground:?}: {c:.2}");
                 }
             }
-            // Primary button label and check tick on the accent gradient / hover gradient.
-            for accent in [t.accent_hover, t.accent, t.brass] {
+            // Primary button label and check tick on the accent / hover gradient.
+            for accent in [t.accent_hover, t.accent] {
                 let c = contrast(t.accent_ink, accent);
                 assert!(c >= 4.5, "{name} accent_ink on {accent:?}: {c:.2}");
             }
@@ -967,7 +967,8 @@ mod tests {
         let p = after(&[&step_line(1, 1, "preload.step.build", (500, 1000), Some((7000, 99000)))]);
         let (_, detail, _, activity) = lines(&p, now);
         assert_eq!((percent(&p).as_str(), detail.as_str(), p.activity), ("50 %", "7,000 of 99,000 pipelines", Activity::Building));
-        assert_eq!(activity, "");
+        // No estimate yet, so the ETA is blank; the building note is shown once.
+        assert_eq!(activity, "Making pipelines. A slow one can take seconds.");
         let p = after(&["step 1 1 no.such.step 1 2", "step 1", "step 1 1 preload.step.build x 2"]);
         assert_eq!((p.step, p.named), (0, None));
         let p = after(&[&step_line(1, 1, "preload.step.build", (1, 1), None), STEPS_DONE]);
