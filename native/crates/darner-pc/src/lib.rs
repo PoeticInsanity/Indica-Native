@@ -40,6 +40,7 @@ pub mod scene;
 mod screenshot;
 mod scripthook;
 mod session;
+pub mod session_stats;
 pub mod settings;
 pub mod start;
 pub mod system;
