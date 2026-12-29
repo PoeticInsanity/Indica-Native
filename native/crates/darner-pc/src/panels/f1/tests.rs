@@ -38,19 +38,130 @@ fn png(path: &Path, output: [u32; 2], pane: &crate::panels::Pane) {
 }
 
 #[test]
-fn the_menu_draws_from_the_shared_purple_haze_palette() {
+fn the_menu_draws_from_indica_tokens_without_the_legacy_neon_palette() {
+    use crate::panels::theme as shared;
     use overlay::dfont::theme as t;
-    let shared = crate::panels::theme::BG;
-    assert_eq!(t::BG, crate::panels::theme::rgb(shared));
-    assert_eq!(t::ROW_HI, crate::panels::theme::rgb(crate::panels::theme::ROW_HI));
-    assert_eq!(t::PINK, crate::panels::theme::rgb(crate::panels::theme::PINK));
-    assert_eq!(t::CYAN, crate::panels::theme::rgb(crate::panels::theme::CYAN));
-    assert_eq!(t::TEXT, crate::panels::theme::rgb(crate::panels::theme::TEXT));
-    assert_eq!(t::LABEL, crate::panels::theme::rgb(crate::panels::theme::LABEL));
-    assert_eq!(t::MUTED, crate::panels::theme::rgb(crate::panels::theme::MUTED));
-    assert_eq!(t::MENU_BG, crate::panels::theme::rgb(crate::panels::theme::MENU_BG));
-    assert_eq!(crate::panels::theme::menu_title(), "INDICA NATIVE  -  F10");
-    assert_eq!(crate::panels::theme::tools_title(), "INDICA NATIVE TOOLS");
+    let rgb = shared::rgb;
+    for (actual, expected) in [
+        (t::BG, shared::IND_BG),
+        (t::RAIL, shared::IND_RAIL),
+        (t::FIELD, shared::IND_FIELD),
+        (t::SURFACE, shared::IND_SURFACE),
+        (t::ROW_HI, shared::IND_RAISED),
+        (t::DEEP, shared::IND_DEEP),
+        (t::MENU_BG, shared::IND_SHEET),
+        (t::GRAPH_BG, shared::IND_FIELD),
+        (t::BORDER, shared::IND_EDGE),
+        (t::EDGE_STRONG, shared::IND_EDGE_STRONG),
+        (t::DIVIDER, shared::IND_DEEP),
+        (t::SHADOW, shared::IND_SHADOW),
+        (t::INK, shared::IND_INK),
+        (t::TEXT, shared::IND_INK),
+        (t::LABEL, shared::IND_MUTED),
+        (t::MUTED, shared::IND_MUTED),
+        (t::FAINT, shared::IND_FAINT),
+        (t::ACCENT, shared::IND_ACCENT),
+        (t::ACCENT_HOVER, shared::IND_ACCENT_HOVER),
+        (t::ACCENT_INK, shared::IND_ACCENT_INK),
+        (t::COPPER, shared::IND_COPPER),
+        (t::BRASS, shared::IND_BRASS),
+        (t::LEAF, shared::IND_LEAF),
+        (t::AMBER, shared::IND_AMBER),
+        (t::DANGER, shared::IND_DANGER),
+    ] {
+        assert_eq!(actual, rgb(expected));
+    }
+    // The F1/F10 ground/token set is the Indica palette, not the old pink/cyan neon one.
+    assert_ne!(t::BG, rgb(shared::BG));
+    assert_ne!(t::ROW_HI, rgb(shared::ROW_HI));
+    assert_ne!(t::ACCENT, rgb(shared::PINK));
+    assert_ne!(t::BRASS, rgb(shared::CYAN));
+    assert_ne!(t::LEAF, rgb(shared::MINT));
+    let paint = include_str!("overlay/dmenu.rs");
+    for banned in ["theme::PINK", "theme::CYAN", "theme::MINT", "theme::CORAL", "theme::WHITE", "INDICA NATIVE"] {
+        assert!(!paint.contains(banned), "F1/F10 paint path still references {banned}");
+    }
+    assert_eq!(shared::menu_title(), "INDICA");
+    assert_eq!(shared::tools_title(), "INDICA TOOLS");
+}
+
+#[test]
+fn indica_only_brand_leaf_and_credits_replace_native_chrome_and_wing() {
+    use crate::panels::theme as shared;
+    assert_eq!(shared::MENU_TITLE, "INDICA");
+    assert_eq!(shared::menu_title(), "INDICA");
+    assert_eq!(shared::tools_title(), "INDICA TOOLS");
+    for visible in [shared::menu_title(), shared::tools_title()] {
+        let lower = visible.to_ascii_lowercase();
+        assert!(!lower.contains("native"), "{visible}");
+        assert!(!lower.contains("darner"), "{visible}");
+        assert!(!visible.contains("F10"), "F10 stays a key hint, not brand text: {visible}");
+    }
+    let dmenu = include_str!("overlay/dmenu.rs");
+    assert!(dmenu.contains("super::leaf::draw"), "the official leaf mark is drawn in the header");
+    assert!(!dmenu.contains("Draw the four tapered wings"), "the old wing logo must be gone");
+    assert!(!dmenu.contains("INDICA NATIVE"));
+    assert!(!dmenu.contains("INDICA NATIVE  -  F10"));
+    // The official Indica fan-leaf mark is embedded as vector leaves/veins/stem.
+    let leaf = include_str!("overlay/leaf.rs");
+    assert!(leaf.contains("const LEAVES") && leaf.contains("const VEINS") && leaf.contains("const STEM"));
+    // About keeps credits (Darner/TrueKeys/etc.) but its own brand row is Indica-only.
+    let studio = include_str!("studio.rs");
+    assert!(studio.contains("row(\"Indica\", \"Working title\")"));
+    assert!(!studio.contains("row(\"Indica Native\""));
+    assert!(studio.contains("row(\"Darner\","));
+    assert!(studio.contains("row(\"Trainer credit\", \"worldsmith by worldsmithh\")"));
+    assert!(studio.contains("row(\"Controls credit\", \"TrueKeys by FiveNine\")"));
+    assert!(studio.contains("row(\"Credits\", \"CREDITS.md / NOTICE.md / THIRD-PARTY-NOTICES.md\")"));
+    // F10/Tools hints and Trainer semantics stay present in the view/menu code.
+    let look = include_str!("look.rs");
+    assert!(look.contains("title: crate::panels::theme::menu_title()"));
+    assert!(studio.contains("v.title = crate::panels::theme::tools_title()"));
+    assert!(look.contains("trainer.choice.label"));
+}
+
+#[test]
+fn indica_fonts_are_embedded_and_measure_text_on_this_host() {
+    use overlay::dfont::{Canvas, DISPLAY, Face, MONO, MONO_BOLD, TITLE, UI, UI_BOLD};
+    assert_eq!(DISPLAY, "Archivo Expanded ExtraBold");
+    assert_eq!(TITLE, "Archivo SemiExpanded");
+    assert_eq!(UI, "IBM Plex Sans");
+    assert_eq!(UI_BOLD, "IBM Plex Sans SmBld");
+    assert_eq!(MONO, "IBM Plex Mono");
+    assert_eq!(MONO_BOLD, "IBM Plex Mono SmBld");
+    let mut c = Canvas::new(320, 64).expect("offscreen GDI canvas");
+    for face in [Face::display(22), Face::title(20), Face::ui(14, false), Face::ui(14, true), Face::mono(11, false), Face::mono(11, true)] {
+        let (w, h) = c.text_size("INDICA 0123", face);
+        assert!(w > 0 && h > 0, "embedded face measured as empty: {w}x{h}");
+    }
+}
+
+#[test]
+fn selection_button_and_state_colours_follow_indica_tokens() {
+    use crate::panels::theme as shared;
+    use overlay::dmenu::{Mark, Tone, mark_colour, tone_colour};
+    let rgb = shared::rgb;
+    assert_eq!(tone_colour(Tone::On), rgb(shared::IND_LEAF));
+    assert_eq!(tone_colour(Tone::Off), rgb(shared::IND_MUTED));
+    assert_eq!(tone_colour(Tone::Choice), rgb(shared::IND_BRASS));
+    assert_eq!(tone_colour(Tone::Plain), rgb(shared::IND_INK));
+    assert_eq!(mark_colour(Mark::Good), rgb(shared::IND_LEAF));
+    assert_eq!(mark_colour(Mark::Warn), rgb(shared::IND_AMBER));
+    assert_eq!(mark_colour(Mark::Bad), rgb(shared::IND_DANGER));
+    assert_eq!(mark_colour(Mark::Info), rgb(shared::IND_BRASS));
+    assert_eq!(mark_colour(Mark::Quiet), rgb(shared::IND_MUTED));
+    let paint = include_str!("overlay/dmenu.rs");
+    // Primary buttons: vertical orchid gradient (#C77DFF → #B45CFF) in both the action bar and
+    // the simple footer; selection is soft orchid tint + orchid edge/bar, never neon pink/cyan.
+    assert!(paint.contains("round_rect_v((half.0, half.1, half.2, half.3), r, theme::ACCENT_HOVER, theme::ACCENT, 1.0, None)"));
+    assert!(paint.contains("round_rect_v(btn, p(8.0), theme::ACCENT_HOVER, theme::ACCENT, 1.0, None)"));
+    assert!(paint.contains("theme::ACCENT, theme::ACCENT, 0.16"));
+    assert!(paint.contains("theme::ACCENT_HOVER, theme::ACCENT, 0.70"));
+    assert!(!paint.contains("0.95*ease"));
+    assert!(paint.contains("theme::LEAF") && paint.contains("theme::AMBER") && paint.contains("theme::DANGER"));
+    // Legacy pill radii / white pills are gone from the action bar.
+    assert!(!paint.contains("theme::TEXT, theme::TEXT, 1.0, None"));
+    assert!(!paint.contains("p(pill)"));
 }
 
 #[test]
@@ -114,6 +225,66 @@ fn trainer_choice_locales_are_valid_utf8_translations_without_ascii_substitution
             assert!(non_ascii >= 6, "{tag}: expected non-ASCII translated text, got {non_ascii}");
         }
     }
+}
+
+#[test]
+fn pause_menu_locales_use_indica_name_and_keep_other_pause_strings() {
+    const TAGS: [&str; 12] = ["cs", "de", "en", "es", "fr", "it", "pl", "pt-BR", "ru", "tr", "zh-CN", "zh-TW"];
+    // Pause achievements and quit entries stay exactly as they were (not replaced by the Indica name).
+    const UNCHANGED: [(&str, &str, &str); 12] = [
+        ("cs", "Úspěchy", "Ukončit hru"),
+        ("de", "Erfolge", "Spiel beenden"),
+        ("en", "Achievements", "Quit game"),
+        ("es", "Logros", "Salir del juego"),
+        ("fr", "Succès", "Quitter le jeu"),
+        ("it", "Obiettivi", "Esci dal gioco"),
+        ("pl", "Osiągnięcia", "Wyjdź z gry"),
+        ("pt-BR", "Conquistas", "Sair do jogo"),
+        ("ru", "Достижения", "Выйти из игры"),
+        ("tr", "Başarımlar", "Oyundan çık"),
+        ("zh-CN", "成就", "退出游戏"),
+        ("zh-TW", "成就", "離開遊戲"),
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../locales");
+    let mut abouts: Vec<String> = Vec::new();
+    for tag in TAGS {
+        let path = root.join(format!("{tag}.json"));
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let mut found = std::collections::BTreeMap::new();
+        for key in [
+            "achievements.pause_entry",
+            "achievements.pause_menu_entry",
+            "achievements.pause_quit_entry",
+            "look.start.pause_entries.about",
+        ] {
+            let needle = format!("\"{key}\": ");
+            let mut values = text.lines().filter_map(|line| {
+                let trimmed = line.trim().trim_end_matches(',');
+                let rest = trimmed.strip_prefix(&needle)?;
+                let value = rest.strip_prefix('"')?.strip_suffix('"')?;
+                Some(value.to_owned())
+            });
+            let value = values.next().unwrap_or_else(|| panic!("{tag}: missing {key}"));
+            assert!(values.next().is_none(), "{tag}: duplicate {key}");
+            found.insert(key, value);
+        }
+        // The pause menu's new entry is the proper name "Indica" in every locale (no Darner/translation).
+        assert_eq!(found["achievements.pause_menu_entry"], "Indica", "{tag}");
+        let (_, entry, quit) = UNCHANGED.iter().find(|(t, _, _)| *t == tag).expect("tag listed");
+        assert_eq!(found["achievements.pause_entry"], *entry, "{tag}: pause_entry must stay unchanged");
+        assert_eq!(found["achievements.pause_quit_entry"], *quit, "{tag}: pause_quit_entry must stay unchanged");
+        // The help keeps ON/OFF behavior, the F1 note, next-start/default wording and mentions Indica (not Darner).
+        let about = &found["look.start.pause_entries.about"];
+        let lower = about.to_ascii_lowercase();
+        assert!(lower.contains("indica"), "{tag}: help does not name the Indica menu: {about}");
+        assert!(!lower.contains("darner"), "{tag}: help still says Darner: {about}");
+        assert!(about.contains("F1"), "{tag}: help lost the F1 note: {about}");
+        assert!(about.chars().count() >= 40, "{tag}: help lost its OFF/next-start/default text: {about}");
+        abouts.push(about.clone());
+    }
+    abouts.sort();
+    abouts.dedup();
+    assert_eq!(abouts.len(), 12, "each locale keeps its own translated help text");
 }
 
 #[test]
@@ -287,6 +458,69 @@ fn the_mouse_reaches_the_lines_of_a_list(output: [u32; 2]) {
     assert_eq!(picked(), None);
 }
 
+/// (Part of the test below: the menu is open.) Paints the full/left/right layouts at `output`,
+/// asserts the Indica header/brand/search/Expert/tab/row hit regions stay inside the pane with no
+/// overlap (including the narrow-dock second search row), and optionally saves previews.
+fn the_header_and_docks_do_not_collide(output: [u32; 2], pictures: Option<&Path>, tag: &str, save: bool) {
+    use overlay::dmenu::{Hit, hit_rects};
+    let intersects = |a: [u32; 4], b: [u32; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    for (layout, name) in [(None, "full"), (Some("left"), "dock-left"), (Some("right"), "dock-right")] {
+        menu::set_value(state().as_mut().unwrap(), "menu_layout", layout);
+        assert!(look::show(state().as_ref().unwrap()), "{tag} {name}: menu fits {output:?}");
+        let pane = overlay::painted((output[0], output[1])).unwrap_or_else(|| panic!("{tag} {name}: menu paints at {output:?}"));
+        assert!(pane.at[0] + pane.size[0] <= output[0] && pane.at[1] + pane.size[1] <= output[1], "{tag} {name}: pane stays inside output");
+        if save && let Some(to) = pictures {
+            png(&to.join(format!("{name}-{tag}.png")), output, &pane);
+        }
+        let (_, rects) = hit_rects().expect("hit rects kept after paint");
+        let rect_of = |want: Hit| rects.iter().find(|(h, _)| *h == want).map(|(_, r)| *r).unwrap_or_else(|| panic!("{tag} {name}: {want:?} missing from hit rects"));
+        let search = rect_of(Hit::Search);
+        let expert = rect_of(Hit::Expert);
+        let pane_rect = [pane.at[0], pane.at[1], pane.at[0] + pane.size[0], pane.at[1] + pane.size[1]];
+        for (what, r) in [("search", search), ("expert", expert)] {
+            assert!(r[0] >= pane_rect[0] && r[1] >= pane_rect[1] && r[2] <= pane_rect[2] && r[3] <= pane_rect[3], "{tag} {name}: {what} {r:?} clips pane {pane_rect:?}");
+        }
+        assert!(!intersects(search, expert), "{tag} {name}: search {search:?} overlaps Expert {expert:?}");
+        let tabs: Vec<[u32; 4]> = rects.iter().filter(|(h, _)| matches!(h, Hit::Tab(_))).map(|(_, r)| *r).collect();
+        let rows: Vec<[u32; 4]> = rects.iter().filter(|(h, _)| matches!(h, Hit::Row { .. })).map(|(_, r)| *r).collect();
+        assert!(!tabs.is_empty(), "{tag} {name}: tabs painted");
+        assert!(!rows.is_empty(), "{tag} {name}: rows painted");
+        for t in &tabs {
+            assert!(!intersects(search, *t) && !intersects(expert, *t), "{tag} {name}: header/search overlaps tab {t:?}");
+            assert!(t[1] >= search[3], "{tag} {name}: tab {t:?} must sit below the header/search {search:?}");
+        }
+        for r in &rows {
+            assert!(!intersects(search, *r) && !intersects(expert, *r), "{tag} {name}: header/search overlaps row {r:?}");
+            assert!(r[1] >= search[3], "{tag} {name}: row {r:?} must sit below the header/search {search:?}");
+        }
+        if layout.is_some() {
+            // Narrow left/right dock: search moves to its own row below leaf/brand and Expert.
+            assert!(search[1] >= expert[3], "{tag} {name}: dock search {search:?} must sit below Expert {expert:?}");
+        }
+        let shortcuts = [Hit::Search, Hit::Expert, Hit::More, Hit::Optimize];
+        for i in 0..shortcuts.len() {
+            for j in i + 1..shortcuts.len() {
+                let (a, b) = (shortcuts[i], shortcuts[j]);
+                if let (Some(ra), Some(rb)) = (
+                    rects.iter().find(|(h, _)| *h == a).map(|(_, r)| *r),
+                    rects.iter().find(|(h, _)| *h == b).map(|(_, r)| *r),
+                ) {
+                    assert!(!intersects(ra, rb), "{tag} {name}: {a:?} {ra:?} overlaps {b:?} {rb:?}");
+                }
+            }
+        }
+        for pair in tabs.windows(2) {
+            assert!(!intersects(pair[0], pair[1]), "{tag} {name}: tabs overlap {pair:?}");
+        }
+        for pair in rows.windows(2) {
+            assert!(!intersects(pair[0], pair[1]), "{tag} {name}: rows overlap {pair:?}");
+        }
+    }
+    menu::set_value(state().as_mut().unwrap(), "menu_layout", None);
+    menu::show(state().as_ref().unwrap());
+    overlay::painted((output[0], output[1])).expect("the full menu repaints after dock checks");
+}
+
 /// (The menu and its settings are there once in a program, so all of it is one test.)
 #[test]
 fn the_menu_opens_changes_what_it_shows_and_closes() {
@@ -309,6 +543,9 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     tools::list_clicks();
 
     let pictures = std::env::var_os("DARNER_TEST_PICTURES").map(PathBuf::from);
+    if let Some(to) = &pictures {
+        std::fs::create_dir_all(to).unwrap();
+    }
     for page in 0..12 {
         let pane = overlay::painted((output[0], output[1])).expect("the menu can be painted");
         assert!(pane.texels.iter().any(|t| t >> 24 == 255) && pane.at[0] + pane.size[0] <= output[0] && pane.at[1] + pane.size[1] <= output[1]);
@@ -318,18 +555,31 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
         press(NEXT_PAGE);
     }
 
-    // The approved F10 title must fit the 1280x720 box and both dock layouts without falling back.
-    assert!(look::show(state().as_ref().unwrap()), "the F10 menu and title fit 1280x720");
-    let small = overlay::painted((1280, 720)).expect("the menu paints at 1280x720");
-    assert!(small.at[0] + small.size[0] <= 1280 && small.at[1] + small.size[1] <= 720);
-    for dock in ["left", "right"] {
-        menu::set_value(state().as_mut().unwrap(), "menu_layout", Some(dock));
-        assert!(look::show(state().as_ref().unwrap()), "the F10 menu and title fit the {dock} dock at 1280x720");
-        let docked = overlay::painted((1280, 720)).expect("the docked menu paints at 1280x720");
-        assert!(docked.at[0] + docked.size[0] <= 1280 && docked.at[1] + docked.size[1] <= 720);
+    // The Indica header/brand/search/Expert/tabs/rows must fit and never collide in the full box or
+    // the narrow left/right dock at 1280x720 and 2560x1440 (the narrow dock moves search to row 2).
+    the_header_and_docks_do_not_collide(output, pictures.as_deref(), "2560", true);
+    the_header_and_docks_do_not_collide([1280, 720], pictures.as_deref(), "1280", true);
+
+    if let Some(to) = &pictures {
+        // Tools (More actions) page: INDICA wordmark + TOOLS context, then its About page with the
+        // Indica-only brand row and preserved Darner/TrueKeys/credits rows.
+        look::click(state().as_mut().unwrap(), overlay::dmenu::Hit::More);
+        assert!(look::show(state().as_ref().unwrap()), "Tools page paints");
+        menu::show(state().as_ref().unwrap());
+        let pane = overlay::painted((output[0], output[1])).expect("Tools page paints at 2560x1440");
+        png(&to.join("tools-2560.png"), output, &pane);
+        for _ in 0..4 {
+            look::act_on(state().as_mut().unwrap(), NEXT_PAGE);
+        }
+        assert!(look::show(state().as_ref().unwrap()), "Tools About page paints");
+        menu::show(state().as_ref().unwrap());
+        let about = overlay::painted((output[0], output[1])).expect("Tools About page paints at 2560x1440");
+        png(&to.join("about-2560.png"), output, &about);
+        look::act_on(state().as_mut().unwrap(), BACK);
+        assert!(look::show(state().as_ref().unwrap()), "F1 repaints after Tools previews");
+        menu::show(state().as_ref().unwrap());
+        overlay::painted((output[0], output[1])).expect("F1 repaints after Tools previews");
     }
-    menu::set_value(state().as_mut().unwrap(), "menu_layout", None);
-    assert!(look::show(state().as_ref().unwrap()));
 
     the_logs_zip_is_in_the_simple_footer(output, pictures.as_deref());
 
@@ -477,6 +727,21 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     // active trainer applied (Native for default/unavailable Kerosene, Off for Off; no plugin/loader call).
     let probe = || look::trainer_choice_ui_probe(state().as_mut().unwrap());
     let first = probe();
+    if let Some(to) = &pictures {
+        // Trainer page previews: full 2560x1440 and narrow left dock 1280x720 (Trainer choice row selected).
+        assert!(look::show(state().as_ref().unwrap()), "Trainer page paints");
+        menu::show(state().as_ref().unwrap());
+        let pane = overlay::painted((output[0], output[1])).expect("Trainer page paints at 2560x1440");
+        png(&to.join("trainer-2560.png"), output, &pane);
+        menu::set_value(state().as_mut().unwrap(), "menu_layout", Some("left"));
+        assert!(look::show(state().as_ref().unwrap()), "Trainer page dock paints");
+        menu::show(state().as_ref().unwrap());
+        let docked = overlay::painted((1280, 720)).expect("Trainer page paints in left dock at 1280x720");
+        png(&to.join("trainer-dock-left-1280.png"), [1280, 720], &docked);
+        menu::set_value(state().as_mut().unwrap(), "menu_layout", None);
+        menu::show(state().as_ref().unwrap());
+        overlay::painted((output[0], output[1])).expect("menu repaints after Trainer previews");
+    }
     assert_eq!((first.values, first.value.as_str()), ((3, 0), i18n::text("trainer.choice.kerosene")));
     assert_eq!(first.label, i18n::text("trainer.choice.label"));
     assert_eq!(first.choices, ["trainer.choice.kerosene", "trainer.choice.native", "trainer.choice.off"].map(i18n::text).map(str::to_owned));

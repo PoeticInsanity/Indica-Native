@@ -930,7 +930,7 @@ fn entries(s: &State, page: PageId) -> Vec<(String, String)> {
         PageId::About => vec![
             row("Darner", crate::panels::f1::base::gpu::build_name()),
             row("Project", "git.gtahub.st/trustno1/darner"),
-            row("Indica Native", "Working title"),
+            row("Indica", "Working title"),
             row("Licence", "GPL-3.0-or-later (LICENSE)"),
             row("Credits", "CREDITS.md / NOTICE.md / THIRD-PARTY-NOTICES.md"),
             row("Trainer credit", "worldsmith by worldsmithh"),
