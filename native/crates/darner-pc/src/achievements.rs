@@ -363,4 +363,71 @@ mod tests {
         unsafe { counted(&mut regs) };
         assert_eq!(says.try_recv(), Ok((12, 40)));
     }
+
+    fn write_png(path: &Path, w: u32, h: u32, rows: &[u8]) {
+        let crc = |bytes: &[u8]| {
+            !bytes.iter().fold(!0u32, |c, &b| (0..8).fold(c ^ u32::from(b), |c, _| if c & 1 != 0 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 }))
+        };
+        let (a, b) = rows.iter().fold((1u32, 0u32), |(a, b), &v| ((a + u32::from(v)) % 65521, (b + (a + u32::from(v)) % 65521) % 65521));
+        let mut packed = vec![0x78, 1];
+        let last = rows.chunks(65535).count() - 1;
+        for (i, part) in rows.chunks(65535).enumerate() {
+            packed.push(u8::from(i == last));
+            packed.extend((part.len() as u16).to_le_bytes());
+            packed.extend((!(part.len() as u16)).to_le_bytes());
+            packed.extend(part);
+        }
+        packed.extend((b << 16 | a).to_be_bytes());
+        let mut file = b"\x89PNG\r\n\x1a\n".to_vec();
+        let head = [&w.to_be_bytes()[..], &h.to_be_bytes(), &[8, 2, 0, 0, 0]].concat();
+        for (kind, data) in [(b"IHDR", head), (b"IDAT", packed), (b"IEND", Vec::new())] {
+            let chunk = [&kind[..], &data].concat();
+            file.extend((data.len() as u32).to_be_bytes());
+            file.extend(&chunk);
+            file.extend(crc(&chunk).to_be_bytes());
+        }
+        std::fs::write(path, file).unwrap();
+    }
+
+    /// Isolated CPU-only preview of the CURRENT unmodified Alpha 2 unlock toast path:
+    /// synthetic first unlock (achievement 1 -> 100%) through heard(), real localized English label,
+    /// current shared notice/page defaults. Writes a 2560x1440 full-frame PNG over synthetic grey.
+    #[test]
+    fn preview_current_unlock_toast() {
+        let Some(out) = std::env::var_os("TOAST_PREVIEW_OUT").map(PathBuf::from) else { return };
+        std::fs::create_dir_all(&out).unwrap();
+        // SAFETY: single filtered test process; set before first locale read.
+        unsafe { std::env::set_var("DARNER_LANGUAGE", "en") };
+        let progress = std::env::temp_dir().join(format!("indica-toast-preview-{}-progress.txt", std::process::id()));
+        let _ = std::fs::remove_file(&progress);
+        *NOW.lock().unwrap_or_else(PoisonError::into_inner) = Some(Progress::default());
+        heard(&progress, 1, 100);
+        let picture = [2560u32, 1440u32];
+        let pane = crate::panels::preview_current_notice(picture).expect("current unlock toast paints");
+        let head = text("achievements.unlocked");
+        let name = text("achievements.01.name");
+        let line = text("achievements.unlocked.line").replace("{0}", &name).replace("{1}", &WORTH[0].to_string());
+        let [w, h] = picture;
+        let mut rows = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
+        for y in 0..h {
+            rows.push(0u8);
+            for x in 0..w {
+                let (px, py) = (x.wrapping_sub(pane.at[0]), y.wrapping_sub(pane.at[1]));
+                let [r, g, b] = if px < pane.size[0] && py < pane.size[1] {
+                    let t = pane.texels[(py * pane.size[0] + px) as usize];
+                    let under = 96 * (255 - (t >> 24)) / 255;
+                    [16, 8, 0].map(|at| ((t >> at & 255) + under).min(255) as u8)
+                } else {
+                    [96, 96, 96]
+                };
+                rows.extend([r, g, b]);
+            }
+        }
+        write_png(&out.join("achievement-unlock-toast-current-full-2560x1440.png"), w, h, &rows);
+        let meta = format!("{{\n  \"fixture\": \"current unmodified Alpha 2 (lead 14772b4) synthetic first unlock toast\",\n  \"picture\": [2560, 1440],\n  \"pane_at\": [{}, {}],\n  \"pane_size\": [{}, {}],\n  \"head\": \"{}\",\n  \"line\": \"{}\",\n  \"synthetic_unlock\": \"achievement 1 -> 100% via achievements::heard\",\n  \"language\": \"en\",\n  \"background\": \"synthetic neutral grey 96,96,96\"\n}}\n", pane.at[0], pane.at[1], pane.size[0], pane.size[1], head, line);
+        std::fs::write(out.join("toast-current-metadata.json"), meta).unwrap();
+        assert!(progress.is_file(), "synthetic progress write occurred");
+        let _ = std::fs::remove_file(&progress);
+        let _ = std::fs::remove_file(progress.with_extension("tmp"));
+    }
 }

@@ -673,6 +673,16 @@ enum Place {
 }
 
 #[cfg(test)]
+pub(crate) fn preview_current_notice(picture: [u32; 2]) -> Option<Arc<Pane>> {
+    let mut panels = Panels { picture, ..Default::default() };
+    if !panels.notices.turn(Instant::now()) {
+        return None;
+    }
+    let page = panels.notices.page()?;
+    panels.paint(&page, 1.0, Place::Below)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
