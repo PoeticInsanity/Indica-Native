@@ -175,6 +175,8 @@ fn last_things(clean: bool) {
     if let Some(stop) = STOPS.get() {
         stop();
     }
+    // Clear Discord presence on a clean ending; bounded, non-fatal, no-op when off/dormant.
+    crate::presence::session_ending(clean);
     if let Some(result) = crate::player::save_recovery::session_end(clean) {
         match result {
             Ok(Some(info)) => tracing::info!(backup = %info.id, files = info.files, bytes = info.bytes, "save recovery: post-exit automatic backup written"),

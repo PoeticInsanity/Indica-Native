@@ -31,6 +31,7 @@ pub mod plugin_recovery;
 pub mod online;
 pub mod panels;
 pub mod player;
+pub mod presence;
 pub mod render;
 pub mod rows;
 pub mod scale;
