@@ -43,6 +43,7 @@ mod srclookup;
 mod worldmap;
 mod fishing;
 pub mod gas;
+pub mod guidance;
 #[cfg_attr(test, allow(dead_code))]
 mod pool;
 #[cfg_attr(test, allow(dead_code))]

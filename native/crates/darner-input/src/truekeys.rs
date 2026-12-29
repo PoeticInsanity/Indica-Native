@@ -54,10 +54,18 @@ fn first(before: Option<(f32, bool)>) -> String {
     if inverted { with(&text, "invert_y", "true") } else { text }
 }
 
-fn begin() -> std::io::Result<()> {
-    let Some(file) = file() else { return Ok(()) };
+/// Startup on one explicit file (also the testable boundary; never touches global paths).
+/// Existing files with an explicit legacy `pressure_key = LAlt` are preserved byte-for-byte:
+/// no option is added/modified and no upgrade write happens on load. Returns a guidance message
+/// only when the legacy override suppresses the walk; caller logs it once.
+fn begin_at(file: &Path) -> std::io::Result<Option<&'static str>> {
     if file.exists() {
-        let theirs = text_of(&file)?;
+        let theirs = text_of(file)?;
+        let guidance = truekeys_controls::guidance::legacy_pressure_walk_guidance(theirs.as_str());
+        if guidance.has_explicit_legacy_pressure() {
+            // Never auto-add/modify pressure_key/walk_key or rewrite this user's file on load.
+            return Ok(guidance.guidance_message());
+        }
         let boosts = boosting(&theirs);
         if boosts.is_some() {
             tracing::info!(file = %file.display(), "keyboard and mouse: the key for nitro has the horn's action with it now, without which it did nothing");
@@ -82,15 +90,24 @@ fn begin() -> std::io::Result<()> {
             tracing::info!(file = %file.display(), "keyboard and mouse: I J K L are the right stick in the arcade's games too now");
         }
         if let Some(text) = plays.or(answers).or(leans).or(turns).or(boosts) {
-            crate::mnk::save_atomic(&file, &text)?;
+            crate::mnk::save_atomic(file, &text)?;
         }
-        return Ok(());
+        return Ok(None);
     }
     // First run uses only the embedded defaults (plus root-local bindings
     // feel, if present). A `truekeys.ini` in the game folder is never read or
     // imported.
     tracing::info!(file = %file.display(), "keyboard and mouse: truekeys.ini is made");
-    crate::mnk::save_first(&file, &first(crate::mnk::look_before()))
+    crate::mnk::save_first(file, &first(crate::mnk::look_before()))?;
+    Ok(None)
+}
+
+fn begin() -> std::io::Result<()> {
+    let Some(file) = file() else { return Ok(()) };
+    if let Some(guidance) = begin_at(&file)? {
+        tracing::info!(file = %file.display(), "keyboard and mouse: {guidance}");
+    }
+    Ok(())
 }
 
 /// The lines of a file that set something, but for those about the mouse: section, name, and what it says.
@@ -426,10 +443,37 @@ pub fn set_mouse(name: &str, value: &str) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-/// The usual keys and options again; what the player had is kept beside the file.
+/// Keeps the old truekeys.ini beside it with the established `truekeys.ini.old[N]` naming,
+/// preserving the exact original bytes (including UTF-8/UTF-16 BOMs, CRLF and encoding).
+/// Nothing is kept when the file already says no more than the bundled usual file.
+fn keep_old_exact(file: &Path, usual: &str) -> std::io::Result<()> {
+    let old = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if text_of(file)? == usual {
+        return Ok(());
+    }
+    let names = std::iter::once("ini.old".to_owned()).chain((2..100).map(|n| format!("ini.old{n}")));
+    for name in names {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(file.with_extension(name)) {
+            Ok(mut kept) => {
+                std::io::Write::write_all(&mut kept, &old)?;
+                kept.sync_all()?;
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
+/// The usual keys and options again; what the player had is kept beside the file (exact old bytes).
 pub fn reset() -> Result<PathBuf, String> {
     let file = file().ok_or("there is no folder for truekeys.ini")?;
-    crate::mnk::keep_old(&file, USUAL).map_err(|e| format!("what truekeys.ini says now cannot be kept: {e}"))?;
+    keep_old_exact(&file, USUAL).map_err(|e| format!("what truekeys.ini says now cannot be kept: {e}"))?;
     *READ.lock().unwrap_or_else(PoisonError::into_inner) = None;
     crate::mnk::save_atomic(&file, USUAL).map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(file)
@@ -438,6 +482,181 @@ pub fn reset() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::MutexGuard;
+
+    static ROOT_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Synthetic INDICA_ROOT temp root; restores the previous environment value and removes the temp tree.
+    struct TempRoot {
+        base: PathBuf,
+        old: Option<std::ffi::OsString>,
+        _guard: MutexGuard<'static, ()>,
+    }
+
+    impl TempRoot {
+        fn new(tag: &str) -> (TempRoot, PathBuf) {
+            let guard = ROOT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+            let base = std::env::temp_dir().join(format!("indica-truekeys-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            std::fs::create_dir_all(&base).unwrap();
+            let root = base.join("root");
+            let old = std::env::var_os("INDICA_ROOT");
+            // SAFETY: this focused test module serialises env access with ROOT_LOCK; no other threads read it here.
+            unsafe { std::env::set_var("INDICA_ROOT", &root) };
+            (TempRoot { base, old, _guard: guard }, root)
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            match &self.old {
+                Some(old) => unsafe { std::env::set_var("INDICA_ROOT", old) },
+                None => unsafe { std::env::remove_var("INDICA_ROOT") },
+            }
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    #[test]
+    fn legacy_startup_guidance_preserves_user_bytes_and_never_rewrites_on_load() {
+        let base = std::env::temp_dir().join(format!("indica-truekeys-begin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join(FILE);
+        // Legacy explicit LAlt pressure with BOM, CRLF, inline comment and no walk_key: pressure suppresses walk.
+        let original = "\u{feff}[options]\r\npressure_key = LAlt # legacy override\r\npressure_note = on\r\n\r\n[foot]\r\nW = MOVE_UP_ONLY\r\n";
+        std::fs::write(&file, original.as_bytes()).unwrap();
+        let before = std::fs::read(&file).unwrap();
+        assert_eq!(begin_at(&file).unwrap(), Some(truekeys_controls::guidance::LEGACY_PRESSURE_WALK_GUIDANCE));
+        assert_eq!(std::fs::read(&file).unwrap(), before, "load must keep legacy truekeys.ini byte-for-byte");
+        assert!(!file.with_extension("ini.old").exists(), "load must not create a backup or rewrite");
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1, "no extra files from load");
+        let msg = truekeys_controls::guidance::LEGACY_PRESSURE_WALK_GUIDANCE;
+        for phrase in ["Left Alt as pressure", "Pressure wins", "walk stays off", "no cross-trigger", "Reset keys and mouse", "press twice", "old truekeys.ini backup", "pressure_key = RAlt", "changes count within a second", "not changed"] {
+            assert!(msg.contains(phrase), "guidance missing {phrase:?}");
+        }
+        assert!(!msg.to_ascii_lowercase().contains("darner"), "guidance uses Indica/F10 controls wording, not Darner branding");
+        // Explicit LAlt pressure with a different walk key or empty walk is also left byte-for-byte (no warning message).
+        for (extra, expected) in [("walk_key = G\r\n", None), ("walk_key =\r\n", None), ("walk_key = LAlt\r\n", Some(truekeys_controls::guidance::LEGACY_PRESSURE_WALK_GUIDANCE))] {
+            let text = format!("\u{feff}[options]\r\npressure_key = LAlt\r\n{extra}");
+            std::fs::write(&file, text.as_bytes()).unwrap();
+            assert_eq!(begin_at(&file).unwrap(), expected);
+            assert_eq!(std::fs::read(&file).unwrap(), text.as_bytes());
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn fresh_start_writes_bundled_defaults_without_guidance_in_synthetic_root() {
+        let (_guard, root) = TempRoot::new("fresh");
+        let file = file().expect("truekeys file in synthetic root");
+        assert_eq!(file, root.join("config").join(FILE));
+        assert!(!file.exists());
+        assert_eq!(begin_at(&file).unwrap(), None);
+        let text = text_of(&file).unwrap();
+        assert_eq!(text, USUAL);
+        for line in ["pressure_key = RAlt", "walk_key = LAlt", "walk_scale = 0.4", "pressure_note = off"] {
+            assert!(text.lines().any(|l| l.trim() == line), "missing fresh default {line}");
+        }
+        assert_eq!(truekeys_controls::guidance::legacy_pressure_walk_guidance(&text), truekeys_controls::guidance::LegacyWalkGuidance::NotLegacy);
+        assert!(!file.with_extension("ini.old").exists());
+    }
+
+    #[test]
+    fn explicit_reset_keeps_exact_legacy_backup_and_is_the_only_file_change() {
+        let (_guard, root) = TempRoot::new("reset");
+        let file = file().expect("truekeys file in synthetic root");
+        assert_eq!(file, root.join("config").join(FILE));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let original = b"\xEF\xBB\xBF[options]\r\npressure_key = LAlt # old override\r\npressure_note = on\r\n[mouse]\r\nsensitivity = 2.50\r\n".to_vec();
+        assert!(original.starts_with(&[0xEF, 0xBB, 0xBF]));
+        std::fs::write(&file, &original).unwrap();
+        // Startup load: guidance only; bytes and directory stay untouched (no silent migration/backup).
+        assert_eq!(begin_at(&file).unwrap(), Some(truekeys_controls::guidance::LEGACY_PRESSURE_WALK_GUIDANCE));
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        assert!(!file.with_extension("ini.old").exists());
+        assert!(truekeys_controls::guidance::legacy_pressure_walk_guidance(&text_of(&file).unwrap()).suppresses_walk());
+        // The startup wrapper (which emits the single tracing guidance line) also never rewrites the file.
+        super::begin().unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), original, "begin must not rewrite legacy truekeys.ini");
+        assert!(!file.with_extension("ini.old").exists());
+        // Explicit reset (F10 > Controls > Reset keys and mouse second press -> mouse::reset_defaults -> truekeys::reset).
+        assert_eq!(super::reset().unwrap(), file);
+        let reset_bytes = std::fs::read(&file).unwrap();
+        assert_eq!(reset_bytes, USUAL.as_bytes(), "fresh bundled defaults written");
+        let now = text_of(&file).unwrap();
+        for line in ["pressure_key = RAlt", "walk_key = LAlt", "walk_scale = 0.4", "pressure_note = off"] {
+            assert!(now.lines().any(|l| l.trim() == line), "missing reset default {line}");
+        }
+        assert_eq!(truekeys_controls::guidance::legacy_pressure_walk_guidance(&now), truekeys_controls::guidance::LegacyWalkGuidance::NotLegacy);
+        // Existing backup mechanism kept the old file under truekeys.ini.old; UTF-8 BOM/CRLF bytes exact.
+        let backup = file.with_extension("ini.old");
+        assert!(backup.is_file(), "old truekeys.ini kept as backup");
+        assert_eq!(std::fs::read(&backup).unwrap(), original, "backup holds exact old bytes");
+        // Loading fresh defaults neither logs guidance nor rewrites anything; a second reset adds no backup when already usual.
+        assert_eq!(begin_at(&file).unwrap(), None);
+        assert_eq!(std::fs::read(&file).unwrap(), reset_bytes);
+        super::reset().unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), reset_bytes);
+        assert!(!file.with_extension("ini.old2").exists());
+        assert_eq!(std::fs::read(&backup).unwrap(), original);
+    }
+
+    #[test]
+    fn explicit_reset_preserves_exact_utf16_legacy_backup_bytes() {
+        let (_guard, _root) = TempRoot::new("reset-utf16");
+        let file = file().expect("truekeys file in synthetic root");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let text = "[options]\r\npressure_key = LAlt # legacy\r\n";
+        let mut original = vec![0xFF, 0xFE];
+        for unit in text.encode_utf16() {
+            original.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(&file, &original).unwrap();
+        assert_eq!(begin_at(&file).unwrap(), Some(truekeys_controls::guidance::LEGACY_PRESSURE_WALK_GUIDANCE));
+        assert_eq!(std::fs::read(&file).unwrap(), original, "load preserves UTF-16 bytes");
+        super::reset().unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), USUAL.as_bytes());
+        assert_eq!(std::fs::read(file.with_extension("ini.old")).unwrap(), original, "backup keeps exact UTF-16 BOM/bytes");
+    }
+
+    #[test]
+    fn controls_guidance_locales_cover_reset_and_controls_help() {
+        const TAGS: [&str; 12] = ["cs", "de", "en", "es", "fr", "it", "pl", "pt-BR", "ru", "tr", "zh-CN", "zh-TW"];
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../locales");
+        for tag in TAGS {
+            let path = root.join(format!("{tag}.json"));
+            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let mut found = BTreeMap::new();
+            for line in text.lines() {
+                let trimmed = line.trim();
+                let Some(rest) = trimmed.strip_prefix('"') else { continue };
+                let Some((key, value)) = rest.split_once("\": ") else { continue };
+                if matches!(key, "look.reset_controls.about" | "look.start.pc_controls.about") {
+                    found.insert(key, value.trim_end_matches(',').trim_matches('"').to_owned());
+                }
+            }
+            for key in ["look.reset_controls.about", "look.start.pc_controls.about"] {
+                let value = found.get(key).unwrap_or_else(|| panic!("{tag}: missing {key}"));
+                assert!(!value.is_empty() && !value.contains('?') && !value.contains('\u{FFFD}'), "{tag}: bad {key}");
+                for phrase in ["truekeys.ini", "pressure_key = LAlt", "pressure_key = RAlt", "F10"] {
+                    assert!(value.contains(phrase), "{tag}: {key} missing {phrase:?}");
+                }
+            }
+        }
+        let en = std::fs::read_to_string(root.join("en.json")).unwrap();
+        for phrase in [
+            "Left Alt as pressure",
+            "new Left Alt walk is then off",
+            "pressure wins, no cross-trigger",
+            "Reset keys and mouse twice",
+            "old file is kept as a backup",
+            "pressure_key = RAlt in truekeys.ini",
+            "changes count within a second",
+        ] {
+            assert!(en.contains(phrase), "English locale missing {phrase:?}");
+        }
+    }
 
     #[test]
     fn it_plays_unless_the_player_wants_something_else() {
