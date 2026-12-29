@@ -1,55 +1,73 @@
-//! What Darner's stats panel (F3, `dstats.rs`) is drawn with, as in Darner (its
-//! `host/font.rs`): a canvas of Windows' own text drawing (GDI, anti-aliased:
-//! Segoe UI for headings, Consolas where columns must line up), each text with a drop shadow,
-//! its pixels given to the overlay as RGBA (`super::Painter`), which blends them over the
-//! picture in the swap chain's format. Also the measures every box is
-//! scaled by, the colours they share, and the old 5x7 dot letters ([`glyph`]), which still
-//! say which characters a save's name is shown with.
+//! Canvas of Windows' own text drawing (GDI, anti-aliased) for the Indica F1/F10 control center,
+//! with embedded OFL faces (Archivo / IBM Plex) loaded into process memory and installed-host
+//! fallbacks. Pixels are blended over the game picture in the swap chain's format. Also the old
+//! 5x7 dot letters ([`glyph`]), which still say which characters a save's name is shown with.
+//!
+//! Written for the native Indica F1/F10 control center; kept compatible with the untouched overlay
+//! drawing helpers.
 
-// Darner's settings menu (F1) draws with the rest of these (its port is the next milestone).
 #![allow(dead_code)]
 
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// A colour (sRGB, 0 to 255 each).
 pub(in crate::panels) type Rgb = (u8, u8, u8);
 
-/// The faces: the rows and numbers that line up.
-pub(in crate::panels) const MONO: &str = "Consolas";
-const CJK: &str = "Microsoft YaHei UI";
-/// The settings menu's face (Windows' own; GDI falls back to another where it is missing).
-pub(in crate::panels) const UI: &str = "Bahnschrift";
+/// Embedded OFL fonts from the original Indica launcher (`assets/n3-ui/fonts`, SIL OFL 1.1;
+/// licences already in `apps/darner/licenses` and `THIRD-PARTY-NOTICES.md`).
+const FONT_SANS: &[u8] = include_bytes!("../../../../assets/n3-ui/fonts/IBMPlexSans-Regular.ttf");
+const FONT_SANS_MEDIUM: &[u8] = include_bytes!("../../../../assets/n3-ui/fonts/IBMPlexSans-Medium.ttf");
+const FONT_SANS_SEMI: &[u8] = include_bytes!("../../../../assets/n3-ui/fonts/IBMPlexSans-SemiBold.ttf");
+const FONT_MONO: &[u8] = include_bytes!("../../../../assets/n3-ui/fonts/IBMPlexMono-Regular.ttf");
+const FONT_MONO_MEDIUM: &[u8] = include_bytes!("../../../../assets/n3-ui/fonts/IBMPlexMono-Medium.ttf");
+const FONT_MONO_SEMI: &[u8] = include_bytes!("../../../../assets/n3-ui/fonts/IBMPlexMono-SemiBold.ttf");
+const FONT_TITLE: &[u8] = include_bytes!("../../../../assets/n3-ui/fonts/ArchivoSemiExpanded-Bold.ttf");
+const FONT_DISPLAY: &[u8] = include_bytes!("../../../../assets/n3-ui/fonts/ArchivoExpanded-ExtraBold.ttf");
 
-/// The colours of every box, from the shared Purple Haze palette (`panels/theme.rs`).
+/// The faces: bodies/controls use IBM Plex Sans, metadata/monospace IBM Plex Mono, titles Archivo
+/// SemiExpanded Bold, the brand wordmark Archivo Expanded ExtraBold. Installed-host fallbacks are
+/// used where memory registration is unavailable.
+pub(in crate::panels) const UI: &str = "IBM Plex Sans";
+pub(in crate::panels) const UI_BOLD: &str = "IBM Plex Sans SmBld";
+pub(in crate::panels) const UI_MEDIUM: &str = "IBM Plex Sans Medm";
+pub(in crate::panels) const MONO: &str = "IBM Plex Mono";
+pub(in crate::panels) const MONO_BOLD: &str = "IBM Plex Mono SmBld";
+pub(in crate::panels) const MONO_MEDIUM: &str = "IBM Plex Mono Medm";
+pub(in crate::panels) const TITLE: &str = "Archivo SemiExpanded";
+pub(in crate::panels) const DISPLAY: &str = "Archivo Expanded ExtraBold";
+const CJK: &str = "Microsoft YaHei UI";
+
+/// Indica Purple Haze tokens for F1/F10 (`panels/theme.rs`; original launcher `tokens.json`).
 pub(in crate::panels) mod theme {
     use super::Rgb;
     use crate::panels::theme as shared;
-    /// The box's background, its border, and the line between its parts.
-    pub const BG: Rgb = shared::rgb(shared::BG);
-    pub const BORDER: Rgb = shared::rgb(shared::BORDER);
-    pub const DIVIDER: Rgb = shared::rgb(shared::DIVIDER);
-    /// The bar behind the row picked, and behind a graph.
-    pub const ROW_HI: Rgb = shared::rgb(shared::ROW_HI);
-    pub const GRAPH_BG: Rgb = shared::rgb(shared::GRAPH_BG);
-    /// The two accents: the bar on top runs from one to the other.
-    pub const PINK: Rgb = shared::rgb(shared::PINK);
-    pub const CYAN: Rgb = shared::rgb(shared::CYAN);
-    /// On and live; changed and notes; warnings.
-    pub const MINT: Rgb = shared::rgb(shared::MINT);
-    pub const AMBER: Rgb = shared::rgb(shared::AMBER);
-    pub const CORAL: Rgb = shared::rgb(shared::CORAL);
-    /// Text, a label beside a value, and what matters less (hints, off, the link).
-    pub const TEXT: Rgb = shared::rgb(shared::TEXT);
-    pub const LABEL: Rgb = shared::rgb(shared::LABEL);
-    pub const MUTED: Rgb = shared::rgb(shared::MUTED);
-    /// The shadow under every text.
-    pub const SHADOW: Rgb = shared::rgb(shared::SHADOW);
-    /// White, laid over at a part (the settings menu's action bar: its pills' outline, the
-    /// focus' fill, a menu's border and dividers).
-    pub const WHITE: Rgb = shared::rgb(shared::WHITE);
-    /// The ground of a menu opened from the settings menu's action bar.
-    pub const MENU_BG: Rgb = shared::rgb(shared::MENU_BG);
+    pub const BG: Rgb = shared::rgb(shared::IND_BG);
+    pub const RAIL: Rgb = shared::rgb(shared::IND_RAIL);
+    pub const FIELD: Rgb = shared::rgb(shared::IND_FIELD);
+    pub const SURFACE: Rgb = shared::rgb(shared::IND_SURFACE);
+    pub const ROW_HI: Rgb = shared::rgb(shared::IND_RAISED);
+    pub const DEEP: Rgb = shared::rgb(shared::IND_DEEP);
+    pub const MENU_BG: Rgb = shared::rgb(shared::IND_SHEET);
+    pub const GRAPH_BG: Rgb = shared::rgb(shared::IND_FIELD);
+    pub const BORDER: Rgb = shared::rgb(shared::IND_EDGE);
+    pub const EDGE_STRONG: Rgb = shared::rgb(shared::IND_EDGE_STRONG);
+    pub const DIVIDER: Rgb = shared::rgb(shared::IND_DEEP);
+    pub const SHADOW: Rgb = shared::rgb(shared::IND_SHADOW);
+    pub const WHITE: Rgb = (255, 255, 255);
+    pub const INK: Rgb = shared::rgb(shared::IND_INK);
+    pub const TEXT: Rgb = shared::rgb(shared::IND_INK);
+    pub const LABEL: Rgb = shared::rgb(shared::IND_MUTED);
+    pub const MUTED: Rgb = shared::rgb(shared::IND_MUTED);
+    pub const FAINT: Rgb = shared::rgb(shared::IND_FAINT);
+    pub const ACCENT: Rgb = shared::rgb(shared::IND_ACCENT);
+    pub const ACCENT_HOVER: Rgb = shared::rgb(shared::IND_ACCENT_HOVER);
+    pub const ACCENT_INK: Rgb = shared::rgb(shared::IND_ACCENT_INK);
+    pub const COPPER: Rgb = shared::rgb(shared::IND_COPPER);
+    pub const BRASS: Rgb = shared::rgb(shared::IND_BRASS);
+    pub const LEAF: Rgb = shared::rgb(shared::IND_LEAF);
+    pub const AMBER: Rgb = shared::rgb(shared::IND_AMBER);
+    pub const DANGER: Rgb = shared::rgb(shared::IND_DANGER);
 }
 
 /// The scale of every box in percent for a picture `height` lines high: 100 at about 920
@@ -151,6 +169,7 @@ unsafe extern "system" {
     fn GetTextExtentExPointW(hdc: *mut c_void, text: *const u16, count: i32, room: i32, fit: *mut i32, widths: *mut i32, size: *mut GdiSize) -> i32;
     fn GetTextFaceW(hdc: *mut c_void, count: i32, face: *mut u16) -> i32;
     fn GdiFlush() -> i32;
+    fn AddFontMemResourceEx(file_view: *const c_void, size: u32, reserved: *const c_void, fonts: *mut u32) -> *mut c_void;
 }
 
 const TRANSPARENT: i32 = 1;
@@ -160,10 +179,30 @@ const FW_BOLD: i32 = 700;
 /// The smallest text drawn, in pixels.
 const SMALLEST: u32 = 8;
 
-/// The host's name for the first of `families` it has. Wine has no Consolas,
-/// Bahnschrift or Microsoft YaHei UI and draws another face in their place,
-/// a proportional one for Consolas, so a face Wine has comes next in the list.
+/// Registers the embedded OFL fonts with GDI once for the process. The memory handles stay
+/// alive until process exit (the static keeps them from being removed).
+fn register_fonts() {
+    static DONE: OnceLock<()> = OnceLock::new();
+    static HANDLES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    DONE.get_or_init(|| {
+        // SAFETY: every embedded font byte slice is static and outlives the call; the returned
+        // GDI memory-font handles are kept in `HANDLES` for process lifetime.
+        unsafe {
+            for bytes in [FONT_SANS, FONT_SANS_MEDIUM, FONT_SANS_SEMI, FONT_MONO, FONT_MONO_MEDIUM, FONT_MONO_SEMI, FONT_TITLE, FONT_DISPLAY] {
+                let mut count = 0u32;
+                let handle = AddFontMemResourceEx(bytes.as_ptr().cast(), bytes.len() as u32, std::ptr::null(), &mut count);
+                if !handle.is_null() {
+                    HANDLES.lock().unwrap_or_else(|error| error.into_inner()).push(handle as usize);
+                }
+            }
+        }
+    });
+}
+
+/// The host's name for the first of `families` it has. Embedded fonts are registered first so
+/// GDI can resolve them; fallbacks cover hosts where memory registration is unavailable.
 fn installed(families: &[&str]) -> (Vec<u16>, bool) {
+    register_fonts();
     let wide = |name: &str| name.encode_utf16().chain([0]).collect::<Vec<u16>>();
     // SAFETY: a device context and fonts of our own, each deleted after its
     // test; every name is a terminated string that outlives its call.
@@ -189,7 +228,10 @@ fn installed(families: &[&str]) -> (Vec<u16>, bool) {
             DeleteObject(font);
             let len = usize::try_from(len).unwrap_or(0).min(got.len());
             let got = String::from_utf16_lossy(&got[..len]);
-            got.trim_end_matches('\0').eq_ignore_ascii_case(family)
+            let got = got.trim_end_matches('\0');
+            got.eq_ignore_ascii_case(family)
+                || (family.eq_ignore_ascii_case(TITLE) && got.eq_ignore_ascii_case(TITLE))
+                || (family.eq_ignore_ascii_case(DISPLAY) && (got.eq_ignore_ascii_case(DISPLAY) || got.eq_ignore_ascii_case("Archivo Expanded")))
         });
         DeleteDC(dc);
         found
@@ -202,12 +244,23 @@ fn installed(families: &[&str]) -> (Vec<u16>, bool) {
 /// and whether it stands in for the one asked for.
 fn host_face(name: &'static str) -> &'static (Vec<u16>, bool) {
     static MONO_FACE: OnceLock<(Vec<u16>, bool)> = OnceLock::new();
+    static MONO_BOLD_FACE: OnceLock<(Vec<u16>, bool)> = OnceLock::new();
     static UI_FACE: OnceLock<(Vec<u16>, bool)> = OnceLock::new();
+    static UI_BOLD_FACE: OnceLock<(Vec<u16>, bool)> = OnceLock::new();
+    static UI_MEDIUM_FACE: OnceLock<(Vec<u16>, bool)> = OnceLock::new();
+    static TITLE_FACE: OnceLock<(Vec<u16>, bool)> = OnceLock::new();
+    static DISPLAY_FACE: OnceLock<(Vec<u16>, bool)> = OnceLock::new();
     static CJK_FACE: OnceLock<(Vec<u16>, bool)> = OnceLock::new();
     match name {
         CJK => CJK_FACE.get_or_init(|| installed(&[CJK, "Microsoft YaHei"])),
-        UI => UI_FACE.get_or_init(|| installed(&[UI, "Tahoma"])),
-        _ => MONO_FACE.get_or_init(|| installed(&[MONO, "Courier New", "Lucida Console"])),
+        UI => UI_FACE.get_or_init(|| installed(&[UI, "Segoe UI Variable Text", "Segoe UI", "Tahoma"])),
+        UI_BOLD => UI_BOLD_FACE.get_or_init(|| installed(&[UI_BOLD, UI, "Segoe UI", "Tahoma"])),
+        UI_MEDIUM => UI_MEDIUM_FACE.get_or_init(|| installed(&[UI_MEDIUM, UI, "Segoe UI", "Tahoma"])),
+        TITLE => TITLE_FACE.get_or_init(|| installed(&[TITLE, "Bahnschrift", "Segoe UI", "Tahoma"])),
+        DISPLAY => DISPLAY_FACE.get_or_init(|| installed(&[DISPLAY, "Archivo Expanded", "Bahnschrift", "Segoe UI", "Tahoma"])),
+        MONO_BOLD => MONO_BOLD_FACE.get_or_init(|| installed(&[MONO_BOLD, MONO, "Cascadia Mono", "Consolas", "Courier New", "Lucida Console"])),
+        MONO_MEDIUM => host_face(MONO_BOLD),
+        _ => MONO_FACE.get_or_init(|| installed(&[MONO, "Cascadia Mono", "Consolas", "Courier New", "Lucida Console"])),
     }
 }
 
@@ -267,11 +320,23 @@ pub(in crate::panels) struct Face {
 
 impl Face {
     pub(in crate::panels) const fn mono(px: u32, bold: bool) -> Face {
-        Face { name: MONO, px, bold }
+        Face { name: if bold { MONO_BOLD } else { MONO }, px, bold }
     }
 
     pub(in crate::panels) const fn ui(px: u32, bold: bool) -> Face {
-        Face { name: UI, px, bold }
+        Face { name: if bold { UI_BOLD } else { UI }, px, bold }
+    }
+
+    pub(in crate::panels) const fn ui_medium(px: u32) -> Face {
+        Face { name: UI_MEDIUM, px, bold: false }
+    }
+
+    pub(in crate::panels) const fn title(px: u32) -> Face {
+        Face { name: TITLE, px, bold: true }
+    }
+
+    pub(in crate::panels) const fn display(px: u32) -> Face {
+        Face { name: DISPLAY, px, bold: false }
     }
 
     fn for_text(self, text: &str) -> Face {
@@ -336,6 +401,7 @@ impl Canvas {
         if width == 0 || height == 0 {
             return None;
         }
+        register_fonts();
         // SAFETY: a device context and a bitmap of our own, freed in `drop`; the bitmap's
         // memory is `width * height * 4` bytes for as long as the bitmap lives.
         unsafe {
@@ -508,6 +574,161 @@ impl Canvas {
         }
     }
 
+    /// Vertical-gradient rounded rectangle (top → bottom), smoothed edges, optional outline.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::panels) fn round_rect_v(&mut self, (x0, y0, x1, y1): (f32, f32, f32, f32), radius: f32, top: Rgb, bottom: Rgb, alpha: f32, line: Option<f32>) {
+        let (w, h) = (self.width as i32, self.height as i32);
+        let r = radius.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.0);
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let (hx, hy) = ((x1 - x0) / 2.0 - r, (y1 - y0) / 2.0 - r);
+        let span = (y1 - y0).max(1.0);
+        let buf = self.pixels_mut();
+        for py in ((y0.floor() as i32) - 1).max(0)..((y1.ceil() as i32) + 1).min(h) {
+            for px in ((x0.floor() as i32) - 1).max(0)..((x1.ceil() as i32) + 1).min(w) {
+                let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
+                let qx = (fx - cx).abs() - hx;
+                let qy = (fy - cy).abs() - hy;
+                let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+                let inside = (0.5 - outside).clamp(0.0, 1.0);
+                let cover = match line {
+                    None => inside,
+                    Some(l) => inside * (0.5 + outside + l).clamp(0.0, 1.0),
+                };
+                if cover > 0.0 {
+                    let t = ((fy - y0) / span).clamp(0.0, 1.0);
+                    let at = (py * w + px) as usize * 4;
+                    over(&mut buf[at..at + 4], mix(top, bottom, t), cover * alpha);
+                }
+            }
+        }
+    }
+
+    /// Soft radial aura (Purple Haze sky/header glow), blended over existing pixels.
+    pub(in crate::panels) fn radial_glow(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, colour: Rgb, alpha: f32) {
+        if rx <= 0.0 || ry <= 0.0 || alpha <= 0.0 {
+            return;
+        }
+        let w = self.width as i32;
+        let h = self.height as i32;
+        let left = (cx - rx).floor().max(0.0) as i32;
+        let right = (cx + rx).ceil().min(w as f32) as i32;
+        let top = (cy - ry).floor().max(0.0) as i32;
+        let bottom = (cy + ry).ceil().min(h as f32) as i32;
+        let buf = self.pixels_mut();
+        for py in top..bottom {
+            for px in left..right {
+                let dx = (px as f32 + 0.5 - cx) / rx;
+                let dy = (py as f32 + 0.5 - cy) / ry;
+                let d = (dx * dx + dy * dy).sqrt();
+                if d >= 1.0 {
+                    continue;
+                }
+                let falloff = (1.0 - d).powf(2.2);
+                let at = (py * w + px) as usize * 4;
+                over(&mut buf[at..at + 4], colour, alpha * falloff);
+            }
+        }
+    }
+
+    /// Antialiased polygon fill (even-odd) with a per-pixel colour callback, used for the
+    /// official Indica leaf mark. Coordinates in pixels.
+    pub(in crate::panels) fn fill_polygon(&mut self, points: &[(f32, f32)], colour_at: impl Fn(f32, f32) -> (Rgb, f32)) {
+        if points.len() < 3 {
+            return;
+        }
+        let w = self.width as i32;
+        let h = self.height as i32;
+        let min_x = points.iter().map(|p| p.0).fold(f32::INFINITY, f32::min).floor().max(0.0) as i32;
+        let max_x = points.iter().map(|p| p.0).fold(f32::NEG_INFINITY, f32::max).ceil().min(w as f32) as i32;
+        let min_y = points.iter().map(|p| p.1).fold(f32::INFINITY, f32::min).floor().max(0.0) as i32;
+        let max_y = points.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max).ceil().min(h as f32) as i32;
+        let inside = |x: f32, y: f32| {
+            let mut hit = false;
+            let mut j = points.len() - 1;
+            for i in 0..points.len() {
+                let (xi, yi) = points[i];
+                let (xj, yj) = points[j];
+                if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+                    hit = !hit;
+                }
+                j = i;
+            }
+            hit
+        };
+        let buf = self.pixels_mut();
+        for py in min_y..max_y {
+            for px in min_x..max_x {
+                let mut cover = 0.0;
+                for sy in [0.25, 0.75] {
+                    for sx in [0.25, 0.75] {
+                        if inside(px as f32 + sx, py as f32 + sy) {
+                            cover += 0.25;
+                        }
+                    }
+                }
+                if cover > 0.0 {
+                    let (colour, alpha) = colour_at(px as f32 + 0.5, py as f32 + 0.5);
+                    let at = (py * w + px) as usize * 4;
+                    over(&mut buf[at..at + 4], colour, cover * alpha);
+                }
+            }
+        }
+    }
+
+    /// Antialiased rounded line segments (leaf veins and stems).
+    pub(in crate::panels) fn stroke_polyline(&mut self, points: &[(f32, f32)], width: f32, colour_at: impl Fn(f32, f32) -> (Rgb, f32)) {
+        if points.len() < 2 || width <= 0.0 {
+            return;
+        }
+        let w = self.width as i32;
+        let h = self.height as i32;
+        let half = width / 2.0;
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for p in points {
+            min_x = min_x.min(p.0);
+            max_x = max_x.max(p.0);
+            min_y = min_y.min(p.1);
+            max_y = max_y.max(p.1);
+        }
+        let left = (min_x - half - 1.0).floor().max(0.0) as i32;
+        let right = (max_x + half + 1.0).ceil().min(w as f32) as i32;
+        let top = (min_y - half - 1.0).floor().max(0.0) as i32;
+        let bottom = (max_y + half + 1.0).ceil().min(h as f32) as i32;
+        let distance = |x: f32, y: f32| {
+            let mut best = f32::INFINITY;
+            for seg in points.windows(2) {
+                let (ax, ay) = seg[0];
+                let (bx, by) = seg[1];
+                let (dx, dy) = (bx - ax, by - ay);
+                let len2 = dx * dx + dy * dy;
+                let t = if len2 <= 0.0 { 0.0 } else { (((x - ax) * dx + (y - ay) * dy) / len2).clamp(0.0, 1.0) };
+                let (qx, qy) = (ax + t * dx - x, ay + t * dy - y);
+                best = best.min((qx * qx + qy * qy).sqrt());
+            }
+            best
+        };
+        let buf = self.pixels_mut();
+        for py in top..bottom {
+            for px in left..right {
+                let mut cover = 0.0;
+                for sy in [0.25, 0.75] {
+                    for sx in [0.25, 0.75] {
+                        let d = distance(px as f32 + sx, py as f32 + sy);
+                        cover += (half + 0.5 - d).clamp(0.0, 1.0) * 0.25;
+                    }
+                }
+                if cover > 0.0 {
+                    let (colour, alpha) = colour_at(px as f32 + 0.5, py as f32 + 0.5);
+                    let at = (py * w + px) as usize * 4;
+                    over(&mut buf[at..at + 4], colour, cover * alpha);
+                }
+            }
+        }
+    }
+
     /// How wide and how high `text` is in `face`, in pixels.
     pub(in crate::panels) fn text_size(&mut self, text: &str, face: Face) -> (i32, i32) {
         let utf16: Vec<u16> = if text.is_empty() { "Hg".encode_utf16().collect() } else { text.encode_utf16().collect() };
@@ -551,10 +772,27 @@ impl Canvas {
         if let Some(&(_, font)) = self.fonts.iter().find(|(f, _)| *f == face) {
             return font;
         }
-        let (name, stand_in) = host_face(face.name);
-        let charset = if face.name == CJK { 134 } else { 0 }; // GB2312_CHARSET
+        let lookup = if face.name == UI && face.bold {
+            UI_BOLD
+        } else if face.name == MONO && face.bold {
+            MONO_BOLD
+        } else {
+            face.name
+        };
+        let (name, stand_in) = host_face(lookup);
+        let charset = if lookup == CJK { 134 } else { 0 }; // GB2312_CHARSET
         let px = face.px.max(SMALLEST);
-        let width = if *stand_in && face.name == MONO { stand_in_width(name, px, face.bold) } else { 0 };
+        let mono = matches!(lookup, MONO | MONO_BOLD | MONO_MEDIUM);
+        let width = if *stand_in && mono { stand_in_width(name, px, face.bold) } else { 0 };
+        let weight = if lookup == TITLE {
+            FW_BOLD
+        } else if matches!(lookup, DISPLAY | UI_BOLD | UI_MEDIUM | MONO_BOLD | MONO_MEDIUM) {
+            if *stand_in { FW_BOLD } else { FW_NORMAL }
+        } else if face.bold {
+            FW_BOLD
+        } else {
+            FW_NORMAL
+        };
         // SAFETY: `name` is a terminated string that outlives the call; the font is ours, deleted
         // with the picture.
         let font = unsafe {
@@ -563,7 +801,7 @@ impl Canvas {
                 width,
                 0,
                 0,
-                if face.bold { FW_BOLD } else { FW_NORMAL },
+                weight,
                 0,
                 0,
                 0,

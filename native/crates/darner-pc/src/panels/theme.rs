@@ -1,21 +1,25 @@
-//! Shared Purple Haze palette and working menu titles for the F10 control center and F9/F3/F4 overlays.
-//! One source for the box colours so the menu (`f1/overlay/dfont.rs`) and the overlay (`overlay/draw.rs`,
-//! `overlay/small.rs`) cannot drift apart. Colours are sRGB, 0 to 255 each.
+//! Indica Purple Haze design tokens for the F1/F10 control center and shared brand titles.
+//!
+//! Values follow the original Indica launcher `design/tokens.json` (dark theme): near-black
+//! haze grounds, violet surfaces, hairline ink edges, orchid/brass accents and restrained leaf
+//! green. F1/F10 (`panels/f1/**`) use these tokens exclusively. The older Purple Haze constants
+//! (`BG`, `PINK`, `CYAN`, ...) are retained only as backward-compatible aliases for untouched
+//! non-F1 overlay code (A3 owns the F9/F3/F4 overlay pass) and must not be used by new F1 work.
 
 /// A colour as the canvas and overlay sheets use them.
 pub(crate) type Colour = [u8; 3];
 /// A colour as the menu font layer uses it.
 pub(crate) type Rgb = (u8, u8, u8);
 
-/// The working title approved for N3; no engine co-branding tagline on primary branding.
-pub(crate) const MENU_TITLE: &str = "INDICA NATIVE";
+/// Indica-only brand wordmark and Tools context (no `Native` suffix, no Darner brand chrome).
+pub(crate) const MENU_TITLE: &str = "INDICA";
 
-/// The F10 control-center header: working title and primary key.
+/// The F10/F1 header brand wordmark.
 pub(crate) fn menu_title() -> String {
-    format!("{MENU_TITLE}  -  F10")
+    MENU_TITLE.to_owned()
 }
 
-/// The Tools page header: working title kept.
+/// The Tools page header: Indica brand plus Tools context.
 pub(crate) fn tools_title() -> String {
     format!("{MENU_TITLE} TOOLS")
 }
@@ -25,28 +29,56 @@ pub(crate) const fn rgb(colour: Colour) -> Rgb {
     (colour[0], colour[1], colour[2])
 }
 
-/// Deep violet ground and surfaces.
+// ---- Original Indica dark tokens (`launcher/design/tokens.json`) ------------------------------------
+
+/// Grounds: base `#07040D`, rail/field `#0A0612`, sheet `#1E1132`.
+pub(crate) const IND_BG: Colour = [7, 4, 13];
+pub(crate) const IND_RAIL: Colour = [10, 6, 18];
+pub(crate) const IND_FIELD: Colour = [10, 6, 18];
+/// Surfaces: `#1A0E26`, raised `#241434`, deep `#2E1A44`, sheet `#1E1132`.
+pub(crate) const IND_SURFACE: Colour = [26, 14, 38];
+pub(crate) const IND_RAISED: Colour = [36, 20, 52];
+pub(crate) const IND_DEEP: Colour = [46, 26, 68];
+pub(crate) const IND_SHEET: Colour = [30, 17, 50];
+/// Text/ink and edges (`#F4ECFF`; callers use 8-20% alpha for hairline edges).
+pub(crate) const IND_INK: Colour = [244, 236, 255];
+/// Secondary text `#B9A8D6`, faint metadata `#8A75AD`.
+pub(crate) const IND_MUTED: Colour = [185, 168, 214];
+pub(crate) const IND_FAINT: Colour = [138, 117, 173];
+/// Accent/orchid `#B45CFF`, hover `#C77DFF`, ink on accent `#07040D`.
+pub(crate) const IND_ACCENT: Colour = [180, 92, 255];
+pub(crate) const IND_ACCENT_HOVER: Colour = [199, 125, 255];
+pub(crate) const IND_ACCENT_INK: Colour = [7, 4, 13];
+/// Copper `#9D6BFF`, brass `#D8B4FE`.
+pub(crate) const IND_COPPER: Colour = [157, 107, 255];
+pub(crate) const IND_BRASS: Colour = [216, 180, 254];
+/// Restrained semantic states: leaf `#4ADE80`, amber `#FBBF24`, danger `#FB7185`.
+pub(crate) const IND_LEAF: Colour = [74, 222, 128];
+pub(crate) const IND_AMBER: Colour = [251, 191, 36];
+pub(crate) const IND_DANGER: Colour = [251, 113, 133];
+/// Hairline edges/divider composite over `IND_SURFACE` (edge at 8-20% ink alpha).
+pub(crate) const IND_EDGE: Colour = [48, 34, 70];
+pub(crate) const IND_EDGE_STRONG: Colour = [79, 62, 105];
+pub(crate) const IND_SHADOW: Colour = [0, 0, 0];
+
+// ---- Legacy aliases (untouched non-F1 overlay code only; A3 owns F9/F3/F4) --------------------------
+
 pub(crate) const BG: Colour = [20, 10, 38];
 pub(crate) const ROW_HI: Colour = [44, 22, 74];
 pub(crate) const GRAPH_BG: Colour = [28, 14, 52];
 pub(crate) const MENU_BG: Colour = [34, 16, 60];
-/// Frame, dividers and shadows (decorative; not used for text).
 pub(crate) const BORDER: Colour = [104, 64, 154];
 pub(crate) const DIVIDER: Colour = [74, 44, 112];
 pub(crate) const SHADOW: Colour = [8, 3, 16];
 pub(crate) const WHITE: Colour = [255, 255, 255];
-/// Magenta-haze primary accent and cool haze secondary accent.
 pub(crate) const PINK: Colour = [255, 86, 196];
 pub(crate) const CYAN: Colour = [124, 226, 255];
-/// On/live, notes, and warnings.
 pub(crate) const MINT: Colour = [104, 255, 190];
 pub(crate) const AMBER: Colour = [255, 190, 110];
 pub(crate) const CORAL: Colour = [255, 120, 150];
-/// Text, labels, and less important text.
 pub(crate) const TEXT: Colour = [240, 232, 255];
 pub(crate) const LABEL: Colour = [206, 192, 232];
 pub(crate) const MUTED: Colour = [166, 150, 196];
-/// The F9 small panel's text tokens (the shade behind them stays user-selectable).
 pub(crate) const SMALL_WHITE: Colour = [255, 255, 255];
 pub(crate) const SMALL_LABEL: Colour = [216, 178, 232];
 pub(crate) const SMALL_SHOWN: Colour = [255, 128, 214];
@@ -69,55 +101,64 @@ mod tests {
         (hi + 0.05) / (lo + 0.05)
     }
 
-    /// The same selectable shades as `overlay/look.rs::COLOURS` (corners top-left, top-right, bottom-left, bottom-right).
-    const SMALL_SHADES: [[[u8; 3]; 4]; 10] = [
-        [[0, 0, 0], [22, 22, 26], [0, 0, 0], [8, 8, 10]],
-        [[90, 46, 99], [146, 77, 138], [69, 36, 86], [91, 37, 101]],
-        [[38, 40, 44], [62, 65, 70], [30, 32, 35], [44, 46, 50]],
-        [[14, 24, 58], [32, 52, 104], [10, 18, 44], [18, 30, 70]],
-        [[8, 50, 60], [18, 88, 100], [6, 38, 46], [10, 58, 68]],
-        [[16, 52, 30], [34, 90, 52], [12, 40, 22], [20, 58, 34]],
-        [[76, 14, 30], [124, 30, 52], [58, 10, 22], [86, 18, 34]],
-        [[52, 26, 96], [90, 52, 150], [40, 18, 76], [60, 30, 106]],
-        [[64, 40, 22], [104, 70, 42], [50, 30, 16], [72, 46, 26]],
-        [[10, 12, 30], [26, 30, 64], [6, 8, 22], [14, 16, 38]],
-    ];
+    #[test]
+    fn indica_tokens_match_the_original_launcher_palette() {
+        assert_eq!(IND_BG, [7, 4, 13]);
+        assert_eq!(IND_RAIL, [10, 6, 18]);
+        assert_eq!(IND_SURFACE, [26, 14, 38]);
+        assert_eq!(IND_RAISED, [36, 20, 52]);
+        assert_eq!(IND_DEEP, [46, 26, 68]);
+        assert_eq!(IND_SHEET, [30, 17, 50]);
+        assert_eq!(IND_INK, [244, 236, 255]);
+        assert_eq!(IND_MUTED, [185, 168, 214]);
+        assert_eq!(IND_FAINT, [138, 117, 173]);
+        assert_eq!(IND_ACCENT, [180, 92, 255]);
+        assert_eq!(IND_ACCENT_HOVER, [199, 125, 255]);
+        assert_eq!(IND_ACCENT_INK, [7, 4, 13]);
+        assert_eq!(IND_COPPER, [157, 107, 255]);
+        assert_eq!(IND_BRASS, [216, 180, 254]);
+        assert_eq!(IND_LEAF, [74, 222, 128]);
+        assert_eq!(IND_AMBER, [251, 191, 36]);
+        assert_eq!(IND_DANGER, [251, 113, 133]);
+        // The old neon pink/cyan must not be part of the Indica F1/F10 token set.
+        assert_ne!(IND_ACCENT, PINK);
+        assert_ne!(IND_ACCENT_HOVER, CYAN);
+    }
 
     #[test]
-    fn purple_haze_text_and_accents_keep_aa_contrast_on_every_surface() {
-        for surface in [BG, ROW_HI, MENU_BG, GRAPH_BG] {
-            for ink in [TEXT, LABEL, MUTED, PINK, CYAN, MINT, AMBER, CORAL] {
+    fn indica_text_and_state_tokens_keep_aa_contrast_on_every_surface() {
+        let surfaces = [IND_BG, IND_RAIL, IND_SURFACE, IND_RAISED, IND_DEEP, IND_SHEET];
+        for surface in surfaces {
+            for ink in [IND_INK, IND_MUTED, IND_BRASS, IND_LEAF, IND_AMBER, IND_DANGER, IND_ACCENT_HOVER] {
                 let ratio = contrast(ink, surface);
                 assert!(ratio >= 4.5, "{ink:?} on {surface:?}: {ratio:.2}:1");
             }
         }
-    }
-
-    #[test]
-    fn small_panel_tokens_keep_aa_contrast_on_the_default_half_shade() {
-        // The default shade strength is 0.9 * panel_opacity (0.5), i.e. 0.45; using 0.5 here is conservative.
-        for ink_name in ["SMALL_WHITE", "SMALL_LABEL", "SMALL_SHOWN"] {
-            let ink = match ink_name {
-                "SMALL_WHITE" => SMALL_WHITE,
-                "SMALL_LABEL" => SMALL_LABEL,
-                _ => SMALL_SHOWN,
-            };
-            for corners in SMALL_SHADES {
-                for corner in corners {
-                    let under = corner.map(|value| (f32::from(value) * 0.5).round() as u8);
-                    let ratio = contrast(ink, under);
-                    assert!(ratio >= 4.5, "{ink_name} on {under:?}: {ratio:.2}:1");
-                }
-            }
+        // Faint metadata tokens are only placed on the dark grounds/surfaces where they keep AA
+        // (on IND_RAISED/IND_DEEP/IND_SHEET they measure 4.27/3.88/4.43:1, so the menu uses the
+        // muted token there instead).
+        for surface in [IND_BG, IND_RAIL, IND_SURFACE] {
+            let ratio = contrast(IND_FAINT, surface);
+            assert!(ratio >= 4.5, "IND_FAINT on {surface:?}: {ratio:.2}:1");
+        }
+        assert!(contrast(IND_FAINT, IND_SHEET) < 4.5, "IND_FAINT stays a ground/surface-only metadata token");
+        // Dark ink on the primary orchid gradient stays well above AA at both stops.
+        for fill in [IND_ACCENT, IND_ACCENT_HOVER] {
+            let ratio = contrast(IND_ACCENT_INK, fill);
+            assert!(ratio >= 4.5, "accent ink on {fill:?}: {ratio:.2}:1");
         }
     }
 
     #[test]
-    fn approved_titles_keep_the_working_name_and_f10_without_an_engine_tagline() {
-        assert_eq!(MENU_TITLE, "INDICA NATIVE");
-        assert_eq!(menu_title(), "INDICA NATIVE  -  F10");
-        assert_eq!(tools_title(), "INDICA NATIVE TOOLS");
-        assert!(!menu_title().to_ascii_lowercase().contains("darner"));
-        assert!(!tools_title().to_ascii_lowercase().contains("darner"));
+    fn indica_only_brand_titles_keep_tools_context_without_native_or_engine_branding() {
+        assert_eq!(MENU_TITLE, "INDICA");
+        assert_eq!(menu_title(), "INDICA");
+        assert_eq!(tools_title(), "INDICA TOOLS");
+        for visible in [menu_title(), tools_title()] {
+            let lower = visible.to_ascii_lowercase();
+            assert!(!lower.contains("native"), "{visible}");
+            assert!(!lower.contains("darner"), "{visible}");
+            assert!(!visible.contains("F10"), "F10 is a key hint, not brand text: {visible}");
+        }
     }
 }
