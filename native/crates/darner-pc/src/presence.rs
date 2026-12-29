@@ -51,7 +51,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1297,9 +1297,11 @@ impl PresenceSession {
         Ok(Self { shared, worker: Some(handle), done: Some(done_rx), timing, stopped: false })
     }
 
-    fn stop(&mut self, clear: bool) {
+    /// Stops the worker with the bounded timeout. Returns `Some` only when the worker did not
+    /// acknowledge in time; the caller must keep that retired worker until it exits.
+    fn stop(&mut self, clear: bool) -> Option<RetiredWorker> {
         if self.stopped {
-            return;
+            return None;
         }
         self.stopped = true;
         {
@@ -1308,28 +1310,58 @@ impl PresenceSession {
             *stop = Some(clear);
             self.shared.wake.notify_all();
         }
-        let finished = match self.done.take() {
-            Some(done) => match done.recv_timeout(self.timing.stop_timeout) {
-                Ok(()) | Err(RecvTimeoutError::Disconnected) => true,
-                Err(RecvTimeoutError::Timeout) => false,
-            },
-            None => true,
-        };
-        if finished {
+        let Some(done) = self.done.take() else {
             if let Some(handle) = self.worker.take() {
                 let _ = handle.join();
             }
-        } else {
+            return None;
+        };
+        match done.recv_timeout(self.timing.stop_timeout) {
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => {
+                if let Some(handle) = self.worker.take() {
+                    let _ = handle.join();
+                }
+                None
+            }
             // Bounded exit: never wait indefinitely on a stalled local pipe; the stop flag is
             // already set and the worker exits on its next check. Process exit is the final bound.
-            self.worker.take();
+            Err(RecvTimeoutError::Timeout) => Some(RetiredWorker { done, worker: self.worker.take(), finished: false }),
         }
     }
 }
 
 impl Drop for PresenceSession {
     fn drop(&mut self) {
-        self.stop(false);
+        let _ = self.stop(false);
+    }
+}
+
+/// A worker whose bounded stop timed out. Its stop flag is already set, but it may still be
+/// inside a blocking OS call; the controller keeps its completion receiver and join handle
+/// and refuses to spawn another worker until this one exits. This preserves the single-worker
+/// invariant and prevents a late clear from racing a freshly re-enabled session. Dropping it
+/// detaches the handle; the worker still exits on its next stop check (process exit is the
+/// final bound).
+struct RetiredWorker {
+    done: mpsc::Receiver<()>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    finished: bool,
+}
+
+impl RetiredWorker {
+    /// Non-blocking completion check (joins only when the worker has already signalled or the
+    /// channel disconnected). `false`: the worker is still running.
+    fn finish_now(&mut self) -> bool {
+        if !self.finished {
+            match self.done.try_recv() {
+                Ok(()) | Err(TryRecvError::Disconnected) => self.finished = true,
+                Err(TryRecvError::Empty) => return false,
+            }
+        }
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+        true
     }
 }
 
@@ -1339,14 +1371,20 @@ enum LaunchOutcome {
     Dormant(DormantReason),
     Started,
     AlreadyStarted,
+    /// A previous timed-out stop left a worker still exiting; no new worker was created.
+    Busy,
 }
 
-/// Owns at most one presence session. `start` is idempotent; disabled/dormant gates never
-/// call `make_transport`, so zero transport or thread work happens for them.
+/// Owns at most one live presence session, plus at most one retired worker that is still
+/// exiting after a timed-out bounded stop. `start` is idempotent while a session is active,
+/// and re-enableable after `stop`/`opt_out` or a `Disabled`/`Dormant` result: each later
+/// explicit `start` with a `Ready` gate creates a fresh worker, transport and worker status,
+/// using the session start timestamp passed by the caller. Disabled/dormant gates never call
+/// `make_transport`, so zero transport or thread work happens for them.
 #[derive(Default)]
 struct PresenceController {
-    started: bool,
     session: Option<PresenceSession>,
+    retired: Option<RetiredWorker>,
 }
 
 impl PresenceController {
@@ -1354,18 +1392,30 @@ impl PresenceController {
         Self::default()
     }
 
-    fn is_started(&self) -> bool {
-        self.started
-    }
-
-    #[cfg(test)]
     fn is_active(&self) -> bool {
         self.session.is_some()
     }
 
     #[cfg(test)]
+    fn has_retired(&self) -> bool {
+        self.retired.is_some()
+    }
+
+    #[cfg(test)]
     fn status(&self) -> Option<WorkerStatus> {
         self.session.as_ref().map(|session| session.shared.status_snapshot())
+    }
+
+    /// Reaps a finished retired worker (joining its handle) without blocking. `false` means
+    /// an earlier timed-out worker is still alive, so no new worker may be created yet.
+    fn reap_retired_now(&mut self) -> bool {
+        let Some(retired) = self.retired.as_mut() else { return true };
+        if retired.finish_now() {
+            self.retired = None;
+            true
+        } else {
+            false
+        }
     }
 
     fn start(
@@ -1376,10 +1426,12 @@ impl PresenceController {
         pid: u32,
         timing: Timing,
     ) -> io::Result<LaunchOutcome> {
-        if self.started {
+        if self.session.is_some() {
             return Ok(LaunchOutcome::AlreadyStarted);
         }
-        self.started = true;
+        if !self.reap_retired_now() {
+            return Ok(LaunchOutcome::Busy);
+        }
         match gate {
             PresenceGate::Disabled => Ok(LaunchOutcome::Disabled),
             PresenceGate::Dormant(reason) => Ok(LaunchOutcome::Dormant(reason)),
@@ -1390,20 +1442,27 @@ impl PresenceController {
                         self.session = Some(session);
                         Ok(LaunchOutcome::Started)
                     }
-                    Err(error) => {
-                        self.started = false;
-                        Err(error)
-                    }
+                    Err(error) => Err(error),
                 }
             }
         }
     }
 
-    /// Stops and clears the session, if any. Returns whether a session was stopped.
+    /// Stops the active session, if any. Returns whether a session was stopped. A timed-out
+    /// stop is retained in `retired` until the worker exits; repeated calls never double-clear.
     fn stop(&mut self, clear: bool) -> bool {
+        let _ = self.reap_retired_now();
         let Some(mut session) = self.session.take() else { return false };
-        session.stop(clear);
+        if let Some(retired) = session.stop(clear) {
+            self.retired = Some(retired);
+        }
         true
+    }
+
+    /// Runtime opt-out: clears and stops the active session, if any. Idempotent and not
+    /// terminal; a later `start`/re-enable may create a fresh session.
+    fn opt_out(&mut self) -> bool {
+        self.stop(true)
     }
 }
 
@@ -1425,13 +1484,19 @@ fn warn_dormant(reason: DormantReason) {
 
 static GLOBAL: OnceLock<Mutex<PresenceController>> = OnceLock::new();
 
-/// Starts presence at game-session start. Reads the opt-in configuration once; disabled or
-/// dormant configuration does nothing (except a single non-fatal warning for dormant).
-/// Never blocks startup on Discord and never fails the game.
+/// Starts presence at game-session start, or re-enables it after a previous `stop`/`opt_out`
+/// or a `Disabled`/`Dormant` result (future F10 toggle enable hook). While a session is
+/// active it is idempotent and returns without reading the configuration again or creating a
+/// second worker/transport. With no active session it re-reads the current opt-in
+/// configuration and uses a fresh session start timestamp for any new session; disabled or
+/// dormant configuration still refuses to start and never creates a transport/thread. If a
+/// timed-out stop left a worker still exiting, no second worker is created until it has
+/// exited (a later call reaps it and may start). Never blocks startup on Discord and never
+/// fails the game.
 pub fn start(settings_path: &Path) {
     let lock = GLOBAL.get_or_init(|| Mutex::new(PresenceController::new()));
     let mut controller = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    if controller.is_started() {
+    if controller.is_active() {
         return;
     }
     let gate = resolve_gate_from_path(settings_path);
@@ -1441,12 +1506,14 @@ pub fn start(settings_path: &Path) {
         Ok(LaunchOutcome::Dormant(reason)) => warn_dormant(reason),
         Ok(LaunchOutcome::Started) => tracing::info!("discord presence: enabled (In game + elapsed time only)"),
         Ok(LaunchOutcome::AlreadyStarted) => {}
+        Ok(LaunchOutcome::Busy) => tracing::debug!("discord presence: previous worker is still stopping; enable skipped"),
         Err(error) => tracing::warn!("discord presence: not started ({error}); the game continues"),
     }
 }
 
 /// Called at session ending. Clean exits clear the activity exactly once; unclean exits
-/// stop without clear. Both are bounded and non-fatal.
+/// stop without clear. Both are bounded and non-fatal. The controller is not marked terminal,
+/// so a later explicit start could re-enable if the process continued.
 pub fn session_ending(clean: bool) {
     let Some(lock) = GLOBAL.get() else { return };
     let stopped = lock.lock().unwrap_or_else(PoisonError::into_inner).stop(clean);
@@ -1455,10 +1522,12 @@ pub fn session_ending(clean: bool) {
     }
 }
 
-/// Clears and stops presence on an explicit opt-out (future F10 toggle hook). Idempotent.
+/// Clears and stops presence on an explicit opt-out (future F10 toggle disable hook).
+/// Idempotent and NOT terminal: a later [`start`] re-reads the opt-in and may create a fresh
+/// session/worker/transport with a fresh session start timestamp (opt-in gate still applies).
 pub fn opt_out() {
     let Some(lock) = GLOBAL.get() else { return };
-    let stopped = lock.lock().unwrap_or_else(PoisonError::into_inner).stop(true);
+    let stopped = lock.lock().unwrap_or_else(PoisonError::into_inner).opt_out();
     if stopped {
         tracing::info!("discord presence: cleared on opt-out");
     }
@@ -1615,6 +1684,80 @@ mod tests {
         (log, transport)
     }
 
+    struct BlockingTransport {
+        entered: mpsc::Sender<()>,
+        dropped: mpsc::Sender<()>,
+        gate: Arc<(Mutex<bool>, Condvar)>,
+        clears: Arc<AtomicUsize>,
+    }
+
+    impl Transport for BlockingTransport {
+        fn connect(&mut self, _app_id: &str) -> io::Result<()> {
+            let _ = self.entered.send(());
+            let (lock, wake) = &*self.gate;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = wake.wait(released).unwrap();
+            }
+            Err(io::Error::new(io::ErrorKind::TimedOut, "blocked connect released by test"))
+        }
+
+        fn send_activity(&mut self, _activity_command_json: &str) -> io::Result<SendActivityResult> {
+            Err(io::Error::other("no activity can be sent before a handshake completes"))
+        }
+
+        fn poll_event(&mut self) -> io::Result<Option<TransportEvent>> {
+            Ok(None)
+        }
+
+        fn clear(&mut self) -> io::Result<()> {
+            self.clears.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn close(&mut self) {}
+    }
+
+    impl Drop for BlockingTransport {
+        fn drop(&mut self) {
+            let _ = self.dropped.send(());
+        }
+    }
+
+    struct BlockingFixture {
+        gate: Arc<(Mutex<bool>, Condvar)>,
+        clears: Arc<AtomicUsize>,
+        entered: mpsc::Receiver<()>,
+        dropped: mpsc::Receiver<()>,
+        transport: Option<BlockingTransport>,
+    }
+
+    impl BlockingFixture {
+        fn new() -> Self {
+            let gate = Arc::new((Mutex::new(false), Condvar::new()));
+            let clears = Arc::new(AtomicUsize::new(0));
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (dropped_tx, dropped_rx) = mpsc::channel();
+            let transport = BlockingTransport {
+                entered: entered_tx,
+                dropped: dropped_tx,
+                gate: Arc::clone(&gate),
+                clears: Arc::clone(&clears),
+            };
+            Self { gate, clears, entered: entered_rx, dropped: dropped_rx, transport: Some(transport) }
+        }
+
+        fn take_transport(&mut self) -> BlockingTransport {
+            self.transport.take().expect("one blocking transport")
+        }
+
+        fn release(&self) {
+            let (lock, wake) = &*self.gate;
+            *lock.lock().unwrap() = true;
+            wake.notify_all();
+        }
+    }
+
     fn wait_for(log: &FakeShared, mut done: impl FnMut(&FakeLog) -> bool, timeout: Duration) -> bool {
         let (lock, wake) = &**log;
         let mut guard = lock.lock().unwrap();
@@ -1754,27 +1897,54 @@ mod tests {
             count.fetch_add(1, Ordering::SeqCst);
             panic!("disabled or dormant presence must not construct a transport")
         };
-        let mut checked = None;
+        let mut controller = PresenceController::new();
         for gate in [
             PresenceGate::Disabled,
             PresenceGate::Dormant(DormantReason::InvalidOptIn),
             PresenceGate::Dormant(DormantReason::MissingAppId),
             PresenceGate::Dormant(DormantReason::InvalidAppId),
         ] {
-            let mut controller = PresenceController::new();
             let outcome = controller.start(gate.clone(), factory(Arc::clone(&count)), START, PID, test_timing()).unwrap();
             assert!(!matches!(outcome, LaunchOutcome::Started), "{gate:?}: {outcome:?}");
             assert!(!controller.is_active());
-            assert!(controller.is_started());
+            assert!(!controller.has_retired());
             assert!(!controller.stop(true), "nothing to stop for {gate:?}");
-            checked = Some(controller);
         }
         assert_eq!(calls.load(Ordering::SeqCst), 0, "the transport factory was never called");
-        // A second start on an already-resolved controller is inert even with a Ready gate.
-        let mut controller = checked.expect("one controller checked");
-        let outcome = controller.start(ready_gate(TEST_ID), factory(Arc::clone(&count)), START, PID, test_timing()).unwrap();
+        // Re-enable: a later Ready start on the same controller starts fresh; while active,
+        // repeated start stays idempotent and never constructs a second transport/worker.
+        let (log, transport) = new_fake();
+        let ready_calls = Arc::new(AtomicUsize::new(0));
+        let ready_count = Arc::clone(&ready_calls);
+        let outcome = controller
+            .start(
+                ready_gate(TEST_ID),
+                move || {
+                    ready_count.fetch_add(1, Ordering::SeqCst);
+                    transport
+                },
+                START,
+                PID,
+                test_timing(),
+            )
+            .unwrap();
+        assert_eq!(outcome, LaunchOutcome::Started);
+        assert_eq!(ready_calls.load(Ordering::SeqCst), 1);
+        assert!(controller.is_active());
+        assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        let outcome = controller
+            .start(
+                ready_gate(TEST_ID),
+                || -> Box<dyn Transport> { panic!("active controller must not build another transport") },
+                START + 1,
+                PID,
+                test_timing(),
+            )
+            .unwrap();
         assert_eq!(outcome, LaunchOutcome::AlreadyStarted);
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(ready_calls.load(Ordering::SeqCst), 1);
+        assert!(controller.stop(true));
+        assert_eq!(log.0.lock().unwrap().clears, 1);
     }
 
     #[test]
@@ -1878,8 +2048,21 @@ mod tests {
         assert_eq!(status.activity, ActivityPhase::Acked);
         assert_eq!(status.last_error, None);
         assert_eq!(status.send_attempts, 1);
+        // While active, a repeated start is idempotent: no second worker or transport.
+        let outcome = controller
+            .start(
+                ready_gate(app_id),
+                || -> Box<dyn Transport> { panic!("active controller must not build another transport") },
+                START,
+                PID,
+                test_timing(),
+            )
+            .unwrap();
+        assert_eq!(outcome, LaunchOutcome::AlreadyStarted);
+        assert_eq!(once.load(Ordering::SeqCst), 1);
         assert!(controller.stop(true), "the live session is stopped");
         assert!(!controller.is_active());
+        assert!(!controller.has_retired());
         {
             let state = log.0.lock().unwrap();
             assert_eq!(state.clears, 1, "clean stop sends exactly one clear");
@@ -1888,18 +2071,6 @@ mod tests {
         }
         assert!(!controller.stop(true), "a second stop is idempotent");
         assert_eq!(log.0.lock().unwrap().clears, 1);
-        // Starting again on the same controller is idempotent: no second worker or transport.
-        let outcome = controller
-            .start(
-                ready_gate(app_id),
-                || -> Box<dyn Transport> { panic!("already-started controller must not build another transport") },
-                START,
-                PID,
-                test_timing(),
-            )
-            .unwrap();
-        assert_eq!(outcome, LaunchOutcome::AlreadyStarted);
-        assert_eq!(once.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -2465,50 +2636,8 @@ mod tests {
 
     #[test]
     fn blocked_transport_stop_is_bounded_and_worker_exits_when_released() {
-        struct BlockingTransport {
-            entered: mpsc::Sender<()>,
-            dropped: mpsc::Sender<()>,
-            gate: Arc<(Mutex<bool>, Condvar)>,
-            clears: Arc<AtomicUsize>,
-        }
-        impl Transport for BlockingTransport {
-            fn connect(&mut self, _app_id: &str) -> io::Result<()> {
-                let _ = self.entered.send(());
-                let (lock, wake) = &*self.gate;
-                let mut released = lock.lock().unwrap();
-                while !*released {
-                    released = wake.wait(released).unwrap();
-                }
-                Err(io::Error::new(io::ErrorKind::TimedOut, "blocked connect released by test"))
-            }
-            fn send_activity(&mut self, _activity_command_json: &str) -> io::Result<SendActivityResult> {
-                Err(io::Error::other("no activity can be sent before a handshake completes"))
-            }
-            fn poll_event(&mut self) -> io::Result<Option<TransportEvent>> {
-                Ok(None)
-            }
-            fn clear(&mut self) -> io::Result<()> {
-                self.clears.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            }
-            fn close(&mut self) {}
-        }
-        impl Drop for BlockingTransport {
-            fn drop(&mut self) {
-                let _ = self.dropped.send(());
-            }
-        }
-
-        let gate = Arc::new((Mutex::new(false), Condvar::new()));
-        let clears = Arc::new(AtomicUsize::new(0));
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (dropped_tx, dropped_rx) = mpsc::channel();
-        let transport = BlockingTransport {
-            entered: entered_tx,
-            dropped: dropped_tx,
-            gate: Arc::clone(&gate),
-            clears: Arc::clone(&clears),
-        };
+        let mut fixture = BlockingFixture::new();
+        let transport = fixture.take_transport();
         let timing = Timing {
             retry_initial: Duration::from_millis(10),
             retry_max: Duration::from_millis(20),
@@ -2520,19 +2649,259 @@ mod tests {
             controller.start(ready_gate(TEST_ID), move || Box::new(transport) as Box<dyn Transport>, START, PID, timing).unwrap(),
             LaunchOutcome::Started
         );
-        assert!(entered_rx.recv_timeout(Duration::from_secs(1)).is_ok(), "worker entered blocked connect");
+        assert!(fixture.entered.recv_timeout(Duration::from_secs(1)).is_ok(), "worker entered blocked connect");
         let started = Instant::now();
         assert!(controller.stop(true), "session exists and stop is requested");
         let elapsed = started.elapsed();
         assert!(elapsed < Duration::from_millis(400), "stop returns within its bounded timeout, not the blocked call: {elapsed:?}");
-        assert_eq!(clears.load(Ordering::SeqCst), 0, "no activity was ever shown; no clear");
+        assert_eq!(fixture.clears.load(Ordering::SeqCst), 0, "no activity was ever shown; no clear");
+        assert!(controller.has_retired(), "timed-out stop keeps the worker tracked until exit");
         // Release the blocked transport call: the worker observes the already-set stop flag and exits.
+        fixture.release();
+        assert!(fixture.dropped.recv_timeout(Duration::from_secs(1)).is_ok(), "worker exits and drops the transport once released");
+        assert_eq!(fixture.clears.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn controller_re_enable_after_stop_creates_fresh_worker_transport_and_timestamp() {
+        let (log1, transport1) = new_fake();
+        let (log2, transport2) = new_fake();
+        let mut controller = PresenceController::new();
+        let factory_calls = Arc::new(AtomicUsize::new(0));
+        let calls1 = Arc::clone(&factory_calls);
+        assert_eq!(
+            controller
+                .start(
+                    ready_gate(TEST_ID),
+                    move || {
+                        calls1.fetch_add(1, Ordering::SeqCst);
+                        transport1
+                    },
+                    START,
+                    PID,
+                    test_timing(),
+                )
+                .unwrap(),
+            LaunchOutcome::Started
+        );
+        assert_eq!(factory_calls.load(Ordering::SeqCst), 1);
+        assert!(wait_for(&log1, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
+        // Repeated start while active: no second worker/transport.
+        assert_eq!(
+            controller
+                .start(
+                    ready_gate(TEST_ID),
+                    || -> Box<dyn Transport> { panic!("active controller must not build another transport") },
+                    START + 1,
+                    PID,
+                    test_timing(),
+                )
+                .unwrap(),
+            LaunchOutcome::AlreadyStarted
+        );
+        assert_eq!(factory_calls.load(Ordering::SeqCst), 1);
+        assert!(controller.stop(true));
+        assert!(!controller.is_active());
+        assert!(!controller.has_retired());
+        assert_eq!(log1.0.lock().unwrap().clears, 1);
+        assert!(!controller.stop(true), "repeated stop is idempotent");
+        assert_eq!(log1.0.lock().unwrap().clears, 1);
+
+        // Re-enable after stop: fresh transport, fresh worker/status, fresh session timestamp.
+        let fresh_start = START + 777;
+        let calls2 = Arc::clone(&factory_calls);
+        assert_eq!(
+            controller
+                .start(
+                    ready_gate(TEST_ID),
+                    move || {
+                        calls2.fetch_add(1, Ordering::SeqCst);
+                        transport2
+                    },
+                    fresh_start,
+                    PID + 1,
+                    test_timing(),
+                )
+                .unwrap(),
+            LaunchOutcome::Started
+        );
+        assert_eq!(factory_calls.load(Ordering::SeqCst), 2, "a new transport is built for the re-enabled session");
+        assert!(controller.is_active());
+        assert!(wait_for(&log2, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
         {
-            let (lock, wake) = &*gate;
-            *lock.lock().unwrap() = true;
-            wake.notify_all();
+            let first = log1.0.lock().unwrap();
+            assert_eq!(first.activities, vec![set_activity_json(PID, START)], "stopped session gets no stale retries");
+            assert_eq!(first.clears, 1);
+            assert_eq!(first.connects, vec![TEST_ID.to_owned()]);
+            let second = log2.0.lock().unwrap();
+            assert_eq!(second.connects, vec![TEST_ID.to_owned()], "new worker/transport connects fresh");
+            assert_eq!(second.activities, vec![set_activity_json(PID + 1, fresh_start)], "fresh timestamp for the re-enabled session");
+            assert_eq!(second.clears, 0);
         }
-        assert!(dropped_rx.recv_timeout(Duration::from_secs(1)).is_ok(), "worker exits and drops the transport once released");
-        assert_eq!(clears.load(Ordering::SeqCst), 0);
+        let status = controller.status().unwrap();
+        assert_eq!(status.activity, ActivityPhase::Acked);
+        assert_eq!(status.last_error, None);
+        assert_eq!(status.send_attempts, 1, "status is fresh, not carried over");
+        assert_eq!(status.connect_attempts, 1);
+        assert!(controller.stop(true));
+        assert_eq!(log2.0.lock().unwrap().clears, 1);
+        assert_eq!(log1.0.lock().unwrap().clears, 1);
+    }
+
+    #[test]
+    fn opt_out_is_idempotent_and_controller_can_re_enable() {
+        let (log1, transport1) = new_fake();
+        let (log2, transport2) = new_fake();
+        let mut controller = PresenceController::new();
+        assert!(!controller.opt_out(), "opt-out before start is a harmless no-op");
+        assert!(!controller.has_retired());
+        assert_eq!(controller.start(ready_gate(TEST_ID), move || transport1, START, PID, test_timing()).unwrap(), LaunchOutcome::Started);
+        assert!(wait_for(&log1, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
+
+        assert!(controller.opt_out(), "opt-out stops and clears the live session");
+        assert!(!controller.is_active());
+        assert!(!controller.has_retired());
+        assert_eq!(log1.0.lock().unwrap().clears, 1, "opt-out clears exactly once");
+        assert!(!controller.opt_out(), "repeated opt-out is idempotent");
+        assert_eq!(log1.0.lock().unwrap().clears, 1, "no double clear on repeated opt-out");
+
+        // opt_out is not terminal: a later start re-reads nothing here (gate passed explicitly)
+        // and creates a fresh worker/transport/session timestamp.
+        let fresh_start = START + 60;
+        assert_eq!(
+            controller.start(ready_gate(TEST_ID), move || transport2, fresh_start, PID, test_timing()).unwrap(),
+            LaunchOutcome::Started
+        );
+        assert!(wait_for(&log2, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
+        assert_eq!(log2.0.lock().unwrap().activities, vec![set_activity_json(PID, fresh_start)]);
+        assert_eq!(log1.0.lock().unwrap().clears, 1);
+        assert!(controller.opt_out());
+        assert_eq!(log2.0.lock().unwrap().clears, 1);
+        assert_eq!(log1.0.lock().unwrap().clears, 1);
+        assert!(!controller.has_retired());
+    }
+
+    #[test]
+    fn pending_retry_state_is_cleared_on_stop_and_re_enable_starts_fresh() {
+        let timing = Timing {
+            retry_initial: Duration::from_millis(40),
+            retry_max: Duration::from_millis(80),
+            poll_interval: Duration::from_millis(2),
+            stop_timeout: Duration::from_millis(500),
+        };
+        let log1: FakeShared = Arc::new((
+            Mutex::new(FakeLog { send_behaviors: VecDeque::from([FakeSendBehavior::Pending]), ..FakeLog::default() }),
+            Condvar::new(),
+        ));
+        let transport1 = Box::new(FakeTransport::new(&log1)) as Box<dyn Transport>;
+        let mut controller = PresenceController::new();
+        assert_eq!(controller.start(ready_gate(TEST_ID), move || transport1, START, PID, timing).unwrap(), LaunchOutcome::Started);
+        assert!(wait_for(&log1, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Pending), Duration::from_secs(2)));
+        assert!(controller.stop(true));
+        assert_eq!(log1.0.lock().unwrap().clears, 1);
+        assert!(!controller.has_retired());
+        // Wait past the pending retry delay: the stopped worker must not send again.
+        std::thread::sleep(Duration::from_millis(90));
+        {
+            let old = log1.0.lock().unwrap();
+            assert_eq!(old.activities.len(), 1, "stale pending retry was discarded on stop");
+            assert_eq!(old.clears, 1);
+        }
+
+        let (log2, transport2) = new_fake();
+        let fresh_start = START + 111;
+        assert_eq!(
+            controller.start(ready_gate(TEST_ID), move || transport2, fresh_start, PID, test_timing()).unwrap(),
+            LaunchOutcome::Started
+        );
+        assert!(wait_for(&log2, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
+        let status = controller.status().unwrap();
+        assert_eq!(status.activity, ActivityPhase::Acked);
+        assert_eq!(status.last_error, None);
+        assert_eq!(status.send_attempts, 1, "fresh session has no pending/retry counters");
+        assert_eq!(log2.0.lock().unwrap().activities, vec![set_activity_json(PID, fresh_start)]);
+        assert_eq!(log2.0.lock().unwrap().clears, 0);
+        assert!(controller.stop(true));
+        assert_eq!(log2.0.lock().unwrap().clears, 1);
+    }
+
+    #[test]
+    fn busy_while_retired_then_re_enable_after_lingering_worker_exits() {
+        let mut fixture = BlockingFixture::new();
+        let transport = fixture.take_transport();
+        let timing = Timing {
+            retry_initial: Duration::from_millis(10),
+            retry_max: Duration::from_millis(20),
+            poll_interval: Duration::from_millis(2),
+            stop_timeout: Duration::from_millis(30),
+        };
+        let mut controller = PresenceController::new();
+        assert_eq!(
+            controller.start(ready_gate(TEST_ID), move || Box::new(transport) as Box<dyn Transport>, START, PID, timing).unwrap(),
+            LaunchOutcome::Started
+        );
+        assert!(fixture.entered.recv_timeout(Duration::from_secs(1)).is_ok(), "first worker entered blocked connect");
+        let started = Instant::now();
+        assert!(controller.stop(true));
+        assert!(started.elapsed() < Duration::from_millis(400), "stop bounded while connect is blocked");
+        assert!(!controller.is_active());
+        assert!(controller.has_retired(), "timed-out worker remains tracked");
+        assert_eq!(fixture.clears.load(Ordering::SeqCst), 0);
+
+        // Re-enable while the old worker still lingers: Busy, no transport/factory, no second worker.
+        let factory_calls = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&factory_calls);
+        let outcome = controller
+            .start(
+                ready_gate(TEST_ID),
+                move || -> Box<dyn Transport> {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    panic!("must not construct a transport while the retired worker is alive")
+                },
+                START + 5,
+                PID,
+                timing,
+            )
+            .unwrap();
+        assert_eq!(outcome, LaunchOutcome::Busy);
+        assert_eq!(factory_calls.load(Ordering::SeqCst), 0, "no duplicate worker/transport while retired");
+        assert!(!controller.is_active());
+        assert!(controller.has_retired());
+        assert!(!controller.stop(true), "nothing active to stop while busy/retired");
+        assert!(controller.has_retired());
+
+        // Release the old blocked worker; once it exits, re-enable succeeds with a fresh transport/timestamp.
+        fixture.release();
+        assert!(fixture.dropped.recv_timeout(Duration::from_secs(1)).is_ok(), "retired worker exited and dropped its transport");
+        let (log2, transport2) = new_fake();
+        let fresh_start = START + 9;
+        let calls2 = Arc::clone(&factory_calls);
+        let outcome = controller
+            .start(
+                ready_gate(TEST_ID),
+                move || {
+                    calls2.fetch_add(1, Ordering::SeqCst);
+                    transport2
+                },
+                fresh_start,
+                PID,
+                timing,
+            )
+            .unwrap();
+        assert_eq!(outcome, LaunchOutcome::Started);
+        assert_eq!(factory_calls.load(Ordering::SeqCst), 1);
+        assert!(!controller.has_retired(), "retired worker reaped/joined before the fresh worker started");
+        assert!(wait_for(&log2, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
+        assert_eq!(log2.0.lock().unwrap().activities, vec![set_activity_json(PID, fresh_start)]);
+        assert_eq!(fixture.clears.load(Ordering::SeqCst), 0);
+        assert!(controller.stop(true));
+        assert_eq!(log2.0.lock().unwrap().clears, 1);
     }
 }
