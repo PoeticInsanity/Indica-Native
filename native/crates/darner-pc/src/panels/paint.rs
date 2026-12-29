@@ -93,6 +93,35 @@ impl Canvas {
         font
     }
 
+    /// Small original simple trophy: rim, tapered cup, two loop handles, stem and stepped base.
+    fn trophy(&mut self, from: [f32; 2], to: [f32; 2], colour: Colour) {
+        let [x0, y0] = from;
+        let [w, h] = [to[0] - from[0], to[1] - from[1]];
+        let mut rect = |s: &mut Self, fx0: f32, fy0: f32, fx1: f32, fy1: f32| {
+            s.fill([x0 + w * fx0, y0 + h * fy0], [x0 + w * fx1, y0 + h * fy1], colour);
+        };
+        // Rim.
+        rect(self, 0.18, 0.03, 0.82, 0.15);
+        // Tapered cup (short stacked spans).
+        for i in 0..18 {
+            let t = i as f32 / 17.0;
+            let y = 0.15 + t * 0.40;
+            let half = 0.32 - t * 0.18;
+            self.fill([x0 + w * (0.5 - half), y0 + h * y], [x0 + w * (0.5 + half), y0 + h * (y + 0.40 / 17.0 + 0.004)], colour);
+        }
+        // Loop handles.
+        for (a, b) in [(0.06_f32, 0.17_f32), (0.83, 0.94)] {
+            rect(self, a, 0.20, b, 0.28);
+            rect(self, a, 0.42, b, 0.50);
+            let (outer0, outer1) = if a < 0.5 { (a, a + 0.09) } else { (b - 0.09, b) };
+            rect(self, outer0, 0.20, outer1, 0.50);
+        }
+        // Stem and stepped base.
+        rect(self, 0.44, 0.55, 0.56, 0.77);
+        rect(self, 0.30, 0.77, 0.70, 0.87);
+        rect(self, 0.20, 0.87, 0.80, 0.98);
+    }
+
     fn words(&mut self, from: [f32; 2], to: [f32; 2], text: &str, height: f32, how: &How) {
         let font = self.font((height.round() as i32).max(1), how.bold);
         let wide: Vec<u16> = text.encode_utf16().collect();
@@ -146,6 +175,7 @@ pub(super) fn paint(page: &Page, em: f32) -> Result<([u32; 2], Vec<u32>), String
     for mark in &page.marks {
         match *mark {
             Mark::Box { at, size, colour } => canvas.fill(px(at), far(at, size), colour),
+            Mark::Trophy { at, size, colour } => canvas.trophy(px(at), far(at, size), colour),
             Mark::Columns { at, size, ref numbers, top, ref lines, colour } => {
                 let ([left, up], [right, down]) = (px(at), far(at, size));
                 let height = |n: f32| (n / top).clamp(0.0, 1.0) * (down - up);

@@ -61,6 +61,8 @@ impl How {
 #[derive(Clone, Debug)]
 pub(super) enum Mark {
     Box { at: [f32; 2], size: [f32; 2], colour: Colour },
+    /// A small simple trophy glyph, drawn as a cup, stem and base (used only by the unlock toast).
+    Trophy { at: [f32; 2], size: [f32; 2], colour: Colour },
     Words { at: [f32; 2], size: [f32; 2], text: String, how: How },
     /// Numbers side by side, the last at the right, each as a column as high as it is large: one of `top` fills the room. Each of `lines` is a
     /// line across.

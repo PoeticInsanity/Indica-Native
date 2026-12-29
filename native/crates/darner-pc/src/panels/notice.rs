@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::page::*;
+use super::theme::{IND_ACCENT_HOVER, IND_BRASS, IND_INK, IND_SURFACE};
 use super::{Event, lock, tell};
 
 /// How long each is seen.
@@ -15,6 +16,14 @@ const BRIEF: Duration = Duration::from_millis(1800);
 /// So many may wait; what comes then is only in the log.
 const MOST: usize = 16;
 
+/// How a notice is drawn. Only the achievement unlock uses the Purple Haze unlock page; every
+/// other notice keeps the existing shared notice look.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Style {
+    Normal,
+    Achievement,
+}
+
 /// What one says: a line in small letters, and what it is about.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct Notice {
@@ -22,6 +31,7 @@ pub(super) struct Notice {
     head: String,
     text: String,
     stays: Duration,
+    style: Style,
 }
 
 static WAITING: Mutex<VecDeque<Notice>> = Mutex::new(VecDeque::new());
@@ -29,12 +39,22 @@ static AT_ONCE: Mutex<Option<Notice>> = Mutex::new(None);
 
 /// Shows it as soon as those before it have been seen. From any thread; it does not wait.
 pub(crate) fn show(head: impl Into<String>, text: impl Into<String>) {
-    put(Notice { head: head.into(), text: text.into(), stays: STAYS });
+    put(Notice { head: head.into(), text: text.into(), stays: STAYS, style: Style::Normal });
 }
 
 /// The same for what may keep the game from going on: it is seen for longer.
 pub(crate) fn lasting(head: impl Into<String>, text: impl Into<String>) {
-    put(Notice { head: head.into(), text: text.into(), stays: LASTS });
+    put(Notice { head: head.into(), text: text.into(), stays: LASTS, style: Style::Normal });
+}
+
+/// An achievement unlocked: same six-second queue and placement as a notice, with the Indica
+/// Purple Haze unlock look used only by this notification.
+fn achievement_notice(head: impl Into<String>, text: impl Into<String>) -> Notice {
+    Notice { head: head.into(), text: text.into(), stays: STAYS, style: Style::Achievement }
+}
+
+pub(crate) fn achievement(head: impl Into<String>, text: impl Into<String>) {
+    put(achievement_notice(head, text));
 }
 
 /// Whether one waits to be seen. (One may come before there is anybody to show it.)
@@ -55,7 +75,7 @@ fn put(notice: Notice) {
 /// Shows what a key just did, at once and in the place of what is seen: that comes again afterwards, unless it was one of these.
 pub(crate) fn brief(text: &str) {
     tracing::info!("notice: {text}");
-    *lock(&AT_ONCE) = Some(Notice { head: String::new(), text: text.into(), stays: BRIEF });
+    *lock(&AT_ONCE) = Some(Notice { head: String::new(), text: text.into(), stays: BRIEF, style: Style::Normal });
     tell(Event::Changed);
 }
 
@@ -103,8 +123,11 @@ impl Notices {
     }
 
     pub(super) fn page(&self) -> Option<Page> {
-        const MARGIN: f32 = 1.0;
         let (notice, _) = self.now.as_ref()?;
+        if notice.style == Style::Achievement {
+            return Some(unlock_page(notice));
+        }
+        const MARGIN: f32 = 1.0;
         let letters = notice.text.chars().count().max(notice.head.chars().count()) as f32;
         let wide = (0.62 * letters + 2.0 * MARGIN).clamp(16.0, 44.0);
         let mut p = Page::wide(wide);
@@ -121,13 +144,40 @@ impl Notices {
     }
 }
 
+/// Indica Purple Haze unlock toast: compact bottom-center two-line layout, dark `IND_SURFACE`
+/// ground, violet accent bar/heading, small original simple trophy glyph, name + Gamerscore.
+/// Used only by notice style Achievement; all other notices keep the existing shared page.
+fn unlock_page(notice: &Notice) -> Page {
+    const MARGIN: f32 = 1.0;
+    const ICON_W: f32 = 1.45;
+    const ICON_GAP: f32 = 0.55;
+    let letters = notice.text.chars().count().max(notice.head.chars().count()) as f32;
+    let wide = (0.62 * letters + 2.0 * MARGIN + ICON_W + ICON_GAP).clamp(18.0, 46.0);
+    let mut p = Page::wide(wide);
+    p.more(0.5);
+    let head_y = p.more(1.4);
+    let body_y = p.more(1.7);
+    p.more(0.5);
+    p.fill([0.0, 0.0], [wide, p.size[1]], IND_SURFACE);
+    p.fill([0.0, 0.0], [0.22, p.size[1]], IND_ACCENT_HOVER);
+    let icon_y = (p.size[1] - 1.64) * 0.5;
+    p.marks.push(Mark::Trophy { at: [MARGIN + 0.05, icon_y], size: [ICON_W, 1.64], colour: IND_ACCENT_HOVER });
+    let text_x = MARGIN + ICON_W + ICON_GAP;
+    let room = wide - text_x - MARGIN;
+    if !notice.head.is_empty() {
+        p.words([text_x, head_y], [room, 1.4], &*notice.head, How::of(IND_BRASS).em(0.85).bold());
+    }
+    p.words([text_x, body_y], [room, 1.7], &*notice.text, How::of(IND_INK).bold());
+    p
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn one_after_the_other_each_for_its_time() {
-        let of = |text: &str| Notice { head: "head".into(), text: text.into(), stays: STAYS };
+        let of = |text: &str| Notice { head: "head".into(), text: text.into(), stays: STAYS, style: Style::Normal };
         let mut waiting = VecDeque::from([of("first"), of("second")]);
         let (mut notices, t) = (Notices::default(), Instant::now());
         assert!(notices.page().is_none());
@@ -147,7 +197,7 @@ mod tests {
 
     #[test]
     fn what_a_key_did_is_seen_at_once_and_the_last_of_it_only() {
-        let of = |head: &str, text: &str| Notice { head: head.into(), text: text.into(), stays: if head.is_empty() { BRIEF } else { STAYS } };
+        let of = |head: &str, text: &str| Notice { head: head.into(), text: text.into(), stays: if head.is_empty() { BRIEF } else { STAYS }, style: Style::Normal };
         let mut waiting = VecDeque::from([of("head", "first")]);
         let (mut notices, t) = (Notices::default(), Instant::now());
         notices.turn_with(&mut waiting, t);
@@ -157,5 +207,52 @@ mod tests {
         assert!(!notices.turn_with(&mut waiting, t + STAYS / 2 + BRIEF / 2));
         assert!(notices.turn_with(&mut waiting, t + STAYS / 2 + BRIEF));
         assert_eq!(notices.page().unwrap().text(), ["head", "first"]);
+    }
+
+    #[test]
+    fn unlock_notice_is_purple_haze_with_trophy_while_other_notices_keep_shared_style() {
+        let unlock = achievement_notice("Achievement unlocked", "Like paradise · 5 G");
+        let normal = Notice { head: "head".into(), text: "text".into(), stays: STAYS, style: Style::Normal };
+        let up = unlock_page(&unlock);
+        let (mut notices, t) = (Notices::default(), Instant::now());
+        let mut waiting = VecDeque::from([normal.clone()]);
+        assert!(notices.turn_with(&mut waiting, t));
+        let normal_page = notices.page().unwrap();
+        assert!(normal_page.marks.iter().all(|m| !matches!(m, Mark::Trophy { .. })), "unrelated notices keep current look");
+        assert!(normal_page.marks.iter().any(|m| matches!(m, Mark::Box { colour, .. } if *colour == ACCENT)), "normal notice keeps old accent");
+        assert_eq!(normal_page.text(), ["head", "text"]);
+
+        assert!(up.marks.iter().any(|m| matches!(m, Mark::Box { colour, .. } if *colour == IND_SURFACE)), "dark Purple Haze ground");
+        assert!(up.marks.iter().any(|m| matches!(m, Mark::Box { colour, .. } if *colour == IND_ACCENT_HOVER)), "violet accent bar");
+        assert!(up.marks.iter().any(|m| matches!(m, Mark::Trophy { colour, .. } if *colour == IND_ACCENT_HOVER)), "small trophy glyph");
+        let ink: Vec<Colour> = up.marks.iter().filter_map(|m| if let Mark::Words { how, .. } = m { Some(how.colour) } else { None }).collect();
+        assert_eq!(ink, vec![IND_BRASS, IND_INK], "violet heading + clear name/Gamerscore ink");
+        assert_eq!(up.text(), ["Achievement unlocked", "Like paradise · 5 G"]);
+        assert!(!up.text().iter().any(|t| t == &"INDICA" || t == &"Indica"), "no logo/extra labels");
+    }
+
+    #[test]
+    fn unlock_keeps_six_second_queue_and_fits_long_localized_names_and_small_viewports() {
+        assert_eq!(STAYS, Duration::from_secs(6));
+        let long_head = "Достижение получено";
+        let long_name = "Зарабатывать надо деньги, а не признание · 15 G";
+        let long = achievement_notice(long_head, long_name);
+        let mut waiting = VecDeque::from([long.clone(), achievement_notice("Erfolg freigeschaltet", "Die Wahrheit ist irgendwo da draußen · 15 G")]);
+        let (mut notices, t) = (Notices::default(), Instant::now());
+        assert!(notices.turn_with(&mut waiting, t));
+        assert_eq!(notices.until(), Some(t + Duration::from_secs(6)));
+        assert!(!notices.turn_with(&mut waiting, t + Duration::from_secs(5)));
+        assert!(notices.turn_with(&mut waiting, t + Duration::from_secs(6)));
+        assert_eq!(notices.page().unwrap().text()[0], "Erfolg freigeschaltet");
+        let page = unlock_page(&long);
+        assert!(page.size[0] <= 46.0 && page.text() == [long_head, long_name]);
+        for picture in [[2560u32, 1440u32], [1920, 1080], [1280, 720], [1024, 576]] {
+            let [fw, fh] = picture.map(|n| n as f32);
+            let em = (fh / 64.0).min(0.94 * fw / page.size[0]).min(0.94 * fh / page.size[1]).max(6.0);
+            let (size, texels) = crate::panels::paint::paint(&page, em).expect("unlock page paints at small viewport");
+            assert!(size[0] as f32 <= fw && size[1] as f32 <= fh, "fits {picture:?}: {size:?}");
+            assert_eq!(texels.len(), (size[0] * size[1]) as usize);
+            assert!(texels.iter().any(|&t| t >> 24 >= 240), "painted pixels present");
+        }
     }
 }

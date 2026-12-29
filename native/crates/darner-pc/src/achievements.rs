@@ -253,7 +253,7 @@ fn heard(file: &Path, number: u32, percent: u32) {
     if got {
         let name = text(&format!("achievements.{number:02}.name"));
         let line = text("achievements.unlocked.line").replace("{0}", &name).replace("{1}", &WORTH[number as usize - 1].to_string());
-        panels::notice(text("achievements.unlocked"), line);
+        panels::achievement_unlocked(text("achievements.unlocked"), line);
     }
 }
 
@@ -396,17 +396,24 @@ mod tests {
     fn preview_current_unlock_toast() {
         let Some(out) = std::env::var_os("TOAST_PREVIEW_OUT").map(PathBuf::from) else { return };
         std::fs::create_dir_all(&out).unwrap();
+        let lang = std::env::var("TOAST_PREVIEW_LANG").unwrap_or_else(|_| "en".into());
         // SAFETY: single filtered test process; set before first locale read.
-        unsafe { std::env::set_var("DARNER_LANGUAGE", "en") };
+        unsafe { std::env::set_var("DARNER_LANGUAGE", &lang) };
+        let number: u32 = std::env::var("TOAST_PREVIEW_ACHIEVEMENT").unwrap_or_else(|_| "1".into()).parse().unwrap();
+        let size_text = std::env::var("TOAST_PREVIEW_PICTURE").unwrap_or_else(|_| "2560x1440".into());
+        let (ws, hs) = size_text.split_once('x').unwrap();
+        let picture = [ws.parse::<u32>().unwrap(), hs.parse::<u32>().unwrap()];
+        let png_name = std::env::var("TOAST_PREVIEW_NAME").unwrap_or_else(|_| "achievement-unlock-toast-current-full-2560x1440.png".into());
+        let meta_name = std::env::var("TOAST_PREVIEW_META").unwrap_or_else(|_| "toast-current-metadata.json".into());
         let progress = std::env::temp_dir().join(format!("indica-toast-preview-{}-progress.txt", std::process::id()));
         let _ = std::fs::remove_file(&progress);
         *NOW.lock().unwrap_or_else(PoisonError::into_inner) = Some(Progress::default());
-        heard(&progress, 1, 100);
-        let picture = [2560u32, 1440u32];
+        heard(&progress, number, 100);
         let pane = crate::panels::preview_current_notice(picture).expect("current unlock toast paints");
+        assert!(pane.at[0] + pane.size[0] <= picture[0] && pane.at[1] + pane.size[1] <= picture[1], "toast fits picture");
         let head = text("achievements.unlocked");
-        let name = text("achievements.01.name");
-        let line = text("achievements.unlocked.line").replace("{0}", &name).replace("{1}", &WORTH[0].to_string());
+        let name = text(&format!("achievements.{number:02}.name"));
+        let line = text("achievements.unlocked.line").replace("{0}", &name).replace("{1}", &WORTH[number as usize - 1].to_string());
         let [w, h] = picture;
         let mut rows = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
         for y in 0..h {
@@ -423,9 +430,9 @@ mod tests {
                 rows.extend([r, g, b]);
             }
         }
-        write_png(&out.join("achievement-unlock-toast-current-full-2560x1440.png"), w, h, &rows);
-        let meta = format!("{{\n  \"fixture\": \"current unmodified Alpha 2 (lead 14772b4) synthetic first unlock toast\",\n  \"picture\": [2560, 1440],\n  \"pane_at\": [{}, {}],\n  \"pane_size\": [{}, {}],\n  \"head\": \"{}\",\n  \"line\": \"{}\",\n  \"synthetic_unlock\": \"achievement 1 -> 100% via achievements::heard\",\n  \"language\": \"en\",\n  \"background\": \"synthetic neutral grey 96,96,96\"\n}}\n", pane.at[0], pane.at[1], pane.size[0], pane.size[1], head, line);
-        std::fs::write(out.join("toast-current-metadata.json"), meta).unwrap();
+        write_png(&out.join(&png_name), w, h, &rows);
+        let meta = format!("{{\n  \"fixture\": \"isolated CPU fixture: synthetic first unlock through achievements::heard -> panels::achievement_unlocked -> notice/page/paint\",\n  \"picture\": [{}, {}],\n  \"pane_at\": [{}, {}],\n  \"pane_size\": [{}, {}],\n  \"head\": \"{}\",\n  \"line\": \"{}\",\n  \"synthetic_unlock\": \"achievement {} -> 100% via achievements::heard\",\n  \"language\": \"{}\",\n  \"background\": \"synthetic neutral grey 96,96,96\",\n  \"png\": \"{}\"\n}}\n", w, h, pane.at[0], pane.at[1], pane.size[0], pane.size[1], head, line, number, lang, png_name);
+        std::fs::write(out.join(&meta_name), meta).unwrap();
         assert!(progress.is_file(), "synthetic progress write occurred");
         let _ = std::fs::remove_file(&progress);
         let _ = std::fs::remove_file(progress.with_extension("tmp"));

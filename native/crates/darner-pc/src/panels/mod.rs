@@ -38,7 +38,7 @@ use crate::achievements::page::{self as awards_page, Go};
 use figures::Figures;
 use load::Load;
 use notice::Notices;
-pub(crate) use notice::{brief, lasting as lasting_notice, show as notice};
+pub(crate) use notice::{achievement as achievement_unlocked, brief, lasting as lasting_notice, show as notice};
 use page::Page;
 
 /// A panel as it lies over a picture.
