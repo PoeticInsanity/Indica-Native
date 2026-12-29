@@ -93,11 +93,9 @@ pub(crate) fn model() -> &'static str {
     GAME.get().map_or("", |game| game.model)
 }
 
-/// A window of the game's gets the game's own icon (none before there is a game).
+/// A window of the game's gets the embedded VI-only Indica game icon (no game-folder lookup).
 pub(crate) fn iconed(window: windows_sys::Win32::Foundation::HWND) {
-    if let Some(game) = GAME.get() {
-        icon::dress(window, &game.folder);
-    }
+    icon::dress(window);
 }
 
 /// Where the game's program is mapped.
