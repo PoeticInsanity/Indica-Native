@@ -45,26 +45,33 @@
 //! # Transport and lifecycle
 //!
 //! [`Transport`] isolates the IPC boundary. Production uses [`NamedPipeTransport`] (the local
-//! Discord `discord-ipc-0..9` named pipes, handshake op 0, `SET_ACTIVITY` op 1, clear op 2).
-//! All tests use a fake transport; no live pipe or network is touched in tests. Only a
-//! single in-process worker thread is spawned, only after valid opt-in; it warns once when
-//! Discord is unavailable, backs off with bounded retries, and stops/clears with bounded
-//! waits. `crate::start` starts it at game-session start; `crate::system::ending` clears it
-//! on a clean exit/session ending. [`enable`] and [`opt_out`] are the hooks the F10 row uses
-//! for runtime enable/disable (enable re-reads config and reuses the reset/re-enable-safe
-//! controller; opt_out clears/stops and remains re-enableable).
+//! Discord `discord-ipc-0..9` named pipes, handshake op 0, `SET_ACTIVITY` op 1 with a unique
+//! per-request string nonce, clear/close op 2). All tests use a fake transport and simulated
+//! frames; no live pipe or network is touched in tests. Only a single in-process worker thread
+//! is spawned, only after valid opt-in; it warns once when Discord is unavailable, backs off
+//! with bounded retries, and stops/clears with bounded waits. `crate::start` starts it at
+//! game-session start; `crate::system::ending` clears it on a clean exit/session ending.
+//! [`enable`] and [`opt_out`] are the hooks the F10 row uses for runtime enable/disable
+//! (enable re-reads config and reuses the reset/re-enable-safe controller; opt_out clears/stops
+//! and remains re-enableable).
 //!
 //! Responses are parsed as bounded structured JSON with opcode and command/nonce checks;
-//! substring matching is never used. A handshake/connect timeout is a failure. A
-//! `SET_ACTIVITY` response timeout is explicitly *pending*, never success: the connection
-//! stays up, late ACK/ERROR frames are processed, and a retry is scheduled on the backoff
-//! cadence if still enabled.
+//! substring matching is never used. Each `SET_ACTIVITY` attempt carries a fresh nonce;
+//! matching ACK/ERROR replies are correlated by that nonce, stale/wrong-nonce replies are
+//! ignored, and a missing or mismatched nonce is treated as an error. Diagnostics are bounded
+//! stage/kind/numeric-code records without remote message content. A handshake/connect timeout
+//! is a failure. A `SET_ACTIVITY` response timeout is explicitly *pending*, never success:
+//! the connection stays up, late matching ACK/ERROR frames are processed, and a retry with a
+//! fresh nonce is scheduled on the backoff cadence if still enabled. Clean stop/opt-out sends
+//! one op-2 CLOSE frame (`{}`, no reply/nonce) then closes the pipe, matching the Classic
+//! protocol path; it is sent only when connected after an activity was attempted.
 
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -113,7 +120,6 @@ const MAX_FRAME_BYTES: usize = 64 * 1024;
 const MAX_PIPE_BUFFER_BYTES: usize = MAX_FRAME_BYTES + 8 + 4096;
 const MAX_JSON_DEPTH: usize = 24;
 const MAX_POLL_EVENTS_PER_TICK: usize = 8;
-const HANDLER_LABEL_CHARS: usize = 64;
 const ERROR_MESSAGE_CHARS: usize = 160;
 const HANDSHAKE_WAIT: Duration = Duration::from_millis(500);
 const RESPONSE_WAIT: Duration = Duration::from_millis(120);
@@ -266,10 +272,37 @@ pub fn in_game_activity_json(start_unix: u64) -> String {
     format!("{{\"details\":\"In game\",\"timestamps\":{{\"start\":{start_unix}}}}}")
 }
 
-/// The complete op-1 `SET_ACTIVITY` body, with deterministic key order and no nonce.
-pub fn set_activity_json(pid: u32, start_unix: u64) -> String {
+fn json_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            ch if ch.is_control() => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out
+}
+
+static NEXT_NONCE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+/// A fresh local correlation string for one `SET_ACTIVITY` request. The Classic launcher
+/// used a new GUID per request; this is an opaque bounded string unique within this process
+/// (process id + nanosecond time + monotonic sequence), never logged or sent as activity data.
+fn next_activity_nonce() -> String {
+    let sequence = NEXT_NONCE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    format!("indica-{:x}-{:x}-{:x}", std::process::id(), nanos, sequence)
+}
+
+/// The complete op-1 `SET_ACTIVITY` body: deterministic key order with the request's
+/// correlation nonce ahead of `args`. The activity payload itself remains only `details` and
+/// elapsed `timestamps.start`.
+pub fn set_activity_json(pid: u32, start_unix: u64, nonce: &str) -> String {
     let activity = in_game_activity_json(start_unix);
-    format!("{{\"cmd\":\"SET_ACTIVITY\",\"args\":{{\"pid\":{pid},\"activity\":{activity}}}}}")
+    let nonce = json_escape(nonce);
+    format!("{{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"{nonce}\",\"args\":{{\"pid\":{pid},\"activity\":{activity}}}}}")
 }
 
 /// Discord IPC frame: little-endian `u32` opcode, little-endian `u32` byte length, UTF-8 body.
@@ -562,12 +595,9 @@ fn parse_json(text: &str) -> Result<Json, ()> {
     JsonParser::parse(text)
 }
 
-fn bounded_label(text: &str) -> String {
-    text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(HANDLER_LABEL_CHARS).collect()
-}
-
-/// Sanitizes untrusted Discord error text: control characters become spaces, long ASCII
-/// digit runs (Discord/app IDs) are redacted, and output is bounded.
+/// Sanitizes untrusted Discord error text kept only in the transport reply type: control
+/// characters become spaces, long ASCII digit runs (Discord/app IDs) are redacted, and output
+/// is bounded. It is never copied into worker diagnostics or logs.
 fn safe_message(text: &str) -> String {
     let cleaned: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let mut out = String::new();
@@ -608,7 +638,7 @@ fn optional_string_field(json: &Json, key: &str) -> Result<Option<String>, Prese
     match json.field(key) {
         None | Some(Json::Null) => Ok(None),
         Some(Json::String(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(PresenceFailure::protocol(format!("Discord IPC field `{key}` is not a string or null"))),
+        Some(_) => Err(PresenceFailure::protocol(FailureStage::Protocol, "Discord IPC field has an unexpected type")),
     }
 }
 
@@ -645,13 +675,13 @@ enum ServerFrame {
 
 fn parse_server_frame(opcode: u32, body: &str) -> Result<ServerFrame, PresenceFailure> {
     if body.len() > MAX_FRAME_BYTES {
-        return Err(PresenceFailure::protocol("Discord IPC frame too long"));
+        return Err(PresenceFailure::protocol(FailureStage::Protocol, "Discord IPC frame too long"));
     }
     match opcode {
         1 => {
-            let json = parse_json(body).map_err(|()| PresenceFailure::protocol("malformed JSON in Discord IPC frame"))?;
+            let json = parse_json(body).map_err(|()| PresenceFailure::protocol(FailureStage::Protocol, "malformed JSON in Discord IPC frame"))?;
             if !matches!(json, Json::Object(_)) {
-                return Err(PresenceFailure::protocol("Discord IPC frame JSON is not an object"));
+                return Err(PresenceFailure::protocol(FailureStage::Protocol, "Discord IPC frame JSON is not an object"));
             }
             let cmd = optional_string_field(&json, "cmd")?;
             let evt = optional_string_field(&json, "evt")?;
@@ -664,14 +694,14 @@ fn parse_server_frame(opcode: u32, body: &str) -> Result<ServerFrame, PresenceFa
             }
         }
         2 => {
-            let json = parse_json(body).map_err(|()| PresenceFailure::protocol("malformed JSON in Discord CLOSE frame"))?;
+            let json = parse_json(body).map_err(|()| PresenceFailure::protocol(FailureStage::Protocol, "malformed JSON in Discord CLOSE frame"))?;
             if !matches!(json, Json::Object(_)) {
-                return Err(PresenceFailure::protocol("Discord CLOSE frame JSON is not an object"));
+                return Err(PresenceFailure::protocol(FailureStage::Protocol, "Discord CLOSE frame JSON is not an object"));
             }
             let (code, message) = extract_close_fields(&json);
             Ok(ServerFrame::Close { code, message })
         }
-        other => Err(PresenceFailure::mismatched(format!("unexpected Discord IPC opcode {other}"))),
+        _ => Err(PresenceFailure::mismatched(FailureStage::Protocol, "unexpected Discord IPC opcode")),
     }
 }
 
@@ -691,61 +721,69 @@ enum FailureKind {
     Mismatched,
 }
 
-/// Bounded, sanitized record of the most recent protocol/transport failure. Stored in the
-/// worker status; logged with sanitized text and without app IDs or raw frames.
+/// Bounded diagnostic record of the most recent protocol/transport failure. Stored in the
+/// worker status and logged with only a kind, a local stage, an optional numeric Discord error
+/// code, and a generic local detail. Remote message text, command/nonce echoes, app IDs and
+/// raw frames are never copied into this record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PresenceFailure {
     kind: FailureKind,
-    cmd: Option<String>,
-    nonce: Option<String>,
+    stage: FailureStage,
     code: Option<i64>,
-    message: Option<String>,
+    detail: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureStage {
+    Protocol,
+    Connect,
+    Handshake,
+    Activity,
+    Poll,
+    Clear,
+}
+
+impl FailureStage {
+    fn as_str(self) -> &'static str {
+        match self {
+            FailureStage::Protocol => "protocol",
+            FailureStage::Connect => "connect",
+            FailureStage::Handshake => "handshake",
+            FailureStage::Activity => "activity",
+            FailureStage::Poll => "poll",
+            FailureStage::Clear => "clear",
+        }
+    }
 }
 
 impl PresenceFailure {
-    fn protocol(message: impl Into<String>) -> Self {
-        Self { kind: FailureKind::Protocol, cmd: None, nonce: None, code: None, message: Some(safe_message(&message.into())) }
+    fn protocol(stage: FailureStage, detail: &'static str) -> Self {
+        Self { kind: FailureKind::Protocol, stage, code: None, detail: Some(detail) }
     }
 
-    fn mismatched(message: impl Into<String>) -> Self {
-        Self { kind: FailureKind::Mismatched, cmd: None, nonce: None, code: None, message: Some(safe_message(&message.into())) }
+    fn mismatched(stage: FailureStage, detail: &'static str) -> Self {
+        Self { kind: FailureKind::Mismatched, stage, code: None, detail: Some(detail) }
     }
 
-    fn mismatched_response(context: &str, cmd: Option<String>, nonce: Option<String>, code: Option<i64>, remote_message: Option<String>) -> Self {
-        let remote = remote_message.map(|text| format!("; remote: {}", safe_message(&text))).unwrap_or_default();
-        let detail = format!("{context} (cmd={:?}, nonce_present={}){remote}", cmd.as_deref().map(bounded_label), nonce.is_some());
-        Self {
-            kind: FailureKind::Mismatched,
-            cmd: cmd.map(|text| bounded_label(&text)),
-            nonce: nonce.map(|text| bounded_label(&text)),
-            code,
-            message: Some(safe_message(&detail)),
+    fn from_remote(stage: FailureStage, remote: RemoteError) -> Self {
+        Self { kind: FailureKind::Rejected, stage, code: remote.code, detail: None }
+    }
+
+    fn from_io(stage: FailureStage, error: &io::Error) -> Self {
+        if let Some(inner) = error.get_ref().and_then(|inner| inner.downcast_ref::<Self>()) {
+            return inner.clone();
         }
-    }
-
-    fn from_remote(remote: RemoteError) -> Self {
-        Self {
-            kind: FailureKind::Rejected,
-            cmd: remote.cmd.map(|text| bounded_label(&text)),
-            nonce: remote.nonce.map(|text| bounded_label(&text)),
-            code: remote.code,
-            message: remote.message.map(|text| safe_message(&text)),
-        }
-    }
-
-    fn from_io(context: &str, error: &io::Error) -> Self {
-        let kind = match error.kind() {
-            io::ErrorKind::TimedOut => FailureKind::Timeout,
-            io::ErrorKind::InvalidData => FailureKind::Protocol,
-            io::ErrorKind::PermissionDenied => FailureKind::Rejected,
+        let (kind, detail) = match error.kind() {
+            io::ErrorKind::TimedOut => (FailureKind::Timeout, "transport timed out"),
+            io::ErrorKind::InvalidData => (FailureKind::Protocol, "invalid transport data"),
             io::ErrorKind::ConnectionAborted
             | io::ErrorKind::BrokenPipe
             | io::ErrorKind::UnexpectedEof
             | io::ErrorKind::NotConnected
-            | io::ErrorKind::ConnectionReset => FailureKind::Closed,
-            _ => FailureKind::Io,
+            | io::ErrorKind::ConnectionReset => (FailureKind::Closed, "transport closed"),
+            _ => (FailureKind::Io, "transport unavailable"),
         };
-        Self { kind, cmd: None, nonce: None, code: None, message: Some(safe_message(&format!("{context}: {error}"))) }
+        Self { kind, stage, code: None, detail: Some(detail) }
     }
 }
 
@@ -759,15 +797,12 @@ impl fmt::Display for PresenceFailure {
             FailureKind::Closed => "closed",
             FailureKind::Mismatched => "mismatched",
         };
-        write!(f, "{kind}")?;
-        if let Some(cmd) = &self.cmd {
-            write!(f, " cmd={cmd}")?;
-        }
+        write!(f, "{kind} stage={}", self.stage.as_str())?;
         if let Some(code) = self.code {
             write!(f, " code={code}")?;
         }
-        if let Some(message) = &self.message {
-            write!(f, ": {message}")?;
+        if let Some(detail) = self.detail {
+            write!(f, ": {detail}")?;
         }
         Ok(())
     }
@@ -790,81 +825,102 @@ fn cmd_matches(cmd: Option<&str>, expected: &str) -> bool {
     cmd.is_none_or(|text| text.eq_ignore_ascii_case(expected))
 }
 
-fn nonce_matches(nonce: Option<&str>, expected: Option<&str>) -> bool {
-    match (nonce, expected) {
-        (None, None) => true,
-        (Some(actual), Some(expected)) => actual == expected,
-        _ => false,
-    }
-}
-
 /// Validates a response received before READY. A handshake timeout/ERROR/CLOSE or any
 /// non-READY frame is an error; READY must not carry a nonce and its `cmd`, when present,
 /// must be `DISPATCH`.
 fn classify_handshake(frame: ServerFrame) -> Result<(), PresenceFailure> {
     match frame {
         ServerFrame::Ready { cmd, nonce } => {
-            if cmd_matches(cmd.as_deref(), "DISPATCH") && nonce_matches(nonce.as_deref(), None) {
+            if cmd_matches(cmd.as_deref(), "DISPATCH") && nonce.is_none() {
                 Ok(())
             } else {
-                Err(PresenceFailure::mismatched_response("READY did not match the handshake", cmd, nonce, None, None))
+                Err(PresenceFailure::mismatched(FailureStage::Handshake, "READY did not match the handshake"))
             }
         }
         ServerFrame::Rejected { cmd, nonce, code, message } => {
-            Err(PresenceFailure { kind: FailureKind::Rejected, cmd: cmd.map(|text| bounded_label(&text)), nonce: nonce.map(|text| bounded_label(&text)), code, message })
+            Err(PresenceFailure::from_remote(FailureStage::Handshake, RemoteError { code, message, cmd, nonce }))
         }
-        ServerFrame::Close { code, message } => Err(PresenceFailure { kind: FailureKind::Closed, cmd: None, nonce: None, code, message }),
-        ServerFrame::Frame { evt, cmd, nonce } => {
-            let context = match evt.as_deref() {
-                Some(event) => format!("unexpected event `{}` before READY", safe_message(event)),
-                None => "unexpected frame before READY".to_owned(),
-            };
-            Err(PresenceFailure::mismatched_response(&context, cmd, nonce, None, None))
-        }
+        ServerFrame::Close { code, .. } => Err(PresenceFailure {
+            kind: FailureKind::Closed,
+            stage: FailureStage::Handshake,
+            code,
+            detail: Some("connection closed during handshake"),
+        }),
+        ServerFrame::Frame { evt, .. } => Err(PresenceFailure::mismatched(
+            FailureStage::Handshake,
+            if evt.is_some() { "unexpected event before READY" } else { "unexpected frame before READY" },
+        )),
     }
 }
 
-/// Result of classifying an incoming frame after the handshake.
+/// Result of classifying an incoming frame after the handshake. `Ignored` means a well-formed
+/// activity reply whose nonce belongs to a stale or unrelated request; it must not resolve or
+/// fail the current request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ActivityResponse {
     Acked,
     Rejected(RemoteError),
+    Ignored,
 }
 
-/// Validates a response to our op-1 `SET_ACTIVITY` command. A success ack has `evt` null
-/// or absent, no nonce, and `cmd` absent or `SET_ACTIVITY`; an ERROR frame must match the
-/// same command/no-nonce expectations to be treated as a rejection of this activity.
-/// Anything malformed, mismatched, or an unexpected event fails the connection safely.
-fn classify_activity(frame: ServerFrame) -> Result<ActivityResponse, PresenceFailure> {
+fn activity_nonce_matches(
+    nonce: Option<&str>,
+    expected: Option<&str>,
+    missing_detail: &'static str,
+) -> Result<bool, PresenceFailure> {
+    match nonce {
+        None => Err(PresenceFailure::mismatched(FailureStage::Activity, missing_detail)),
+        Some(actual) => Ok(expected.is_some_and(|expected| actual == expected)),
+    }
+}
+
+/// Validates a reply to our op-1 `SET_ACTIVITY` command against the nonce of the request it is
+/// supposed to answer. A success ACK has `evt` null/absent and a matching nonce; an ERROR needs
+/// the same matching nonce and command rules to be treated as a rejection of this activity.
+/// A missing nonce is an error; a valid reply for a different/stale nonce is ignored; malformed
+/// frames or unexpected events fail the connection safely.
+fn classify_activity(frame: ServerFrame, expected_nonce: Option<&str>) -> Result<ActivityResponse, PresenceFailure> {
     match frame {
         ServerFrame::Frame { evt: None, cmd, nonce } => {
-            if cmd_matches(cmd.as_deref(), "SET_ACTIVITY") && nonce_matches(nonce.as_deref(), None) {
+            if !activity_nonce_matches(nonce.as_deref(), expected_nonce, "SET_ACTIVITY response is missing nonce")? {
+                return Ok(ActivityResponse::Ignored);
+            }
+            if cmd_matches(cmd.as_deref(), "SET_ACTIVITY") {
                 Ok(ActivityResponse::Acked)
             } else {
-                Err(PresenceFailure::mismatched_response("SET_ACTIVITY response mismatch", cmd, nonce, None, None))
+                Err(PresenceFailure::mismatched(FailureStage::Activity, "SET_ACTIVITY response command mismatch"))
             }
         }
-        ServerFrame::Frame { evt: Some(evt), cmd, nonce } => {
-            let context = format!("unexpected event `{}` for SET_ACTIVITY", safe_message(&evt));
-            Err(PresenceFailure::mismatched_response(&context, cmd, nonce, None, None))
+        ServerFrame::Frame { evt: Some(_), .. } => {
+            Err(PresenceFailure::mismatched(FailureStage::Activity, "unexpected event for SET_ACTIVITY"))
         }
         ServerFrame::Rejected { cmd, nonce, code, message } => {
-            if cmd_matches(cmd.as_deref(), "SET_ACTIVITY") && nonce_matches(nonce.as_deref(), None) {
+            if !activity_nonce_matches(nonce.as_deref(), expected_nonce, "ERROR response is missing nonce")? {
+                return Ok(ActivityResponse::Ignored);
+            }
+            if cmd_matches(cmd.as_deref(), "SET_ACTIVITY") {
                 Ok(ActivityResponse::Rejected(RemoteError { code, message, cmd, nonce }))
             } else {
-                Err(PresenceFailure::mismatched_response("ERROR response mismatch", cmd, nonce, code, message))
+                Err(PresenceFailure::mismatched(FailureStage::Activity, "ERROR response command mismatch"))
             }
         }
-        ServerFrame::Ready { cmd, nonce } => {
-            Err(PresenceFailure::mismatched_response("unexpected READY after handshake", cmd, nonce, None, None))
+        ServerFrame::Ready { .. } => {
+            Err(PresenceFailure::mismatched(FailureStage::Activity, "unexpected READY after handshake"))
         }
-        ServerFrame::Close { code, message } => Err(PresenceFailure { kind: FailureKind::Closed, cmd: None, nonce: None, code, message }),
+        ServerFrame::Close { code, .. } => Err(PresenceFailure {
+            kind: FailureKind::Closed,
+            stage: FailureStage::Activity,
+            code,
+            detail: Some("connection closed"),
+        }),
     }
 }
 
 // ---- Transport boundary ------------------------------------------------------------------------------------
 
 /// Bounded error detail reported by Discord (or a fake transport) for a rejected activity.
+/// Only `code` (and the local stage) is copied into worker diagnostics/logs; remote message,
+/// command and nonce text stay on this transport reply value and are never logged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteError {
     pub code: Option<i64>,
@@ -897,13 +953,16 @@ pub trait Transport: Send + 'static {
     /// Connect and complete the op-0 handshake with `app_id`; returns only after a validated
     /// READY. Timeouts, ERROR/CLOSE and malformed/mismatched frames are errors.
     fn connect(&mut self, app_id: &str) -> io::Result<()>;
-    /// Write the complete op-1 `SET_ACTIVITY` JSON body built from the session's fixed start
-    /// and wait a bounded time for a matching response. Never treats silence as success.
-    fn send_activity(&mut self, activity_command_json: &str) -> io::Result<SendActivityResult>;
-    /// Non-blocking drain of one validated late response; `Ok(None)` when none is ready,
-    /// `Err` on EOF/protocol/mismatch/malformed/oversized frames.
-    fn poll_event(&mut self) -> io::Result<Option<TransportEvent>>;
-    /// Send the op-2 clear frame (`{}`) once; used on clean exit and opt-out.
+    /// Write the complete op-1 `SET_ACTIVITY` JSON body (containing `nonce`) built from the
+    /// session's fixed start and wait a bounded time for a matching response. Replies for other
+    /// nonces are ignored; silence is never success.
+    fn send_activity(&mut self, activity_command_json: &str, nonce: &str) -> io::Result<SendActivityResult>;
+    /// Non-blocking drain of one validated late response matching `awaiting_nonce` (or any
+    /// stale reply is ignored when none is expected); `Ok(None)` when none is ready, `Err` on
+    /// EOF/protocol/mismatch/malformed/oversized frames.
+    fn poll_event(&mut self, awaiting_nonce: Option<&str>) -> io::Result<Option<TransportEvent>>;
+    /// Send the op-2 CLOSE frame (`{}`) once; used on clean exit and opt-out. Opcode 2 is a
+    /// connection teardown, not a request/reply command, so it has no nonce or reply wait.
     fn clear(&mut self) -> io::Result<()>;
     /// Close the local connection if any (idempotent).
     fn close(&mut self);
@@ -955,6 +1014,27 @@ impl DiscordPipe {
     }
 }
 
+/// Drains already-buffered op-1 activity replies until one matching `expected_nonce` is found
+/// or no complete frame remains. Stale/wrong-nonce replies are discarded without resolving or
+/// failing the current request; a missing nonce or malformed/unsupported frame returns an error.
+fn take_activity_response(
+    buffer: &mut Vec<u8>,
+    expected_nonce: Option<&str>,
+) -> Result<Option<ActivityResponse>, PresenceFailure> {
+    loop {
+        let (opcode, body) = match take_frame(buffer) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => return Ok(None),
+            Err(error) => return Err(PresenceFailure::from_io(FailureStage::Activity, &error)),
+        };
+        let frame = parse_server_frame(opcode, &body)?;
+        match classify_activity(frame, expected_nonce)? {
+            ActivityResponse::Ignored => continue,
+            response => return Ok(Some(response)),
+        }
+    }
+}
+
 /// Production transport: local Discord named pipes (`\\.\pipe\discord-ipc-0` .. `-9`).
 /// Constructing it does no I/O; all calls happen on the single presence worker thread and
 /// every wait is bounded (handshake 500 ms, activity response 120 ms, poll non-blocking).
@@ -977,7 +1057,12 @@ impl NamedPipeTransport {
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "Discord presence handshake timed out"));
+                return Err(failure_to_io(PresenceFailure {
+                    kind: FailureKind::Timeout,
+                    stage: FailureStage::Handshake,
+                    code: None,
+                    detail: Some("handshake timed out"),
+                }));
             }
             if pipe.pump()? == 0 {
                 std::thread::sleep(Duration::from_millis(5));
@@ -1018,23 +1103,23 @@ impl Transport for NamedPipeTransport {
         Ok(())
     }
 
-    fn send_activity(&mut self, activity_command_json: &str) -> io::Result<SendActivityResult> {
+    fn send_activity(&mut self, activity_command_json: &str, nonce: &str) -> io::Result<SendActivityResult> {
         let Some(pipe) = self.pipe.as_mut() else {
             return Err(io::Error::new(io::ErrorKind::NotConnected, "Discord IPC is not connected"));
         };
         pipe.write_frame(1, activity_command_json)?;
         let deadline = Instant::now() + RESPONSE_WAIT;
         loop {
-            while let Some((opcode, body)) = pipe.next_frame()? {
-                let frame = parse_server_frame(opcode, &body).map_err(failure_to_io)?;
-                match classify_activity(frame).map_err(failure_to_io)? {
-                    ActivityResponse::Acked => return Ok(SendActivityResult::Acked),
-                    ActivityResponse::Rejected(remote) => return Ok(SendActivityResult::Rejected(remote)),
-                }
+            if let Some(response) = take_activity_response(&mut pipe.buffer, Some(nonce)).map_err(failure_to_io)? {
+                return Ok(match response {
+                    ActivityResponse::Acked => SendActivityResult::Acked,
+                    ActivityResponse::Rejected(remote) => SendActivityResult::Rejected(remote),
+                    ActivityResponse::Ignored => unreachable!("stale replies are skipped before returning"),
+                });
             }
             if Instant::now() >= deadline {
                 // Explicitly pending/unknown, never a success ack. Keep the connection open
-                // so a late ACK/ERROR can be observed through poll_event.
+                // so a late matching ACK/ERROR can be observed through poll_event.
                 return Ok(SendActivityResult::Pending);
             }
             if pipe.pump()? == 0 {
@@ -1043,16 +1128,21 @@ impl Transport for NamedPipeTransport {
         }
     }
 
-    fn poll_event(&mut self) -> io::Result<Option<TransportEvent>> {
+    fn poll_event(&mut self, awaiting_nonce: Option<&str>) -> io::Result<Option<TransportEvent>> {
         let Some(pipe) = self.pipe.as_mut() else {
             return Err(io::Error::new(io::ErrorKind::NotConnected, "Discord IPC is not connected"));
         };
-        pipe.pump()?;
-        let Some((opcode, body)) = pipe.next_frame()? else { return Ok(None) };
-        let frame = parse_server_frame(opcode, &body).map_err(failure_to_io)?;
-        match classify_activity(frame).map_err(failure_to_io)? {
-            ActivityResponse::Acked => Ok(Some(TransportEvent::Acked)),
-            ActivityResponse::Rejected(remote) => Ok(Some(TransportEvent::Rejected(remote))),
+        loop {
+            if let Some(response) = take_activity_response(&mut pipe.buffer, awaiting_nonce).map_err(failure_to_io)? {
+                return Ok(Some(match response {
+                    ActivityResponse::Acked => TransportEvent::Acked,
+                    ActivityResponse::Rejected(remote) => TransportEvent::Rejected(remote),
+                    ActivityResponse::Ignored => unreachable!("stale replies are skipped before returning"),
+                }));
+            }
+            if pipe.pump()? == 0 {
+                return Ok(None);
+            }
         }
     }
 
@@ -1153,9 +1243,10 @@ fn note_failure(shared: &Shared, warned: &mut bool, failure: PresenceFailure) {
     shared.update_status(|status| status.last_error = Some(failure.clone()));
     if !*warned {
         *warned = true;
-        tracing::warn!("discord presence: Discord is not available; the game continues without presence");
+        tracing::warn!("discord presence: {failure}; the game continues without presence");
+    } else {
+        tracing::debug!("discord presence: {failure}");
     }
-    tracing::debug!("discord presence: {failure}");
 }
 
 fn announce_acked(shared: &Shared, announced: &mut bool, backoff: &mut Duration, timing: &Timing) {
@@ -1179,10 +1270,11 @@ fn run_worker(
     timing: Timing,
     done: mpsc::Sender<()>,
 ) {
-    // Built once: reconnects, pending retries and health refreshes never reset the timer.
-    let command = set_activity_json(pid, started_unix);
+    // The elapsed timer is fixed for the session; a fresh correlation nonce is generated for
+    // every SET_ACTIVITY attempt (including retries and reconnects).
     let mut connected = false;
     let mut activity = ActivityPhase::None;
+    let mut awaiting_nonce: Option<String> = None;
     let mut next_connect = Instant::now();
     let mut next_retry: Option<Instant> = None;
     let mut backoff = timing.retry_initial;
@@ -1193,7 +1285,7 @@ fn run_worker(
         if let Some(clear) = shared.stop_requested() {
             if clear && connected && activity != ActivityPhase::None {
                 if let Err(error) = transport.clear() {
-                    let failure = PresenceFailure::from_io("clear", &error);
+                    let failure = PresenceFailure::from_io(FailureStage::Clear, &error);
                     shared.update_status(|status| status.last_error = Some(failure.clone()));
                     tracing::debug!("discord presence: clear on stop failed: {failure}");
                 }
@@ -1218,6 +1310,7 @@ fn run_worker(
                 Ok(()) => {
                     connected = true;
                     activity = ActivityPhase::None;
+                    awaiting_nonce = None;
                     next_retry = None;
                     shared.update_status(|status| {
                         status.connected = true;
@@ -1228,7 +1321,7 @@ fn run_worker(
                 }
                 Err(error) => {
                     transport.close();
-                    let failure = PresenceFailure::from_io("connect", &error);
+                    let failure = PresenceFailure::from_io(FailureStage::Connect, &error);
                     note_failure(&shared, &mut warned, failure);
                     next_connect = Instant::now() + advance_backoff(&mut backoff, &timing);
                     continue;
@@ -1238,27 +1331,29 @@ fn run_worker(
 
         let mut disconnected = false;
         for _ in 0..MAX_POLL_EVENTS_PER_TICK {
-            match transport.poll_event() {
+            match transport.poll_event(awaiting_nonce.as_deref()) {
                 Ok(Some(TransportEvent::Acked)) => {
                     if activity != ActivityPhase::Acked {
                         activity = ActivityPhase::Acked;
+                        awaiting_nonce = None;
                         next_retry = None;
                         announce_acked(&shared, &mut announced, &mut backoff, &timing);
-                        tracing::debug!("discord presence: late or refresh ACK received");
+                        tracing::debug!("discord presence: late matching ACK received");
                     }
                 }
                 Ok(Some(TransportEvent::Rejected(remote))) => {
-                    let failure = PresenceFailure::from_remote(remote);
+                    let failure = PresenceFailure::from_remote(FailureStage::Activity, remote);
                     activity = ActivityPhase::Rejected;
+                    awaiting_nonce = None;
                     let delay = advance_backoff(&mut backoff, &timing);
                     next_retry = Some(Instant::now() + delay);
                     shared.update_status(|status| status.activity = ActivityPhase::Rejected);
                     note_failure(&shared, &mut warned, failure);
-                    tracing::debug!("discord presence: late ERROR received; retry scheduled in {} ms", delay.as_millis());
+                    tracing::debug!("discord presence: late matching ERROR received; retry scheduled in {} ms", delay.as_millis());
                 }
                 Ok(None) => break,
                 Err(error) => {
-                    let failure = PresenceFailure::from_io("poll", &error);
+                    let failure = PresenceFailure::from_io(FailureStage::Poll, &error);
                     note_failure(&shared, &mut warned, failure);
                     disconnected = true;
                     break;
@@ -1269,6 +1364,7 @@ fn run_worker(
             transport.close();
             connected = false;
             activity = ActivityPhase::None;
+            awaiting_nonce = None;
             next_retry = None;
             next_connect = Instant::now() + advance_backoff(&mut backoff, &timing);
             shared.update_status(|status| {
@@ -1281,24 +1377,30 @@ fn run_worker(
         let now = Instant::now();
         let should_send = activity == ActivityPhase::None || (activity != ActivityPhase::Acked && next_retry.is_some_and(|at| now >= at));
         if should_send {
+            let nonce = next_activity_nonce();
+            let command = set_activity_json(pid, started_unix, &nonce);
             shared.update_status(|status| status.send_attempts += 1);
-            match transport.send_activity(&command) {
+            match transport.send_activity(&command, &nonce) {
                 Ok(SendActivityResult::Acked) => {
                     activity = ActivityPhase::Acked;
+                    awaiting_nonce = None;
                     next_retry = None;
                     announce_acked(&shared, &mut announced, &mut backoff, &timing);
                 }
                 Ok(SendActivityResult::Pending) => {
                     activity = ActivityPhase::Pending;
+                    awaiting_nonce = Some(nonce);
                     let delay = advance_backoff(&mut backoff, &timing);
                     next_retry = Some(Instant::now() + delay);
                     shared.update_status(|status| status.activity = ActivityPhase::Pending);
-                    // Explicitly unknown: no ACK was received, so the timer is not reset and a retry is scheduled.
+                    // Explicitly unknown: no matching ACK was received, so the timer is not reset
+                    // and a fresh-nonce retry is scheduled.
                     tracing::debug!("discord presence: activity response pending; retry scheduled in {} ms", delay.as_millis());
                 }
                 Ok(SendActivityResult::Rejected(remote)) => {
-                    let failure = PresenceFailure::from_remote(remote);
+                    let failure = PresenceFailure::from_remote(FailureStage::Activity, remote);
                     activity = ActivityPhase::Rejected;
+                    awaiting_nonce = None;
                     let delay = advance_backoff(&mut backoff, &timing);
                     next_retry = Some(Instant::now() + delay);
                     shared.update_status(|status| status.activity = ActivityPhase::Rejected);
@@ -1306,11 +1408,12 @@ fn run_worker(
                     tracing::debug!("discord presence: activity rejected; retry scheduled in {} ms", delay.as_millis());
                 }
                 Err(error) => {
-                    let failure = PresenceFailure::from_io("activity", &error);
+                    let failure = PresenceFailure::from_io(FailureStage::Activity, &error);
                     note_failure(&shared, &mut warned, failure);
                     transport.close();
                     connected = false;
                     activity = ActivityPhase::None;
+                    awaiting_nonce = None;
                     next_retry = None;
                     next_connect = Instant::now() + advance_backoff(&mut backoff, &timing);
                     shared.update_status(|status| {
@@ -1662,7 +1765,7 @@ pub(crate) mod test_support {
             Ok(())
         }
 
-        fn send_activity(&mut self, activity_command_json: &str) -> io::Result<SendActivityResult> {
+        fn send_activity(&mut self, activity_command_json: &str, _nonce: &str) -> io::Result<SendActivityResult> {
             let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
             if !log.online {
                 return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"));
@@ -1671,7 +1774,7 @@ pub(crate) mod test_support {
             Ok(SendActivityResult::Acked)
         }
 
-        fn poll_event(&mut self) -> io::Result<Option<TransportEvent>> {
+        fn poll_event(&mut self, _awaiting_nonce: Option<&str>) -> io::Result<Option<TransportEvent>> {
             let log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
             if log.online { Ok(None) } else { Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed")) }
         }
@@ -1695,10 +1798,10 @@ pub(crate) mod test_support {
         fn connect(&mut self, _app_id: &str) -> io::Result<()> {
             Err(io::Error::new(io::ErrorKind::NotFound, "test transport disabled"))
         }
-        fn send_activity(&mut self, _activity_command_json: &str) -> io::Result<SendActivityResult> {
+        fn send_activity(&mut self, _activity_command_json: &str, _nonce: &str) -> io::Result<SendActivityResult> {
             Err(io::Error::new(io::ErrorKind::NotConnected, "test transport disabled"))
         }
-        fn poll_event(&mut self) -> io::Result<Option<TransportEvent>> {
+        fn poll_event(&mut self, _awaiting_nonce: Option<&str>) -> io::Result<Option<TransportEvent>> {
             Ok(None)
         }
         fn clear(&mut self) -> io::Result<()> {
@@ -1771,6 +1874,7 @@ mod tests {
         Ack,
         Pending,
         Rejected(RemoteError),
+        MissingNonceReply,
     }
 
     #[derive(Default)]
@@ -1783,7 +1887,8 @@ mod tests {
         connect_failures_left: u32,
         connect_error_kind: Option<io::ErrorKind>,
         send_behaviors: VecDeque<FakeSendBehavior>,
-        events: VecDeque<TransportEvent>,
+        frames: VecDeque<(u32, String)>,
+        ignored_replies: usize,
         poll_failures_left: u32,
         poll_error_kind: Option<io::ErrorKind>,
         clear_failures_left: u32,
@@ -1826,13 +1931,18 @@ mod tests {
             Ok(())
         }
 
-        fn send_activity(&mut self, activity_command_json: &str) -> io::Result<SendActivityResult> {
+        fn send_activity(&mut self, activity_command_json: &str, nonce: &str) -> io::Result<SendActivityResult> {
             let (lock, wake) = &*self.log;
             let mut log = lock.lock().unwrap();
             if !log.online {
                 wake.notify_all();
                 return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"));
             }
+            assert_eq!(
+                activity_nonce(activity_command_json).as_deref(),
+                Some(nonce),
+                "transport send_activity must receive the nonce embedded in the request"
+            );
             log.activities.push(activity_command_json.to_owned());
             let behavior = log.send_behaviors.pop_front().unwrap_or(FakeSendBehavior::Ack);
             wake.notify_all();
@@ -1840,10 +1950,18 @@ mod tests {
                 FakeSendBehavior::Ack => SendActivityResult::Acked,
                 FakeSendBehavior::Pending => SendActivityResult::Pending,
                 FakeSendBehavior::Rejected(error) => SendActivityResult::Rejected(error),
+                FakeSendBehavior::MissingNonceReply => {
+                    let frame = parse_server_frame(1, r#"{"cmd":"SET_ACTIVITY","evt":null,"nonce":null}"#)
+                        .expect("static missing-nonce reply frame parses");
+                    match classify_activity(frame, Some(nonce)) {
+                        Ok(_) => panic!("a missing-nonce reply must never resolve the current request"),
+                        Err(failure) => return Err(failure_to_io(failure)),
+                    }
+                }
             })
         }
 
-        fn poll_event(&mut self) -> io::Result<Option<TransportEvent>> {
+        fn poll_event(&mut self, awaiting_nonce: Option<&str>) -> io::Result<Option<TransportEvent>> {
             let (lock, wake) = &*self.log;
             let mut log = lock.lock().unwrap();
             if !log.online {
@@ -1854,11 +1972,26 @@ mod tests {
                 let kind = log.poll_error_kind.unwrap_or(io::ErrorKind::InvalidData);
                 return Err(io::Error::new(kind, "configured poll failure"));
             }
-            let event = log.events.pop_front();
-            if event.is_some() {
-                wake.notify_all();
+            loop {
+                let Some((opcode, body)) = log.frames.pop_front() else { return Ok(None) };
+                let frame = parse_server_frame(opcode, &body).map_err(failure_to_io)?;
+                match classify_activity(frame, awaiting_nonce) {
+                    Ok(ActivityResponse::Ignored) => {
+                        log.ignored_replies += 1;
+                        wake.notify_all();
+                        continue;
+                    }
+                    Ok(ActivityResponse::Acked) => {
+                        wake.notify_all();
+                        return Ok(Some(TransportEvent::Acked));
+                    }
+                    Ok(ActivityResponse::Rejected(remote)) => {
+                        wake.notify_all();
+                        return Ok(Some(TransportEvent::Rejected(remote)));
+                    }
+                    Err(failure) => return Err(failure_to_io(failure)),
+                }
             }
-            Ok(event)
         }
 
         fn clear(&mut self) -> io::Result<()> {
@@ -1907,11 +2040,11 @@ mod tests {
             Err(io::Error::new(io::ErrorKind::TimedOut, "blocked connect released by test"))
         }
 
-        fn send_activity(&mut self, _activity_command_json: &str) -> io::Result<SendActivityResult> {
+        fn send_activity(&mut self, _activity_command_json: &str, _nonce: &str) -> io::Result<SendActivityResult> {
             Err(io::Error::other("no activity can be sent before a handshake completes"))
         }
 
-        fn poll_event(&mut self) -> io::Result<Option<TransportEvent>> {
+        fn poll_event(&mut self, _awaiting_nonce: Option<&str>) -> io::Result<Option<TransportEvent>> {
             Ok(None)
         }
 
@@ -1995,6 +2128,35 @@ mod tests {
 
     fn ready_gate(id: &str) -> PresenceGate {
         PresenceGate::Ready(PresenceConfig { app_id: id.to_owned() })
+    }
+
+    fn activity_nonce(command: &str) -> Option<String> {
+        match parse_json(command).ok()?.field("nonce") {
+            Some(Json::String(nonce)) if !nonce.is_empty() => Some(nonce.clone()),
+            _ => None,
+        }
+    }
+
+    fn assert_activity_command(command: &str, pid: u32, start: u64) -> String {
+        let nonce = activity_nonce(command).unwrap_or_else(|| panic!("missing string nonce in {command}"));
+        assert_eq!(command, set_activity_json(pid, start, &nonce), "canonical SET_ACTIVITY body with nonce");
+        for absent in ["assets", "state", "buttons", "Grand Theft", "character", "account", "token", "secret"] {
+            assert!(!command.to_ascii_lowercase().contains(&absent.to_ascii_lowercase()), "activity leaked {absent}: {command}");
+        }
+        nonce
+    }
+
+    fn assert_activity_commands(activities: &[String], pid: u32, start: u64) -> Vec<String> {
+        let nonces: Vec<String> = activities.iter().map(|command| assert_activity_command(command, pid, start)).collect();
+        let unique: std::collections::BTreeSet<&String> = nonces.iter().collect();
+        assert_eq!(unique.len(), nonces.len(), "each SET_ACTIVITY request must use a fresh nonce: {nonces:?}");
+        nonces
+    }
+
+    fn push_server_frame(log: &FakeShared, body: String) {
+        let (lock, wake) = &**log;
+        lock.lock().unwrap().frames.push_back((1, body));
+        wake.notify_all();
     }
 
     #[test]
@@ -2137,8 +2299,8 @@ mod tests {
         {
             let state = log.0.lock().unwrap();
             assert_eq!(state.connects, vec![GTA_VI_APP_ID.to_owned()], "handshake uses the built-in GTA VI app ID");
-            assert_eq!(state.activities, vec![set_activity_json(PID, START)]);
-            assert!(!state.activities[0].contains("assets") && !state.activities[0].contains("state") && !state.activities[0].contains("buttons"));
+            assert_eq!(state.activities.len(), 1);
+            assert_activity_command(&state.activities[0], PID, START);
         }
         assert!(controller.stop(true));
         assert_eq!(log.0.lock().unwrap().clears, 1);
@@ -2294,17 +2456,24 @@ mod tests {
     fn payloads_are_minimal_neutral_and_deterministic() {
         assert_eq!(handshake_json("1234567890123456789"), r#"{"v":1,"client_id":"1234567890123456789"}"#);
         assert_eq!(in_game_activity_json(START), r#"{"details":"In game","timestamps":{"start":1767323045}}"#);
-        let command = set_activity_json(PID, START);
+        let command = set_activity_json(PID, START, "nonce-test-1");
         assert_eq!(
             command,
-            r#"{"cmd":"SET_ACTIVITY","args":{"pid":4242,"activity":{"details":"In game","timestamps":{"start":1767323045}}}}"#
+            r#"{"cmd":"SET_ACTIVITY","nonce":"nonce-test-1","args":{"pid":4242,"activity":{"details":"In game","timestamps":{"start":1767323045}}}}"#
         );
         for absent in ["assets", "state", "buttons", "Grand Theft", "character", "account", "token", "secret"] {
             assert!(!command.to_ascii_lowercase().contains(&absent.to_ascii_lowercase()), "{absent}");
         }
-        // Exact payload is stable across calls (no nonce, timestamps or map-order drift).
-        assert_eq!(set_activity_json(PID, START), command);
-        assert!(set_activity_json(PID, START + 1).contains("\"start\":1767323046"));
+        // Canonical payload is stable for fixed inputs; the nonce changes per request, and the
+        // elapsed start stays fixed across retries when passed unchanged.
+        assert_eq!(set_activity_json(PID, START, "nonce-test-1"), command);
+        assert_ne!(set_activity_json(PID, START, "nonce-test-2"), command);
+        assert!(set_activity_json(PID, START + 1, "nonce-test-1").contains("\"start\":1767323046"));
+        assert_eq!(set_activity_json(1, 2, "a\"b\\c"), r#"{"cmd":"SET_ACTIVITY","nonce":"a\"b\\c","args":{"pid":1,"activity":{"details":"In game","timestamps":{"start":2}}}}"#);
+        let fresh: Vec<String> = (0..64).map(|_| next_activity_nonce()).collect();
+        assert!(fresh.iter().all(|nonce| nonce.starts_with("indica-") && nonce.is_ascii() && !nonce.is_empty()), "{fresh:?}");
+        let unique: std::collections::BTreeSet<&String> = fresh.iter().collect();
+        assert_eq!(unique.len(), fresh.len(), "every request gets a fresh nonce: {fresh:?}");
 
         // Frame encoding: little-endian opcode (4 bytes), little-endian UTF-8 length (4 bytes), body.
         let body = handshake_json("1234567890123456789");
@@ -2384,7 +2553,8 @@ mod tests {
         {
             let state = log.0.lock().unwrap();
             assert_eq!(state.connects, vec![app_id.to_owned()]);
-            assert_eq!(state.activities, vec![set_activity_json(PID, START)]);
+            assert_eq!(state.activities.len(), 1);
+            assert_activity_commands(&state.activities, PID, START);
             assert_eq!(state.clears, 0);
         }
         let status = controller.status().unwrap();
@@ -2423,7 +2593,6 @@ mod tests {
         let outcome = controller.start(ready_gate(TEST_ID), move || transport, START, PID, test_timing()).unwrap();
         assert_eq!(outcome, LaunchOutcome::Started);
         assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
-        let expected = set_activity_json(PID, START);
         // Simulate Discord closing the pipe: the next non-blocking poll reports the close and reconnects.
         {
             let (lock, wake) = &*log;
@@ -2435,8 +2604,8 @@ mod tests {
         {
             let state = log.0.lock().unwrap();
             assert!(state.connects.len() >= 2, "reconnect attempts recorded");
-            assert!(state.activities.iter().all(|activity| activity == &expected), "every refresh keeps the original start");
-            assert_eq!(state.activities[0], state.activities[1]);
+            let nonces = assert_activity_commands(&state.activities, PID, START);
+            assert!(nonces.len() >= 2 && nonces[0] != nonces[1], "reconnect gets a fresh nonce with the original elapsed start");
         }
         assert!(controller.stop(true));
         assert_eq!(log.0.lock().unwrap().clears, 1);
@@ -2453,7 +2622,8 @@ mod tests {
         {
             let state = log.0.lock().unwrap();
             assert_eq!(state.connects.len(), 3, "two failures then one success");
-            assert_eq!(state.activities, vec![set_activity_json(PID, START)]);
+            assert_eq!(state.activities.len(), 1);
+            assert_activity_commands(&state.activities, PID, START);
         }
         let started = Instant::now();
         assert!(controller.stop(true));
@@ -2567,19 +2737,36 @@ mod tests {
         assert_eq!(ready, ServerFrame::Ready { cmd: Some("DISPATCH".into()), nonce: None });
         assert_eq!(classify_handshake(ready), Ok(()));
 
-        let rejected = parse_server_frame(
+        let old_rejected = parse_server_frame(
             1,
             r#"{"cmd":"SET_ACTIVITY","data":{"code":4000,"message":"bad app"},"evt":"ERROR","nonce":null}"#,
         )
         .unwrap();
         assert_eq!(
-            rejected,
+            old_rejected,
             ServerFrame::Rejected { cmd: Some("SET_ACTIVITY".into()), nonce: None, code: Some(4000), message: Some("bad app".into()) }
         );
-        assert_eq!(
-            classify_activity(rejected).unwrap(),
-            ActivityResponse::Rejected(RemoteError { code: Some(4000), message: Some("bad app".into()), cmd: Some("SET_ACTIVITY".into()), nonce: None })
-        );
+        // An old missing-nonce reply is rejected as a protocol mismatch, never as a rejection
+        // or acknowledgement of the current nonce-bearing request.
+        let old_failure = classify_activity(old_rejected, Some("n1")).unwrap_err();
+        assert_eq!(old_failure.kind, FailureKind::Mismatched);
+        assert_eq!(old_failure.stage, FailureStage::Activity);
+        assert_eq!(old_failure.code, None);
+        assert_eq!(format!("{old_failure}"), "mismatched stage=activity: ERROR response is missing nonce");
+        assert!(!format!("{old_failure}").contains("bad app"));
+
+        let rejected = parse_server_frame(
+            1,
+            r#"{"cmd":"SET_ACTIVITY","data":{"code":4000,"message":"bad app"},"evt":"ERROR","nonce":"n1"}"#,
+        )
+        .unwrap();
+        assert_eq!(classify_activity(rejected, Some("n1")).unwrap(), ActivityResponse::Rejected(RemoteError { code: Some(4000), message: Some("bad app".into()), cmd: Some("SET_ACTIVITY".into()), nonce: Some("n1".into()) }));
+        let stale_rejected = parse_server_frame(
+            1,
+            r#"{"cmd":"SET_ACTIVITY","data":{"code":4000,"message":"stale secret"},"evt":"ERROR","nonce":"stale"}"#,
+        )
+        .unwrap();
+        assert_eq!(classify_activity(stale_rejected, Some("n1")).unwrap(), ActivityResponse::Ignored);
 
         // Substring traps: an ERROR whose message says READY is still an ERROR, and vice versa.
         let error_with_ready_text = parse_server_frame(1, r#"{"evt":"ERROR","data":{"message":"READY"}}"#).unwrap();
@@ -2597,15 +2784,32 @@ mod tests {
             ServerFrame::Frame { evt: None, cmd: None, nonce: None }
         );
 
-        // Normal SET_ACTIVITY ack has evt null or absent; command matches when present.
+        // Normal SET_ACTIVITY ack has evt null or absent and echoes the request nonce;
+        // command matches when present.
+        for body in [
+            r#"{"cmd":"SET_ACTIVITY","data":{},"evt":null,"nonce":"n1"}"#,
+            r#"{"cmd":"SET_ACTIVITY","nonce":"n1"}"#,
+            r#"{"nonce":"n1"}"#,
+        ] {
+            let frame = parse_server_frame(1, body).unwrap();
+            assert_eq!(classify_activity(frame, Some("n1")).unwrap(), ActivityResponse::Acked, "{body}");
+        }
+        // Old nonce-less replies and replies for another/stale request never acknowledge the
+        // current request: missing nonce is an error, wrong nonce is ignored.
         for body in [
             r#"{"cmd":"SET_ACTIVITY","data":{},"evt":null,"nonce":null}"#,
-            r#"{"cmd":"SET_ACTIVITY","nonce":null}"#,
+            r#"{"cmd":"SET_ACTIVITY"}"#,
             "{}",
         ] {
             let frame = parse_server_frame(1, body).unwrap();
-            assert_eq!(classify_activity(frame).unwrap(), ActivityResponse::Acked, "{body}");
+            let failure = classify_activity(frame, Some("n1")).unwrap_err();
+            assert_eq!(failure.kind, FailureKind::Mismatched, "{body}: {failure}");
+            assert!(format!("{failure}").contains("missing nonce"), "{body}: {failure}");
         }
+        let stale_ack = parse_server_frame(1, r#"{"cmd":"SET_ACTIVITY","evt":null,"nonce":"stale"}"#).unwrap();
+        assert_eq!(classify_activity(stale_ack, Some("n1")).unwrap(), ActivityResponse::Ignored);
+        let stale_ack_without_request = parse_server_frame(1, r#"{"nonce":"n1"}"#).unwrap();
+        assert_eq!(classify_activity(stale_ack_without_request, None).unwrap(), ActivityResponse::Ignored);
 
         // CLOSE (op 2) is valid JSON with optional code/message; other opcodes are mismatched.
         assert_eq!(parse_server_frame(2, "{}").unwrap(), ServerFrame::Close { code: None, message: None });
@@ -2658,30 +2862,310 @@ mod tests {
         let ready_with_nonce = ServerFrame::Ready { cmd: Some("DISPATCH".into()), nonce: Some("n1".into()) };
         let failure = classify_handshake(ready_with_nonce).unwrap_err();
         assert_eq!(failure.kind, FailureKind::Mismatched);
-        assert_eq!(failure.nonce.as_deref(), Some("n1"));
+        assert_eq!(failure.stage, FailureStage::Handshake);
+        assert!(!format!("{failure}").contains("n1"), "remote nonce must not leak into diagnostics");
         let ready_wrong_cmd = ServerFrame::Ready { cmd: Some("WRONG".into()), nonce: None };
         assert_eq!(classify_handshake(ready_wrong_cmd).unwrap_err().kind, FailureKind::Mismatched);
         assert_eq!(classify_handshake(ServerFrame::Ready { cmd: None, nonce: None }), Ok(()));
         let close = ServerFrame::Close { code: Some(4000), message: Some("bye".into()) };
-        assert_eq!(classify_handshake(close).unwrap_err().kind, FailureKind::Closed);
+        let close_failure = classify_handshake(close).unwrap_err();
+        assert_eq!(close_failure.kind, FailureKind::Closed);
+        assert!(!format!("{close_failure}").contains("bye"));
 
         for frame in [
-            ServerFrame::Frame { evt: None, cmd: Some("OTHER".into()), nonce: None },
-            ServerFrame::Frame { evt: None, cmd: Some("SET_ACTIVITY".into()), nonce: Some("n1".into()) },
-            ServerFrame::Frame { evt: None, cmd: None, nonce: Some("n1".into()) },
-            ServerFrame::Frame { evt: Some("DISPATCH".into()), cmd: Some("SET_ACTIVITY".into()), nonce: None },
+            ServerFrame::Frame { evt: None, cmd: Some("OTHER".into()), nonce: Some("n1".into()) },
+            ServerFrame::Frame { evt: None, cmd: None, nonce: None },
+            ServerFrame::Frame { evt: Some("DISPATCH".into()), cmd: Some("SET_ACTIVITY".into()), nonce: Some("n1".into()) },
             ServerFrame::Frame { evt: Some("DISPATCH".into()), cmd: None, nonce: None },
             ServerFrame::Ready { cmd: Some("DISPATCH".into()), nonce: None },
         ] {
-            let failure = classify_activity(frame).unwrap_err();
+            let failure = classify_activity(frame, Some("n1")).unwrap_err();
             assert_eq!(failure.kind, FailureKind::Mismatched, "{failure}");
+            assert_eq!(failure.stage, FailureStage::Activity, "{failure}");
         }
-        let wrong_cmd = ServerFrame::Rejected { cmd: Some("OTHER".into()), nonce: None, code: Some(4000), message: Some("x".into()) };
-        assert_eq!(classify_activity(wrong_cmd).unwrap_err().kind, FailureKind::Mismatched);
-        let wrong_nonce = ServerFrame::Rejected { cmd: Some("SET_ACTIVITY".into()), nonce: Some("n1".into()), code: Some(4000), message: None };
-        assert_eq!(classify_activity(wrong_nonce).unwrap_err().kind, FailureKind::Mismatched);
-        let activity_close = ServerFrame::Close { code: Some(4000), message: None };
-        assert_eq!(classify_activity(activity_close).unwrap_err().kind, FailureKind::Closed);
+        // Matching nonce with absent command is accepted; stale/wrong nonce is ignored even
+        // when the stale frame carries another command or an error payload.
+        assert_eq!(
+            classify_activity(ServerFrame::Frame { evt: None, cmd: None, nonce: Some("n1".into()) }, Some("n1")).unwrap(),
+            ActivityResponse::Acked
+        );
+        for frame in [
+            ServerFrame::Frame { evt: None, cmd: Some("SET_ACTIVITY".into()), nonce: Some("stale".into()) },
+            ServerFrame::Frame { evt: None, cmd: Some("OTHER".into()), nonce: Some("stale".into()) },
+            ServerFrame::Rejected { cmd: Some("SET_ACTIVITY".into()), nonce: Some("stale".into()), code: Some(4000), message: Some("secret remote text".into()) },
+            ServerFrame::Rejected { cmd: Some("OTHER".into()), nonce: Some("stale".into()), code: Some(4000), message: None },
+        ] {
+            assert_eq!(classify_activity(frame, Some("n1")).unwrap(), ActivityResponse::Ignored);
+        }
+        // A matching-nonce ERROR with a mismatched command is a protocol mismatch whose
+        // diagnostics retain only stage/kind and never remote command/message content.
+        let wrong_cmd = ServerFrame::Rejected {
+            cmd: Some("SECRET_CMD".into()),
+            nonce: Some("n1".into()),
+            code: Some(4000),
+            message: Some("SECRET_MESSAGE_1234567890123456789".into()),
+        };
+        let wrong_cmd_failure = classify_activity(wrong_cmd, Some("n1")).unwrap_err();
+        assert_eq!(wrong_cmd_failure.kind, FailureKind::Mismatched);
+        assert_eq!(wrong_cmd_failure.stage, FailureStage::Activity);
+        assert_eq!(wrong_cmd_failure.code, None);
+        let rendered = format!("{wrong_cmd_failure}");
+        assert_eq!(rendered, "mismatched stage=activity: ERROR response command mismatch");
+        for leaked in ["SECRET_CMD", "SECRET_MESSAGE", "1234567890123456789", "n1"] {
+            assert!(!rendered.contains(leaked), "{leaked} leaked into {rendered}");
+        }
+        let missing_nonce = ServerFrame::Rejected { cmd: Some("SET_ACTIVITY".into()), nonce: None, code: Some(4000), message: Some("secret".into()) };
+        assert_eq!(classify_activity(missing_nonce, Some("n1")).unwrap_err().kind, FailureKind::Mismatched);
+        let activity_close = ServerFrame::Close { code: Some(4000), message: Some("secret close".into()) };
+        let close_failure = classify_activity(activity_close, Some("n1")).unwrap_err();
+        assert_eq!(close_failure.kind, FailureKind::Closed);
+        assert_eq!(close_failure.stage, FailureStage::Activity);
+        assert!(!format!("{close_failure}").contains("secret close"));
+    }
+
+    #[test]
+    fn frame_buffer_correlates_ack_and_error_by_nonce_and_ignores_stale_replies() {
+        let mut buffer = Vec::new();
+        buffer.extend_from_slice(&encode_frame(1, r#"{"cmd":"SET_ACTIVITY","nonce":"stale-1","evt":null}"#));
+        buffer.extend_from_slice(&encode_frame(
+            1,
+            r#"{"cmd":"SET_ACTIVITY","nonce":"stale-2","evt":"ERROR","data":{"code":4000,"message":"SECRET_STALE"}}"#,
+        ));
+        buffer.extend_from_slice(&encode_frame(1, r#"{"cmd":"SET_ACTIVITY","nonce":"current","evt":null}"#));
+        assert_eq!(take_activity_response(&mut buffer, Some("current")).unwrap(), Some(ActivityResponse::Acked));
+        assert!(buffer.is_empty());
+
+        // A partial frame stays buffered until the remaining bytes arrive.
+        buffer.extend_from_slice(&encode_frame(1, r#"{"cmd":"SET_ACTIVITY","nonce":"next","evt":null}"#));
+        let partial = buffer.split_off(buffer.len() - 3);
+        assert_eq!(take_activity_response(&mut buffer, Some("next")).unwrap(), None);
+        assert!(!buffer.is_empty());
+        buffer.extend_from_slice(&partial);
+        assert_eq!(take_activity_response(&mut buffer, Some("next")).unwrap(), Some(ActivityResponse::Acked));
+
+        let mut error_buffer = encode_frame(
+            1,
+            r#"{"cmd":"SET_ACTIVITY","nonce":"cur","evt":"ERROR","data":{"code":4011,"message":"SECRET_REMOTE_MESSAGE"}}"#,
+        );
+        let Some(ActivityResponse::Rejected(remote)) = take_activity_response(&mut error_buffer, Some("cur")).unwrap() else {
+            panic!("matching nonce ERROR must be returned as rejection");
+        };
+        assert_eq!(remote.code, Some(4011));
+        let failure = PresenceFailure::from_remote(FailureStage::Activity, remote);
+        assert_eq!(format!("{failure}"), "rejected stage=activity code=4011");
+        assert!(!format!("{failure}").contains("SECRET_REMOTE_MESSAGE"));
+
+        // A wrong-nonce reply only is consumed and ignored (no response for the current request).
+        let mut stale = encode_frame(1, r#"{"cmd":"SET_ACTIVITY","nonce":"old","evt":null}"#);
+        assert_eq!(take_activity_response(&mut stale, Some("new")).unwrap(), None);
+        assert!(stale.is_empty());
+
+        // An old missing-nonce reply is an error, never an ACK.
+        let mut old = encode_frame(1, r#"{"cmd":"SET_ACTIVITY","evt":null,"nonce":null}"#);
+        let failure = take_activity_response(&mut old, Some("new")).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::Mismatched);
+        assert_eq!(failure.stage, FailureStage::Activity);
+        assert!(format!("{failure}").contains("missing nonce"), "{failure}");
+    }
+
+    #[test]
+    fn diagnostics_distinguish_activity_rejection_from_transport_unavailable() {
+        let rejected = PresenceFailure::from_remote(
+            FailureStage::Activity,
+            RemoteError {
+                code: Some(4000),
+                message: Some("SECRET_REMOTE_MESSAGE".into()),
+                cmd: Some("SECRET_CMD".into()),
+                nonce: Some("SECRET_NONCE".into()),
+            },
+        );
+        assert_eq!(rejected.kind, FailureKind::Rejected);
+        assert_eq!(rejected.stage, FailureStage::Activity);
+        assert_eq!(rejected.code, Some(4000));
+        assert_eq!(format!("{rejected}"), "rejected stage=activity code=4000");
+        for leaked in ["SECRET_REMOTE_MESSAGE", "SECRET_CMD", "SECRET_NONCE"] {
+            assert!(!format!("{rejected}").contains(leaked));
+            assert!(!format!("{rejected:?}").contains(leaked));
+        }
+
+        let unavailable = PresenceFailure::from_io(FailureStage::Connect, &io::Error::new(io::ErrorKind::NotFound, "SECRET_PIPE_PATH"));
+        assert_eq!(unavailable.kind, FailureKind::Io);
+        assert_eq!(unavailable.stage, FailureStage::Connect);
+        assert_eq!(unavailable.code, None);
+        assert_eq!(format!("{unavailable}"), "I/O stage=connect: transport unavailable");
+        assert!(!format!("{unavailable}").contains("SECRET_PIPE_PATH"));
+
+        let timeout = PresenceFailure::from_io(FailureStage::Handshake, &io::Error::new(io::ErrorKind::TimedOut, "SECRET_TIMEOUT"));
+        assert_eq!(timeout.kind, FailureKind::Timeout);
+        assert_eq!(timeout.stage, FailureStage::Handshake);
+        assert_eq!(format!("{timeout}"), "timeout stage=handshake: transport timed out");
+        assert!(!format!("{timeout}").contains("SECRET_TIMEOUT"));
+
+        let closed = PresenceFailure::from_io(FailureStage::Activity, &io::Error::new(io::ErrorKind::BrokenPipe, "SECRET_PIPE"));
+        assert_eq!(closed.kind, FailureKind::Closed);
+        assert_eq!(closed.stage, FailureStage::Activity);
+        assert_eq!(format!("{closed}"), "closed stage=activity: transport closed");
+        assert!(!format!("{closed}").contains("SECRET_PIPE"));
+
+        let mismatch = PresenceFailure::mismatched(FailureStage::Activity, "SET_ACTIVITY response is missing nonce");
+        let roundtrip = PresenceFailure::from_io(FailureStage::Connect, &failure_to_io(mismatch.clone()));
+        assert_eq!(roundtrip, mismatch, "wrapped transport failures preserve kind/stage/detail");
+        assert_ne!(format!("{rejected}"), format!("{unavailable}"));
+    }
+
+    #[test]
+    fn missing_nonce_response_is_rejected_then_reconnect_uses_fresh_nonce() {
+        let timing = Timing {
+            retry_initial: Duration::from_millis(150),
+            retry_max: Duration::from_millis(300),
+            poll_interval: Duration::from_millis(2),
+            stop_timeout: Duration::from_millis(500),
+        };
+        let log: FakeShared = Arc::new((
+            Mutex::new(FakeLog {
+                send_behaviors: VecDeque::from([FakeSendBehavior::MissingNonceReply, FakeSendBehavior::Ack]),
+                ..FakeLog::default()
+            }),
+            Condvar::new(),
+        ));
+        let transport = Box::new(FakeTransport::new(&log)) as Box<dyn Transport>;
+        let mut controller = PresenceController::new();
+        assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, timing).unwrap(), LaunchOutcome::Started);
+        assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(
+            wait_until(
+                || controller.status().is_some_and(|s| !s.connected
+                    && s.last_error.as_ref().is_some_and(|f| f.kind == FailureKind::Mismatched && f.stage == FailureStage::Activity)),
+                Duration::from_secs(2)
+            ),
+            "old missing-nonce response is recorded as a mismatch error"
+        );
+        let failure = controller.status().unwrap().last_error.expect("mismatch recorded");
+        assert!(format!("{failure}").contains("missing nonce"), "{failure}");
+        assert_eq!(controller.status().unwrap().activity, ActivityPhase::None);
+        assert!(wait_for(&log, |log| log.activities.len() == 2, Duration::from_secs(2)), "reconnects after mismatch");
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.connected && s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
+        {
+            let state = log.0.lock().unwrap();
+            assert_eq!(state.connects.len(), 2, "one reconnect after the missing-nonce error");
+            let nonces = assert_activity_commands(&state.activities, PID, START);
+            assert_eq!(nonces.len(), 2);
+            assert_ne!(nonces[0], nonces[1], "the reconnected request uses a fresh nonce");
+            assert_eq!(state.clears, 0);
+        }
+        let status = controller.status().unwrap();
+        assert_eq!(status.last_error, None);
+        assert_eq!(status.send_attempts, 2);
+        assert!(controller.stop(true));
+        assert_eq!(log.0.lock().unwrap().clears, 1);
+    }
+
+    #[test]
+    fn matching_error_code_is_classified_safely_and_retried_with_fresh_nonce() {
+        let timing = Timing {
+            retry_initial: Duration::from_millis(150),
+            retry_max: Duration::from_millis(300),
+            poll_interval: Duration::from_millis(2),
+            stop_timeout: Duration::from_millis(500),
+        };
+        let log: FakeShared = Arc::new((
+            Mutex::new(FakeLog {
+                send_behaviors: VecDeque::from([FakeSendBehavior::Rejected(RemoteError {
+                    code: Some(4011),
+                    message: Some("SECRET_REMOTE_MESSAGE 1234567890123456789".into()),
+                    cmd: Some("SECRET_CMD".into()),
+                    nonce: Some("SECRET_REMOTE_NONCE".into()),
+                })]),
+                ..FakeLog::default()
+            }),
+            Condvar::new(),
+        ));
+        let transport = Box::new(FakeTransport::new(&log)) as Box<dyn Transport>;
+        let mut controller = PresenceController::new();
+        assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, timing).unwrap(), LaunchOutcome::Started);
+        assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Rejected), Duration::from_secs(2)));
+        let failure = controller.status().unwrap().last_error.expect("matching ERROR recorded");
+        assert_eq!(failure.kind, FailureKind::Rejected);
+        assert_eq!(failure.stage, FailureStage::Activity);
+        assert_eq!(failure.code, Some(4011));
+        let rendered = format!("{failure}");
+        assert_eq!(rendered, "rejected stage=activity code=4011");
+        for leaked in ["SECRET_REMOTE_MESSAGE", "1234567890123456789", "SECRET_CMD", "SECRET_REMOTE_NONCE"] {
+            assert!(!rendered.contains(leaked), "{leaked} leaked into {rendered}");
+            assert!(!format!("{failure:?}").contains(leaked), "{leaked} leaked into debug {failure:?}");
+        }
+        assert!(wait_for(&log, |log| log.activities.len() == 2, Duration::from_secs(2)), "rejection retries after backoff");
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
+        {
+            let state = log.0.lock().unwrap();
+            assert_eq!(state.connects.len(), 1, "rejection retries on the same connection");
+            let nonces = assert_activity_commands(&state.activities, PID, START);
+            assert_eq!(nonces.len(), 2);
+            assert_ne!(nonces[0], nonces[1], "retry after rejection uses a fresh nonce");
+        }
+        let status = controller.status().unwrap();
+        assert_eq!(status.last_error, None);
+        assert_eq!(status.send_attempts, 2);
+        assert!(controller.stop(true));
+        assert_eq!(log.0.lock().unwrap().clears, 1);
+    }
+
+    #[test]
+    fn stale_wrong_nonce_replies_are_ignored_while_pending_and_after_ack() {
+        let timing = Timing {
+            retry_initial: Duration::from_millis(600),
+            retry_max: Duration::from_millis(1200),
+            poll_interval: Duration::from_millis(2),
+            stop_timeout: Duration::from_millis(500),
+        };
+        let log: FakeShared = Arc::new((
+            Mutex::new(FakeLog { send_behaviors: VecDeque::from([FakeSendBehavior::Pending]), ..FakeLog::default() }),
+            Condvar::new(),
+        ));
+        let transport = Box::new(FakeTransport::new(&log)) as Box<dyn Transport>;
+        let mut controller = PresenceController::new();
+        assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, timing).unwrap(), LaunchOutcome::Started);
+        assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Pending), Duration::from_secs(2)));
+        let nonce = {
+            let state = log.0.lock().unwrap();
+            assert_activity_command(&state.activities[0], PID, START)
+        };
+        push_server_frame(&log, r#"{"cmd":"SET_ACTIVITY","nonce":"stale-wrong-1","evt":null}"#.into());
+        push_server_frame(
+            &log,
+            r#"{"cmd":"SET_ACTIVITY","nonce":"stale-wrong-2","evt":"ERROR","data":{"code":4000,"message":"SECRET_STALE"}}"#.into(),
+        );
+        assert!(wait_for(&log, |log| log.ignored_replies == 2, Duration::from_secs(2)), "stale replies are drained/ignored");
+        {
+            let status = controller.status().unwrap();
+            assert_eq!(status.activity, ActivityPhase::Pending, "stale replies do not resolve the current request");
+            assert_eq!(status.last_error, None, "stale replies do not fail the current request");
+            assert!(status.connected);
+            let state = log.0.lock().unwrap();
+            assert_eq!(state.activities.len(), 1, "stale replies do not trigger a send or duplicate");
+            assert_eq!(state.connects.len(), 1);
+        }
+        // A matching ACK resolves the pending request; afterwards duplicate/stale replies are
+        // ignored and never trigger another activity send.
+        push_server_frame(&log, format!(r#"{{"cmd":"SET_ACTIVITY","nonce":"{nonce}","evt":null}}"#));
+        assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
+        assert_eq!(controller.status().unwrap().last_error, None);
+        push_server_frame(&log, format!(r#"{{"cmd":"SET_ACTIVITY","nonce":"{nonce}","evt":null}}"#));
+        assert!(wait_for(&log, |log| log.ignored_replies >= 3, Duration::from_secs(2)), "duplicate ACK is ignored after resolution");
+        std::thread::sleep(Duration::from_millis(650));
+        {
+            let status = controller.status().unwrap();
+            assert_eq!(status.activity, ActivityPhase::Acked, "matching ACK cancels the pending retry");
+            assert_eq!(status.send_attempts, 1, "no duplicate send on ACK/refresh");
+            assert_eq!(status.last_error, None);
+            let state = log.0.lock().unwrap();
+            assert_eq!(state.activities.len(), 1, "no duplicate SET_ACTIVITY was sent");
+            assert_eq!(state.connects.len(), 1);
+        }
+        assert!(controller.stop(true));
+        assert_eq!(log.0.lock().unwrap().clears, 1);
     }
 
     #[test]
@@ -2714,7 +3198,8 @@ mod tests {
         {
             let state = log.0.lock().unwrap();
             assert_eq!(state.connects.len(), 3, "two handshake timeouts then success");
-            assert_eq!(state.activities, vec![set_activity_json(PID, START)]);
+            assert_eq!(state.activities.len(), 1);
+            assert_activity_commands(&state.activities, PID, START);
         }
         let status = controller.status().unwrap();
         assert_eq!(status.last_error, None);
@@ -2737,7 +3222,6 @@ mod tests {
         assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, test_timing()).unwrap(), LaunchOutcome::Started);
         assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
         assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Pending), Duration::from_secs(2)));
-        let expected = set_activity_json(PID, START);
         assert!(wait_for(&log, |log| log.activities.len() == 2, Duration::from_secs(2)), "pending response retries");
         assert!(wait_for(&log, |log| log.activities.len() == 3, Duration::from_secs(2)), "second pending retries again");
         assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
@@ -2745,7 +3229,7 @@ mod tests {
             let state = log.0.lock().unwrap();
             assert_eq!(state.connects.len(), 1, "pending retries reuse the same connection");
             assert_eq!(state.activities.len(), 3);
-            assert!(state.activities.iter().all(|activity| activity == &expected), "elapsed start is unchanged across timeout retries");
+            assert_activity_commands(&state.activities, PID, START);
         }
         let status = controller.status().unwrap();
         assert_eq!(status.activity, ActivityPhase::Acked);
@@ -2772,32 +3256,36 @@ mod tests {
         assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, timing).unwrap(), LaunchOutcome::Started);
         assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
         assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Pending), Duration::from_secs(2)));
-        // A late ERROR arrives after the bounded send wait already returned Pending.
-        {
-            let (lock, wake) = &*log;
-            let mut state = lock.lock().unwrap();
-            state.events.push_back(TransportEvent::Rejected(RemoteError {
-                code: Some(4000),
-                message: Some("late rejection for 1234567890123456789".into()),
-                cmd: Some("SET_ACTIVITY".into()),
-                nonce: None,
-            }));
-            wake.notify_all();
-        }
+        let first_nonce = {
+            let state = log.0.lock().unwrap();
+            assert_activity_command(&state.activities[0], PID, START)
+        };
+        // A late matching ERROR arrives after the bounded send wait already returned Pending.
+        push_server_frame(
+            &log,
+            format!(
+                r#"{{"cmd":"SET_ACTIVITY","nonce":"{first_nonce}","evt":"ERROR","data":{{"code":4000,"message":"late rejection for 1234567890123456789 SECRET_REMOTE_TEXT"}}}}"#
+            ),
+        );
         assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Rejected), Duration::from_secs(2)));
         let status = controller.status().unwrap();
-        let failure = status.last_error.as_ref().expect("late ERROR recorded");
+        let failure = status.last_error.as_ref().expect("late matching ERROR recorded");
         assert_eq!(failure.kind, FailureKind::Rejected);
+        assert_eq!(failure.stage, FailureStage::Activity);
         assert_eq!(failure.code, Some(4000));
-        assert_eq!(failure.cmd.as_deref(), Some("SET_ACTIVITY"));
-        let message = failure.message.as_deref().unwrap_or("");
-        assert!(message.contains("[id]") && !message.contains("1234567890123456789"), "remote message sanitized: {message}");
+        let rendered = format!("{failure}");
+        assert_eq!(rendered, "rejected stage=activity code=4000");
+        for leaked in ["1234567890123456789", "SECRET_REMOTE_TEXT", &first_nonce, "SET_ACTIVITY"] {
+            assert!(!rendered.contains(leaked), "diagnostic leaked {leaked}: {rendered}");
+            assert!(!format!("{failure:?}").contains(leaked), "debug leaked {leaked}: {failure:?}");
+        }
         {
             let state = log.0.lock().unwrap();
             assert_eq!(state.activities.len(), 1, "no immediate send while backoff wait is pending");
             assert_eq!(state.connects.len(), 1, "late ERROR does not drop the connection");
         }
-        // Next scheduled attempt is ACKed; the error record clears and the start is unchanged.
+        // Next scheduled attempt gets a fresh nonce and is ACKed; the error record clears and the
+        // original elapsed start is unchanged.
         assert!(wait_for(&log, |log| log.activities.len() == 2, Duration::from_secs(3)), "retry after late ERROR");
         assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
         let status = controller.status().unwrap();
@@ -2806,7 +3294,9 @@ mod tests {
         {
             let state = log.0.lock().unwrap();
             assert_eq!(state.connects.len(), 1);
-            assert!(state.activities.iter().all(|activity| activity == &set_activity_json(PID, START)));
+            let nonces = assert_activity_commands(&state.activities, PID, START);
+            assert_eq!(nonces.len(), 2);
+            assert_ne!(nonces[0], nonces[1], "retry after late ERROR uses a new nonce");
         }
         assert!(controller.stop(true));
         assert_eq!(log.0.lock().unwrap().clears, 1);
@@ -2829,19 +3319,18 @@ mod tests {
         assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, timing).unwrap(), LaunchOutcome::Started);
         assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
         assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Pending), Duration::from_secs(2)));
-        {
-            let (lock, wake) = &*log;
-            let mut state = lock.lock().unwrap();
-            state.events.push_back(TransportEvent::Acked);
-            wake.notify_all();
-        }
+        let nonce = {
+            let state = log.0.lock().unwrap();
+            assert_activity_command(&state.activities[0], PID, START)
+        };
+        push_server_frame(&log, format!(r#"{{"cmd":"SET_ACTIVITY","nonce":"{nonce}","evt":null}}"#));
         assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
         assert_eq!(controller.status().unwrap().last_error, None);
-        // Wait past the originally scheduled retry: the late ACK cancelled it.
+        // Wait past the originally scheduled retry: the late matching ACK cancelled it.
         std::thread::sleep(Duration::from_millis(130));
         {
             let state = log.0.lock().unwrap();
-            assert_eq!(state.activities.len(), 1, "late ACK prevents the pending retry");
+            assert_eq!(state.activities.len(), 1, "late matching ACK prevents the pending retry");
             assert_eq!(state.connects.len(), 1);
         }
         assert_eq!(controller.status().unwrap().send_attempts, 1);
@@ -2880,7 +3369,10 @@ mod tests {
         {
             let state = log.0.lock().unwrap();
             assert!(state.connects.len() >= 2, "reconnected after protocol error");
-            assert!(state.activities.iter().all(|activity| activity == &set_activity_json(PID, START)));
+            let nonces = assert_activity_commands(&state.activities, PID, START);
+            assert!(nonces.len() >= 2);
+            let unique: std::collections::BTreeSet<&String> = nonces.iter().collect();
+            assert_eq!(unique.len(), nonces.len(), "reconnect retry uses a fresh nonce: {nonces:?}");
         }
         assert_eq!(controller.status().unwrap().last_error, None);
         assert!(controller.stop(true));
@@ -2922,7 +3414,13 @@ mod tests {
         assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, test_timing()).unwrap(), LaunchOutcome::Started);
         assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
         assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Rejected), Duration::from_secs(2)));
-        assert_eq!(controller.status().unwrap().last_error.as_ref().map(|f| f.kind), Some(FailureKind::Rejected));
+        let failure = controller.status().unwrap().last_error.expect("rejected failure recorded");
+        assert_eq!(failure.kind, FailureKind::Rejected);
+        assert_eq!(failure.stage, FailureStage::Activity);
+        assert_eq!(failure.code, Some(4000));
+        assert_eq!(format!("{failure}"), "rejected stage=activity code=4000");
+        assert!(!format!("{failure}").contains("bad activity"));
+        assert_activity_command(&log.0.lock().unwrap().activities[0], PID, START);
         assert!(controller.stop(true));
         assert_eq!(log.0.lock().unwrap().clears, 1);
 
@@ -2970,7 +3468,12 @@ mod tests {
         let mut controller = PresenceController::new();
         assert_eq!(controller.start(ready_gate(TEST_ID), move || transport, START, PID, timing).unwrap(), LaunchOutcome::Started);
         std::thread::sleep(Duration::from_millis(110));
-        let attempts = log.0.lock().unwrap().activities.len();
+        let attempts = {
+            let state = log.0.lock().unwrap();
+            let nonces = assert_activity_commands(&state.activities, PID, START);
+            assert_eq!(nonces.len(), state.activities.len());
+            state.activities.len()
+        };
         assert!(attempts >= 2, "pending activity is retried: {attempts}");
         assert!(attempts < 38, "exponential backoff avoids a busy loop: {attempts}");
         assert!(controller.stop(true));
@@ -3075,12 +3578,14 @@ mod tests {
         assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
         {
             let first = log1.0.lock().unwrap();
-            assert_eq!(first.activities, vec![set_activity_json(PID, START)], "stopped session gets no stale retries");
+            assert_eq!(first.activities.len(), 1, "stopped session gets no stale retries");
+            assert_activity_commands(&first.activities, PID, START);
             assert_eq!(first.clears, 1);
             assert_eq!(first.connects, vec![TEST_ID.to_owned()]);
             let second = log2.0.lock().unwrap();
             assert_eq!(second.connects, vec![TEST_ID.to_owned()], "new worker/transport connects fresh");
-            assert_eq!(second.activities, vec![set_activity_json(PID + 1, fresh_start)], "fresh timestamp for the re-enabled session");
+            assert_eq!(second.activities.len(), 1);
+            assert_activity_commands(&second.activities, PID + 1, fresh_start);
             assert_eq!(second.clears, 0);
         }
         let status = controller.status().unwrap();
@@ -3120,7 +3625,11 @@ mod tests {
         );
         assert!(wait_for(&log2, |log| log.activities.len() == 1, Duration::from_secs(2)));
         assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
-        assert_eq!(log2.0.lock().unwrap().activities, vec![set_activity_json(PID, fresh_start)]);
+        {
+            let state = log2.0.lock().unwrap();
+            assert_eq!(state.activities.len(), 1);
+            assert_activity_commands(&state.activities, PID, fresh_start);
+        }
         assert_eq!(log1.0.lock().unwrap().clears, 1);
         assert!(controller.opt_out());
         assert_eq!(log2.0.lock().unwrap().clears, 1);
@@ -3168,7 +3677,11 @@ mod tests {
         assert_eq!(status.activity, ActivityPhase::Acked);
         assert_eq!(status.last_error, None);
         assert_eq!(status.send_attempts, 1, "fresh session has no pending/retry counters");
-        assert_eq!(log2.0.lock().unwrap().activities, vec![set_activity_json(PID, fresh_start)]);
+        {
+            let state = log2.0.lock().unwrap();
+            assert_eq!(state.activities.len(), 1);
+            assert_activity_commands(&state.activities, PID, fresh_start);
+        }
         assert_eq!(log2.0.lock().unwrap().clears, 0);
         assert!(controller.stop(true));
         assert_eq!(log2.0.lock().unwrap().clears, 1);
@@ -3242,7 +3755,11 @@ mod tests {
         assert!(!controller.has_retired(), "retired worker reaped/joined before the fresh worker started");
         assert!(wait_for(&log2, |log| log.activities.len() == 1, Duration::from_secs(2)));
         assert!(wait_until(|| controller.status().is_some_and(|s| s.activity == ActivityPhase::Acked), Duration::from_secs(2)));
-        assert_eq!(log2.0.lock().unwrap().activities, vec![set_activity_json(PID, fresh_start)]);
+        {
+            let state = log2.0.lock().unwrap();
+            assert_eq!(state.activities.len(), 1);
+            assert_activity_commands(&state.activities, PID, fresh_start);
+        }
         assert_eq!(fixture.clears.load(Ordering::SeqCst), 0);
         assert!(controller.stop(true));
         assert_eq!(log2.0.lock().unwrap().clears, 1);
