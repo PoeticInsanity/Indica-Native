@@ -3,6 +3,7 @@
 //! could lose something says [`Done::AsksFirst`] until it is called with `sure`.
 pub mod logs;
 pub mod profiles;
+pub mod save_pending;
 pub mod save_recovery;
 pub mod save_share;
 pub mod zip;
@@ -28,15 +29,31 @@ pub enum Done {
 /// The folder of the player's data that all profiles share (`settings.ini`, `crashes.log`).
 static SHARED: OnceLock<PathBuf> = OnceLock::new();
 
-/// At the start, once nobody else plays: settles who does, puts a save in place that waits for it, and says where the profile's `saves` and `storage`
-/// are. `data`: the player's folder, `game`: the one with the game's files. Fails closed on a
-/// critical save-recovery guard or journal failure before applying any pending import.
+/// Serializes tests that drive `player::begins` / the global save-recovery session or the
+/// isolated root environment across player modules.
+#[cfg(test)]
+pub(crate) static TEST_ROOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// At the start, once nobody else plays: settles who does, applies any queued save-management
+/// request, puts a save in place that waits for it, and says where the profile's `saves` and
+/// `storage` are. `data`: the player's folder, `game`: the one with the game's files. Fails
+/// closed on a critical save-recovery guard or journal failure before applying any pending
+/// import, and on a failed/invalid queued save request (preserving the pending file).
 pub(crate) fn begins(data: &Path, game: &Path) -> Result<PathBuf, String> {
+    let pending_config = darner_core::paths::Roots::resolve().ok().map(|roots| roots.config_dir());
+    let wanted = std::env::var(PROFILE).ok().map(|id| id.trim().to_owned()).filter(|id| !id.is_empty());
+    begins_for(data, game, pending_config.as_deref(), wanted.as_deref())
+}
+
+/// [`begins`] with an explicit pending-request config directory and requested profile (tests use
+/// synthetic directories and explicit profile ids; production passes the isolated root config
+/// directory and `DARNER_PROFILE`).
+pub(crate) fn begins_for(data: &Path, game: &Path, pending_config: Option<&Path>, wanted: Option<&str>) -> Result<PathBuf, String> {
     let _ = SHARED.set(data.to_owned());
     let mut all = profiles::load(data);
     let listed = all.len();
     all.push(profiles::benchmark());
-    let wanted = std::env::var(PROFILE).ok().map(|id| id.trim().to_owned()).filter(|id| !id.is_empty());
+    let wanted = wanted.map(|id| id.trim().to_owned()).filter(|id| !id.is_empty());
     let found = wanted.as_ref().and_then(|id| all.iter().find(|p| p.id == *id));
     if let (Some(id), None) = (&wanted, found) {
         tracing::warn!("{PROFILE}={id}: there is no such profile; the first one plays");
@@ -46,7 +63,25 @@ pub(crate) fn begins(data: &Path, game: &Path) -> Result<PathBuf, String> {
     if listed > 1 || plays.id != profiles::MAIN {
         tracing::info!("profile {} of {} plays ({}), with its saves in {}", plays.id, listed, plays.name, own.display());
     }
-    profiles::set_active(data, plays);
+    profiles::set_active(data, plays.clone());
+    // Queued save-management requests are applied BEFORE session_start acquires the active
+    // guard or writes the pre-launch automatic backup. The N4 APIs re-check inactivity.
+    if let Some(config) = pending_config {
+        match save_pending::apply_before_session(config, data, &plays) {
+            Ok(save_pending::PendingDisposition::None) => {}
+            Ok(save_pending::PendingDisposition::Applied(result)) => {
+                tracing::info!("queued save request applied before session start: profile={} action={:?}", result.profile_id, result.action);
+            }
+            Ok(save_pending::PendingDisposition::SkippedMismatch(result)) => {
+                tracing::warn!(
+                    "queued save request for profile {} skipped while {} plays; request remains queued",
+                    result.profile_id,
+                    plays.id
+                );
+            }
+            Err(error) => return Err(format!("save request refused to start: {error}")),
+        }
+    }
     match save_recovery::session_start(data, &own) {
         save_recovery::SessionStart::Ready(_) => {}
         save_recovery::SessionStart::SnapshotWarning(error) => {

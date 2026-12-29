@@ -1766,3 +1766,268 @@ pub unsafe fn render_options_bitmap(scale: f32, scene: &OptionsScene, theme: &Th
     unsafe { GdipDeleteGraphics(graphics) };
     Some(bitmap)
 }
+
+// ---------------------------------------------------------------------------
+// Queued save request / launch status screen (same window and tokens)
+// ---------------------------------------------------------------------------
+
+/// The controls of the queued save request screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PendingPart {
+    #[default]
+    None,
+    Primary,
+    Secondary,
+    Quit,
+}
+
+/// Tone of the pending/outcome status line.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PendingTone {
+    #[default]
+    Neutral,
+    Success,
+    Warning,
+}
+
+/// Everything the queued save request screen draws for one frame.
+#[derive(Clone, Debug, Default)]
+pub struct PendingScene {
+    pub heading: String,
+    pub hint: String,
+    pub status: String,
+    pub tone: PendingTone,
+    pub lines: Vec<String>,
+    pub note: String,
+    pub primary: Option<String>,
+    pub secondary: Option<String>,
+    pub quit: Option<String>,
+    pub hover: PendingPart,
+    pub focus: PendingPart,
+    pub log: String,
+    pub script: Script,
+}
+
+pub const PENDING_PANEL: [f32; 4] = [32.0, 216.0, 896.0, 294.0];
+const PENDING_HEADING: [f32; 4] = [44.0, 130.0, 872.0, 46.0];
+const PENDING_HINT: [f32; 4] = [64.0, 178.0, 832.0, 36.0];
+const PENDING_INNER_RIGHT: f32 = 896.0;
+const PENDING_STATUS: [f32; 4] = [64.0, 234.0, 832.0, 24.0];
+const PENDING_LINES: [f32; 4] = [64.0, 264.0, 832.0, 120.0];
+const PENDING_NOTE: [f32; 4] = [64.0, 388.0, 832.0, 42.0];
+const PENDING_BUTTON_TOP: f32 = 442.0;
+const PENDING_BUTTON_HEIGHT: f32 = 44.0;
+const PENDING_LOG: [f32; 4] = [64.0, 513.0, 832.0, 16.0];
+
+struct PendingLayout {
+    primary: Option<[f32; 4]>,
+    secondary: Option<[f32; 4]>,
+    quit: Option<[f32; 4]>,
+}
+
+fn pending_layout(f: &Fonts, g: *mut GpGraphics, scene: &PendingScene, scale: f32) -> PendingLayout {
+    let mut right = PENDING_INNER_RIGHT;
+    let place = |label: &Option<String>, min_width: f32, right: &mut f32| -> Option<[f32; 4]> {
+        let label = label.as_deref()?;
+        let w = (unsafe { measure_width(f, g, label, Kind::SansBold, scene.script, 15.0, scale) } + 48.0).max(min_width);
+        let rect = [*right - w, PENDING_BUTTON_TOP, w, PENDING_BUTTON_HEIGHT];
+        *right -= w + 12.0;
+        Some(rect)
+    };
+    let quit = place(&scene.quit, 96.0, &mut right);
+    let secondary = place(&scene.secondary, 96.0, &mut right);
+    let primary = place(&scene.primary, 136.0, &mut right);
+    PendingLayout { primary, secondary, quit }
+}
+
+/// Hit-test logical client coordinates (0..960, 0..540) on the queued save request screen.
+pub fn pending_hit_test(scene: &PendingScene, x: f32, y: f32) -> PendingPart {
+    let Some(f) = fonts() else { return PendingPart::None };
+    unsafe {
+        use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
+        let hdc = GetDC(std::ptr::null_mut());
+        let mut g: *mut GpGraphics = std::ptr::null_mut();
+        if hdc.is_null() || GdipCreateFromHDC(hdc, &mut g) != Ok || g.is_null() {
+            if !hdc.is_null() {
+                ReleaseDC(std::ptr::null_mut(), hdc);
+            }
+            return PendingPart::None;
+        }
+        let lay = pending_layout(f, g, scene, 1.0);
+        GdipDeleteGraphics(g);
+        ReleaseDC(std::ptr::null_mut(), hdc);
+        let inside = |r: [f32; 4]| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
+        if lay.primary.is_some_and(inside) {
+            PendingPart::Primary
+        } else if lay.secondary.is_some_and(inside) {
+            PendingPart::Secondary
+        } else if lay.quit.is_some_and(inside) {
+            PendingPart::Quit
+        } else {
+            PendingPart::None
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_pending_button(
+    g: *mut GpGraphics,
+    f: &Fonts,
+    theme: &Theme,
+    script: Script,
+    rect: [f32; 4],
+    label: &str,
+    primary: bool,
+    hover: bool,
+    focused: bool,
+    scale: f32,
+) {
+    let x = rect[0] * scale;
+    let y = rect[1] * scale;
+    let w = rect[2] * scale;
+    let h = rect[3] * scale;
+    let r = BUTTON_RADIUS * scale;
+    // SAFETY: live graphics; helpers own their GDI+ objects.
+    unsafe {
+        if primary {
+            let (top, bottom) = if hover && theme.dark { (theme.brass, theme.accent_hover) } else { (theme.accent_hover, theme.accent) };
+            fill_round_gradient(g, x, y, w, h, r, top, bottom, true);
+            if !theme.dark {
+                stroke_round_rect(g, x, y, w, h, r, theme.accent_line, 1.0, 1.0 * scale);
+            }
+            draw_line(f, g, label, Kind::SansBold, script, 15.0, theme.accent_ink, 1.0, rect, HAlign::Center, StringTrimmingEllipsisCharacter, scale);
+        } else {
+            fill_round_rect(g, x, y, w, h, r, theme.raised, if hover { 1.0 } else { 0.55 });
+            let border = if hover { theme.accent_hover } else { theme.muted };
+            stroke_round_rect(g, x, y, w, h, r, border, if hover { 0.9 } else { 0.45 }, 1.0 * scale);
+            draw_line(f, g, label, Kind::SansBold, script, 15.0, theme.ink, 0.95, rect, HAlign::Center, StringTrimmingEllipsisCharacter, scale);
+        }
+        if focused {
+            let off = 3.0 * scale;
+            stroke_round_rect(g, x - off, y - off, w + off * 2.0, h + off * 2.0, r + off, theme.accent_line, 1.0, 2.0 * scale);
+        }
+    }
+}
+
+/// Draw the queued save request / launch status screen into `g` at `scale`.
+///
+/// # Safety
+/// `g` must be a valid GDI+ graphics context for a surface at least `ceil(960*scale)` x
+/// `ceil(540*scale)` pixels, used on one thread.
+pub unsafe fn draw_pending(g: *mut GpGraphics, scale: f32, scene: &PendingScene, theme: &Theme) {
+    if g.is_null() || !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
+    let Some(f) = fonts() else { return };
+    // SAFETY: caller guarantees a valid graphics context and target size.
+    unsafe {
+        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        GdipSetTextRenderingHint(g, TextRenderingHintAntiAlias);
+        GdipSetPixelOffsetMode(g, PixelOffsetModeHighQuality);
+        GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
+        GdipSetCompositingQuality(g, CompositingQualityHighQuality);
+        GdipSetCompositingMode(g, CompositingModeSourceOver);
+        GdipSetPageUnit(g, UnitPixel);
+
+        GdipGraphicsClear(g, opaque(theme.base));
+        draw_aura(g, f, theme, scale);
+        draw_lockup(g, theme, scale);
+
+        let mut heading_px = 31.0f32;
+        while heading_px > 22.0 {
+            let w = measure_width(f, g, &scene.heading, Kind::Heading, scene.script, heading_px, scale);
+            if w <= PENDING_HEADING[2] {
+                break;
+            }
+            heading_px -= 1.0;
+        }
+        draw_line(
+            f,
+            g,
+            &scene.heading,
+            Kind::Heading,
+            scene.script,
+            heading_px,
+            theme.ink,
+            1.0,
+            PENDING_HEADING,
+            HAlign::Left,
+            StringTrimmingEllipsisCharacter,
+            scale,
+        );
+        draw_wrapped(f, g, &scene.hint, Kind::Sans, scene.script, 13.5, theme.muted, 1.0, PENDING_HINT, HAlign::Left, scale);
+
+        let card = [PENDING_PANEL[0] * scale, PENDING_PANEL[1] * scale, PENDING_PANEL[2] * scale, PENDING_PANEL[3] * scale];
+        fill_round_rect(g, card[0], card[1], card[2], card[3], 28.0 * scale, theme.card, 1.0);
+        stroke_round_rect(g, card[0], card[1], card[2], card[3], 28.0 * scale, theme.ink, 0.10, 1.0 * scale);
+
+        let tone_colour = match scene.tone {
+            PendingTone::Neutral => theme.brass,
+            PendingTone::Success => theme.teal,
+            PendingTone::Warning => theme.amber,
+        };
+        draw_line(
+            f,
+            g,
+            &scene.status,
+            Kind::SansBold,
+            scene.script,
+            15.5,
+            tone_colour,
+            1.0,
+            PENDING_STATUS,
+            HAlign::Left,
+            StringTrimmingEllipsisCharacter,
+            scale,
+        );
+        let body = scene.lines.join("\n");
+        draw_wrapped(f, g, &body, Kind::Sans, scene.script, 12.5, theme.ink, 0.95, PENDING_LINES, HAlign::Left, scale);
+        if !scene.note.is_empty() {
+            draw_wrapped(f, g, &scene.note, Kind::Sans, scene.script, 11.5, theme.muted, 1.0, PENDING_NOTE, HAlign::Left, scale);
+        }
+
+        let lay = pending_layout(f, g, scene, scale);
+        if let (Some(rect), Some(label)) = (lay.primary, scene.primary.as_deref()) {
+            draw_pending_button(g, f, theme, scene.script, rect, label, true, scene.hover == PendingPart::Primary, scene.focus == PendingPart::Primary, scale);
+        }
+        if let (Some(rect), Some(label)) = (lay.secondary, scene.secondary.as_deref()) {
+            draw_pending_button(g, f, theme, scene.script, rect, label, false, scene.hover == PendingPart::Secondary, scene.focus == PendingPart::Secondary, scale);
+        }
+        if let (Some(rect), Some(label)) = (lay.quit, scene.quit.as_deref()) {
+            draw_pending_button(g, f, theme, scene.script, rect, label, false, scene.hover == PendingPart::Quit, scene.focus == PendingPart::Quit, scale);
+        }
+        draw_line(
+            f,
+            g,
+            &scene.log,
+            Kind::Log,
+            scene.script,
+            11.5,
+            theme.faint,
+            1.0,
+            PENDING_LOG,
+            HAlign::Left,
+            StringTrimmingEllipsisPath,
+            scale,
+        );
+    }
+}
+
+#[cfg(test)]
+pub unsafe fn render_pending_bitmap(scale: f32, scene: &PendingScene, theme: &Theme) -> Option<*mut GpBitmap> {
+    let _ = fonts();
+    let w = (WIDTH * scale).round() as i32;
+    let h = (HEIGHT * scale).round() as i32;
+    let mut bitmap: *mut GpBitmap = std::ptr::null_mut();
+    if unsafe { GdipCreateBitmapFromScan0(w, h, 0, PIXEL_FORMAT_32BPP_ARGB, std::ptr::null(), &mut bitmap) } != Ok || bitmap.is_null() {
+        return None;
+    }
+    let mut graphics: *mut GpGraphics = std::ptr::null_mut();
+    if unsafe { GdipGetImageGraphicsContext(bitmap as *mut GpImage, &mut graphics) } != Ok || graphics.is_null() {
+        unsafe { GdipDisposeImage(bitmap as *mut GpImage) };
+        return None;
+    }
+    unsafe { draw_pending(graphics, scale, scene, theme) };
+    unsafe { GdipDeleteGraphics(graphics) };
+    Some(bitmap)
+}

@@ -49,8 +49,10 @@ pub fn clean_name(raw: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Whether `id` is one we give out (`main`, `p2`...): it becomes a folder name.
-fn valid_id(id: &str) -> bool {
+/// Whether `id` is one we give out (`main`, `p2`...): it becomes a folder name. Also accepts
+/// valid ids of profiles that have since been renamed or deleted (so a queued request for one
+/// stays readable and cancellable).
+pub(crate) fn valid_id(id: &str) -> bool {
     id == MAIN || (id.len() <= 4 && id.strip_prefix('p').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
 }
 

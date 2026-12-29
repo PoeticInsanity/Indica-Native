@@ -1067,18 +1067,68 @@ fn saves_act(s: &mut State, a: u32, i: usize) {
             s.menu.note = None;
             let _ = edit(s).save.select_profile(back);
         }
+        save_ui::SaveRow::Pending if a & CONFIRM != 0 => {
+            if ui(s).armed == Some(i) {
+                edit(s).armed = None;
+                let message = edit(s).save.cancel_pending();
+                s.menu.note = Some(message);
+                let len = entries(s, PageId::Saves).len();
+                edit(s).cursor = ui(s).cursor.min(len.saturating_sub(1));
+            } else {
+                edit(s).armed = Some(i);
+                s.menu.note = Some(tr("save.pending.cancel_footer").to_owned());
+            }
+        }
         save_ui::SaveRow::Refresh if a & CONFIRM != 0 => {
             edit(s).armed = None;
             edit(s).save.refresh();
             s.menu.note = Some(tr("save.refreshed").to_owned());
         }
         save_ui::SaveRow::Create if a & CONFIRM != 0 => {
-            edit(s).armed = None;
-            let message = edit(s).save.create_manual();
-            s.menu.note = Some(message);
+            if ui(s).save.guard_active {
+                if ui(s).save.has_pending() {
+                    edit(s).armed = None;
+                    s.menu.note = Some(tr("save.pending.exists").to_owned());
+                    return;
+                }
+                if ui(s).armed == Some(i) {
+                    edit(s).armed = None;
+                    let message = edit(s).save.queue_backup();
+                    s.menu.note = Some(message);
+                    let rows = ui(s).save.rows();
+                    if let Some(pending) = rows.iter().position(|row| *row == save_ui::SaveRow::Pending) {
+                        edit(s).cursor = pending;
+                    }
+                } else {
+                    edit(s).armed = Some(i);
+                    s.menu.note = Some(tr("save.queue_backup_footer").to_owned());
+                }
+            } else {
+                edit(s).armed = None;
+                let message = edit(s).save.create_manual();
+                s.menu.note = Some(message);
+            }
         }
         save_ui::SaveRow::Backup(index) if a & CONFIRM != 0 => {
-            if ui(s).armed == Some(i) {
+            if ui(s).save.guard_active {
+                if ui(s).save.has_pending() {
+                    edit(s).armed = None;
+                    s.menu.note = Some(tr("save.pending.exists").to_owned());
+                    return;
+                }
+                if ui(s).armed == Some(i) {
+                    edit(s).armed = None;
+                    let message = edit(s).save.queue_restore(index);
+                    s.menu.note = Some(message);
+                    let rows = ui(s).save.rows();
+                    if let Some(pending) = rows.iter().position(|row| *row == save_ui::SaveRow::Pending) {
+                        edit(s).cursor = pending;
+                    }
+                } else {
+                    edit(s).armed = Some(i);
+                    s.menu.note = Some(tr("save.queue_restore_footer").to_owned());
+                }
+            } else if ui(s).armed == Some(i) {
                 edit(s).armed = None;
                 let message = edit(s).save.restore_selected(index);
                 s.menu.note = Some(message);
@@ -1357,10 +1407,7 @@ pub(super) fn decorate(s: &State, v: &mut View) {
     v.search = None;
     v.kinds = if page == PageId::Saves {
         std::iter::once(dmenu::RowKind::Action)
-            .chain(u.save.rows().into_iter().map(|row| match row {
-                save_ui::SaveRow::Backup(_) | save_ui::SaveRow::StoreError | save_ui::SaveRow::Empty => dmenu::RowKind::Plain,
-                _ => dmenu::RowKind::Action,
-            }))
+            .chain(u.save.rows().into_iter().map(|row| save_row_kind(&row)))
             .collect()
     } else {
         vec![dmenu::RowKind::Action; v.lines.len()]
@@ -1448,9 +1495,23 @@ pub(in crate::panels::f1) fn shortcuts(s: &mut State, keys: &[u8], fresh: &[u8])
     show(s);
     true
 }
+/// How a Save management row is drawn: backup/info rows are plain information (no choice
+/// arrows and no action button); navigable/action rows keep their action affordance.
+fn save_row_kind(row: &save_ui::SaveRow) -> dmenu::RowKind {
+    match row {
+        save_ui::SaveRow::Backup(_) | save_ui::SaveRow::StoreError | save_ui::SaveRow::Empty => dmenu::RowKind::Info,
+        _ => dmenu::RowKind::Action,
+    }
+}
+
 #[cfg(test)]
 pub(in crate::panels::f1) fn saves_rows(s: &State) -> Option<Vec<(String, String)>> {
     (ui(s).page == Some(PageId::Saves)).then(|| ui(s).save.entries())
+}
+
+#[cfg(test)]
+pub(in crate::panels::f1) fn saves_kinds(s: &State) -> Option<Vec<dmenu::RowKind>> {
+    (ui(s).page == Some(PageId::Saves)).then(|| ui(s).save.rows().iter().map(save_row_kind).collect())
 }
 
 #[cfg(test)]

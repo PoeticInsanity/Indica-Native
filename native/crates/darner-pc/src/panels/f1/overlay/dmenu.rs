@@ -118,6 +118,8 @@ pub enum RowKind {
     Plain,
     /// Done rather than set: its value is a button.
     Action,
+    /// Non-navigable information: its value is plain text, without choice arrows or a button.
+    Info,
 }
 
 /// A place on the action bar under the list. The triggers on the left ([`ActionBar::menus`],
@@ -1454,6 +1456,12 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
                 }
                 c.text_mid(px(x1 - 12.0), mid, value, word_face, ink, true);
                 px(x0)
+            }
+            None if kind == RowKind::Info => {
+                // Plain information: value at the right, without choice arrows or button chrome.
+                let end = px(right);
+                let shown = cut(&mut c, value, face, px(if g.dock { 220.0 } else if v.expert { 330.0 } else { 405.0 }));
+                end - c.text_mid(end, mid, &shown, face, colour, true)
             }
             None => {
                 let arrow_ink = if dim { theme::MUTED } else if picked { theme::BRASS } else { theme::MUTED };
