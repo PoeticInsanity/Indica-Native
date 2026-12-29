@@ -12,14 +12,145 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use darner_hle::profiles::Profile;
 
 pub(crate) const PENDING_FILE: &str = "save-pending.txt";
 pub(crate) const RESULT_FILE: &str = "save-pending-result.txt";
 pub(crate) const MAX_PENDING_BYTES: u64 = 512;
-pub(crate) const MAX_RESULT_BYTES: u64 = 1024;
+/// The result record is bounded generously so long multibyte profile names and sanitized
+/// error messages (itself bounded with a truncation marker) always fit; larger files are
+/// rejected safely by both the game and the launcher.
+pub(crate) const MAX_RESULT_BYTES: u64 = 4096;
 const FORMAT_VERSION: &str = "1";
+#[cfg(test)]
+const TEST_MAX_ERROR_CHARS: usize = 240;
+#[cfg(test)]
+const TEST_MAX_ERROR_BYTES: usize = 1024;
+#[cfg(test)]
+const TEST_MAX_NAME_CHARS: usize = 64;
+#[cfg(test)]
+const TEST_MAX_NAME_BYTES: usize = 192;
+#[cfg(test)]
+const TEST_TRUNCATION_MARKER: &str = "...[truncated]";
+
+/// Window action codes shared by `pending_ui` and the child-cleanup policy.
+pub(crate) const FOLLOW_UP_CONTINUE: u8 = 1;
+pub(crate) const FOLLOW_UP_DISCARD: u8 = 2;
+pub(crate) const FOLLOW_UP_RETRY: u8 = 3;
+pub(crate) const FOLLOW_UP_QUIT: u8 = 4;
+
+/// How long a follow-up waits for a still-starting game child to exit on its own before it is
+/// terminated explicitly, and how long it then waits for that termination to be observed.
+/// 25 * 20 ms = 500 ms natural-exit grace; 150 * 20 ms = 3 s after `terminate`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChildStopPolicy {
+    pub(crate) grace_polls: usize,
+    pub(crate) kill_polls: usize,
+    pub(crate) tick: Duration,
+}
+
+impl ChildStopPolicy {
+    pub(crate) const PRODUCTION: Self = Self { grace_polls: 25, kill_polls: 150, tick: Duration::from_millis(20) };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StopOutcome {
+    /// Continue left the child running for the normal launcher watch.
+    KeptRunning,
+    /// No child belonged to this state (for example an invalid pending file).
+    NoChild,
+    /// The child had already exited and was observed/reaped by `poll_exit`.
+    AlreadyExited,
+    /// The child exited on its own during the bounded grace wait.
+    Waited,
+    /// The child was terminated explicitly and its exit was observed.
+    Terminated,
+}
+
+/// Minimal process-control seam for the old game child before Retry / Discard-and-continue /
+/// Quit; production implements it for `std::process::Child`, tests use a deterministic fake.
+pub(crate) trait ChildControl {
+    /// Non-blocking exit observation; `Some(status description)` once exited.
+    fn poll_exit(&mut self) -> io::Result<Option<String>>;
+    /// Explicitly terminate the still-running child.
+    fn terminate(&mut self) -> io::Result<()>;
+}
+
+impl ChildControl for std::process::Child {
+    fn poll_exit(&mut self) -> io::Result<Option<String>> {
+        std::process::Child::try_wait(self).map(|status| status.map(|status| status.to_string()))
+    }
+
+    fn terminate(&mut self) -> io::Result<()> {
+        self.kill()
+    }
+}
+
+/// Bounded stop policy: observe exit -> wait a bounded grace -> terminate explicitly -> wait a
+/// bounded time for the exit to be observed. Errors are fail-closed: callers must not respawn
+/// or return Quit as a clean exit while the old game process is still unaccounted for.
+pub(crate) fn stop_child_with<C: ChildControl + ?Sized>(
+    child: &mut C,
+    policy: ChildStopPolicy,
+    mut pause: impl FnMut(Duration),
+) -> Result<StopOutcome, String> {
+    match child.poll_exit() {
+        Ok(Some(_)) => return Ok(StopOutcome::AlreadyExited),
+        Ok(None) => {}
+        Err(error) => return Err(format!("could not check the previous game process: {error}")),
+    }
+    for _ in 0..policy.grace_polls {
+        pause(policy.tick);
+        match child.poll_exit() {
+            Ok(Some(_)) => return Ok(StopOutcome::Waited),
+            Ok(None) => {}
+            Err(error) => return Err(format!("could not check the previous game process: {error}")),
+        }
+    }
+    if let Err(error) = child.terminate() {
+        // TerminateProcess may report an error if the child exited just before the call; only
+        // accept that when the exit is actually observed.
+        return match child.poll_exit() {
+            Ok(Some(_)) => Ok(StopOutcome::AlreadyExited),
+            Ok(None) => Err(format!("could not terminate the previous game process: {error}")),
+            Err(poll) => Err(format!("could not terminate the previous game process: {error}; exit check failed: {poll}")),
+        };
+    }
+    for _ in 0..policy.kill_polls {
+        pause(policy.tick);
+        match child.poll_exit() {
+            Ok(Some(_)) => return Ok(StopOutcome::Terminated),
+            Ok(None) => {}
+            Err(error) => return Err(format!("could not check the previous game process after termination: {error}")),
+        }
+    }
+    Err(format!(
+        "the previous game process did not exit within {} ms after termination",
+        policy.kill_polls as u64 * policy.tick.as_millis().max(0) as u64
+    ))
+}
+
+/// Applies the safe child policy for a window follow-up choice:
+/// - Continue (applied/mismatch): leave the child for the normal `watch` (even if already exited).
+/// - Discard-and-continue / Retry / Quit (and unknown codes, treated as Quit): the old child is
+///   waited for (bounded) and/or terminated and its exit observed BEFORE returning, so no old
+///   game process can overlap a respawn and Quit does not detach a still-starting game.
+pub(crate) fn prepare_follow_up<C: ChildControl + ?Sized>(
+    code: u8,
+    child: Option<&mut C>,
+    policy: ChildStopPolicy,
+    pause: impl FnMut(Duration),
+) -> Result<StopOutcome, String> {
+    if code == FOLLOW_UP_CONTINUE {
+        return Ok(StopOutcome::KeptRunning);
+    }
+    match child {
+        Some(child) => stop_child_with(child, policy, pause),
+        None => Ok(StopOutcome::NoChild),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PendingAction {
@@ -280,12 +411,47 @@ fn parse_result(text: &str) -> Result<PendingResult, String> {
     };
     if status_text == "failed" {
         let error = fields.remove("error").ok_or_else(|| "missing error".to_owned())?;
+        if error.is_empty() {
+            return Err("empty error".into());
+        }
         if let Some(extra) = fields.keys().next() {
             return Err(format!("unknown field {extra}"));
         }
-        let action = PendingAction::parse(&action_text).unwrap_or(PendingAction::Backup);
-        let backup_id = (!backup_raw.is_empty()).then_some(backup_raw);
-        let created_unix_ns = created_raw.parse::<u128>().unwrap_or(0);
+        if !valid_profile_id(&active_profile_id) {
+            return Err(format!("invalid active_profile_id {active_profile_id}"));
+        }
+        if active_profile_name.is_empty() {
+            return Err("empty active_profile_name".into());
+        }
+        let (action, backup_id, created_unix_ns) = if profile_id.is_empty() {
+            // Detached sentinel written for an invalid pending file (no valid profile echo
+            // exists): only the exact empty-echo shape is accepted.
+            if action_text != "backup" || !backup_raw.is_empty() || created_raw != "0" {
+                return Err("invalid failed result request echo".into());
+            }
+            (PendingAction::Backup, None, 0)
+        } else {
+            if !valid_profile_id(&profile_id) {
+                return Err(format!("invalid profile_id {profile_id}"));
+            }
+            let action = PendingAction::parse(&action_text).ok_or_else(|| format!("invalid action {action_text}"))?;
+            let backup_id = match action {
+                PendingAction::Backup => {
+                    if !backup_raw.is_empty() {
+                        return Err("backup result must not name a backup id".into());
+                    }
+                    None
+                }
+                PendingAction::Restore => {
+                    if !valid_backup_id(&backup_raw) {
+                        return Err(format!("invalid backup_id {backup_raw}"));
+                    }
+                    Some(backup_raw)
+                }
+            };
+            let created_unix_ns = parse_u128("created_unix_ns", &created_raw)?;
+            (action, backup_id, created_unix_ns)
+        };
         return Ok(PendingResult {
             profile_id,
             action,
@@ -317,6 +483,9 @@ fn parse_result(text: &str) -> Result<PendingResult, String> {
     let created_unix_ns = parse_u128("created_unix_ns", &created_raw)?;
     if !valid_profile_id(&active_profile_id) {
         return Err(format!("invalid active_profile_id {active_profile_id}"));
+    }
+    if active_profile_name.is_empty() {
+        return Err("empty active_profile_name".into());
     }
     let status = match status_text.as_str() {
         "mismatch" => {
@@ -393,24 +562,49 @@ fn render_pending(request: &PendingRequest) -> Vec<u8> {
 }
 
 #[cfg(test)]
-fn render_result(result: &PendingResult) -> Vec<u8> {
-    let clean = |text: &str, max: usize| -> String {
-        let mut out = String::new();
-        let mut space = false;
-        for ch in text.chars() {
-            let ch = if ch.is_control() { ' ' } else { ch };
-            if ch == ' ' {
-                if space {
-                    continue;
-                }
-                space = true;
-            } else {
-                space = false;
+fn test_sanitize_text(text: &str) -> String {
+    let mut out = String::new();
+    let mut last_space = false;
+    for ch in text.chars() {
+        let ch = if ch.is_control() { ' ' } else { ch };
+        if ch == ' ' {
+            if last_space {
+                continue;
             }
-            out.push(ch);
+            last_space = true;
+        } else {
+            last_space = false;
         }
-        out.trim().chars().take(max).collect()
-    };
+        out.push(ch);
+    }
+    out.trim().to_owned()
+}
+
+#[cfg(test)]
+fn test_bounded_marked(text: &str, max_chars: usize, max_bytes: usize) -> String {
+    let clean = test_sanitize_text(text);
+    if clean.chars().count() <= max_chars && clean.len() <= max_bytes {
+        return clean;
+    }
+    let marker_chars = TEST_TRUNCATION_MARKER.chars().count();
+    let char_budget = max_chars.saturating_sub(marker_chars);
+    let byte_budget = max_bytes.saturating_sub(TEST_TRUNCATION_MARKER.len());
+    let mut end = 0usize;
+    let mut chars = 0usize;
+    for (idx, ch) in clean.char_indices() {
+        if chars >= char_budget || idx + ch.len_utf8() > byte_budget {
+            break;
+        }
+        chars += 1;
+        end = idx + ch.len_utf8();
+    }
+    let mut out = clean[..end].trim_end().to_owned();
+    out.push_str(TEST_TRUNCATION_MARKER);
+    out
+}
+
+#[cfg(test)]
+fn render_result(result: &PendingResult) -> Vec<u8> {
     let mut lines = vec![
         format!("version={FORMAT_VERSION}"),
         format!(
@@ -425,8 +619,8 @@ fn render_result(result: &PendingResult) -> Vec<u8> {
         format!("action={}", result.action.as_str()),
         format!("backup_id={}", result.backup_id.as_deref().unwrap_or("")),
         format!("created_unix_ns={}", result.created_unix_ns),
-        format!("active_profile_id={}", clean(&result.active_profile_id, 16)),
-        format!("active_profile_name={}", clean(&result.active_profile_name, 64)),
+        format!("active_profile_id={}", test_bounded_marked(&result.active_profile_id, 16, 16)),
+        format!("active_profile_name={}", test_bounded_marked(&result.active_profile_name, TEST_MAX_NAME_CHARS, TEST_MAX_NAME_BYTES)),
     ];
     match &result.status {
         ResultStatus::Applied(AppliedOutcome::Backup(info)) => {
@@ -452,7 +646,7 @@ fn render_result(result: &PendingResult) -> Vec<u8> {
             }
         }
         ResultStatus::Mismatch { .. } => {}
-        ResultStatus::Failed { error } => lines.push(format!("error={}", clean(error, 240))),
+        ResultStatus::Failed { error } => lines.push(format!("error={}", test_bounded_marked(error, TEST_MAX_ERROR_CHARS, TEST_MAX_ERROR_BYTES))),
     }
     let mut text = lines.join("\n");
     text.push('\n');
@@ -685,7 +879,7 @@ mod tests {
         }
     }
 
-    fn request(action: PendingAction, profile: &str, backup: Option<&str>) -> PendingRequest {
+    fn make_request(action: PendingAction, profile: &str, backup: Option<&str>) -> PendingRequest {
         PendingRequest { profile_id: profile.to_owned(), action, backup_id: backup.map(str::to_owned), created_unix_ns: 1_790_000_000_000_000_000 }
     }
 
@@ -710,7 +904,7 @@ mod tests {
     #[test]
     fn pending_file_round_trips_and_rejects_corrupt_oversize_or_invalid() {
         let t = Scratch::new("file");
-        let backup = request(PendingAction::Backup, "main", None);
+        let backup = make_request(PendingAction::Backup, "main", None);
         write_pending(&t.config, &backup).unwrap();
         let text = fs::read_to_string(t.pending_path()).unwrap();
         assert!(text.starts_with("version=1\n"));
@@ -720,7 +914,7 @@ mod tests {
         // Atomic write leaves no temporary file.
         let leftovers: Vec<_> = fs::read_dir(&t.config).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
-        let restore = request(PendingAction::Restore, "p2", Some("manual-0123456789abcdef"));
+        let restore = make_request(PendingAction::Restore, "p2", Some("manual-0123456789abcdef"));
         write_pending(&t.config, &restore).unwrap();
         assert_eq!(read_pending(&t.config), PendingRead::Valid(restore));
         let path = t.pending_path();
@@ -767,14 +961,14 @@ mod tests {
     #[test]
     fn result_record_round_trips_for_applied_backup_restore_mismatch_and_failure() {
         let t = Scratch::new("result");
-        let req = request(PendingAction::Backup, "main", None);
+        let req = make_request(PendingAction::Backup, "main", None);
         let mut result = applied_backup(&req);
         write_result(&t.config, &result).unwrap();
         assert_eq!(read_result(&t.config).unwrap(), Some(result.clone()));
         assert!(result.matches_request(&req));
-        assert!(!result.matches_request(&request(PendingAction::Backup, "p2", None)));
+        assert!(!result.matches_request(&make_request(PendingAction::Backup, "p2", None)));
 
-        let restore_req = request(PendingAction::Restore, "main", Some("manual-0123456789abcdef"));
+        let restore_req = make_request(PendingAction::Restore, "main", Some("manual-0123456789abcdef"));
         result = PendingResult {
             profile_id: restore_req.profile_id.clone(),
             action: PendingAction::Restore,
@@ -842,13 +1036,13 @@ mod tests {
     #[test]
     fn phase_tracks_waiting_applied_mismatch_failure_child_exit_and_game_begun_fallback() {
         let t = Scratch::new("phase");
-        let req = request(PendingAction::Restore, "main", Some("manual-0123456789abcdef"));
+        let req = make_request(PendingAction::Restore, "main", Some("manual-0123456789abcdef"));
         write_pending(&t.config, &req).unwrap();
         assert_eq!(phase_from(&t.config, &req, false, false, None, None), LaunchPhase::Waiting);
 
         // Applied result only counts once the pending file has been cleared; the game clears it
         // only after verified success, so a still-present pending file stays Waiting while running.
-        let mut applied = applied_backup(&request(PendingAction::Backup, "main", None));
+        let mut applied = applied_backup(&make_request(PendingAction::Backup, "main", None));
         applied.profile_id = req.profile_id.clone();
         applied.action = req.action;
         applied.backup_id = req.backup_id.clone();
@@ -920,7 +1114,7 @@ mod tests {
                 if active_profile_id == "p2" && active_profile_name == "Player 2"
         ));
         // Replacing the pending file while the game starts is reported safely.
-        let other = request(PendingAction::Backup, "main", None);
+        let other = make_request(PendingAction::Backup, "main", None);
         write_pending(&t.config, &other).unwrap();
         assert!(matches!(phase_from(&t.config, &req, false, false, None, None), LaunchPhase::Failed { .. }));
     }
@@ -937,13 +1131,13 @@ mod tests {
         assert!(summary.contains("Not pinned") && summary.contains("1970-01-01 00:00 UTC") && summary.contains("9 files") && summary.contains("8.5 KiB") && summary.contains("manual-1"), "{summary}");
         // Fixture bytes are compatible with the native game's schema (same literal sample).
         let sample = "version=1\nprofile_id=main\naction=restore\nbackup_id=manual-0123456789abcdef\ncreated_unix_ns=1790000000000000000\n";
-        assert_eq!(parse_pending(sample).unwrap(), request(PendingAction::Restore, "main", Some("manual-0123456789abcdef")));
+        assert_eq!(parse_pending(sample).unwrap(), make_request(PendingAction::Restore, "main", Some("manual-0123456789abcdef")));
     }
 
     #[test]
     fn discard_clears_pending_and_returns_to_normal_no_prompt_launch() {
         let t = Scratch::new("discard");
-        let req = request(PendingAction::Restore, "main", Some("manual-0123456789abcdef"));
+        let req = make_request(PendingAction::Restore, "main", Some("manual-0123456789abcdef"));
         write_pending(&t.config, &req).unwrap();
         let failed = PendingResult {
             profile_id: req.profile_id.clone(),
@@ -965,6 +1159,375 @@ mod tests {
         assert_eq!(read_pending(&t.config), PendingRead::Missing);
         assert!(!read_pending(&t.config).requires_prompt(), "no pending request after discard -> normal no-prompt launch");
         assert_eq!(read_result(&t.config).unwrap(), None);
+    }
+
+    #[derive(Default)]
+    struct FakeChild {
+        alive: bool,
+        graceful_polls: Option<usize>,
+        post_terminate_polls: Option<usize>,
+        terminate_error: Option<&'static str>,
+        poll_error: Option<&'static str>,
+        polls: usize,
+        terminate_calls: usize,
+        terminated: bool,
+        polls_after_terminate: usize,
+    }
+
+    impl ChildControl for FakeChild {
+        fn poll_exit(&mut self) -> io::Result<Option<String>> {
+            if let Some(error) = self.poll_error {
+                return Err(io::Error::other(error));
+            }
+            self.polls += 1;
+            if !self.alive {
+                return Ok(Some("exit status: 0".into()));
+            }
+            if !self.terminated {
+                if self.graceful_polls.is_some_and(|n| self.polls >= n) {
+                    self.alive = false;
+                    return Ok(Some("exit status: 0".into()));
+                }
+                return Ok(None);
+            }
+            self.polls_after_terminate += 1;
+            if self.post_terminate_polls.is_some_and(|n| self.polls_after_terminate >= n) {
+                self.alive = false;
+                return Ok(Some("exit status: 1".into()));
+            }
+            Ok(None)
+        }
+
+        fn terminate(&mut self) -> io::Result<()> {
+            if let Some(error) = self.terminate_error {
+                return Err(io::Error::other(error));
+            }
+            self.terminate_calls += 1;
+            self.terminated = true;
+            Ok(())
+        }
+    }
+
+    const TEST_POLICY: ChildStopPolicy = ChildStopPolicy { grace_polls: 2, kill_polls: 3, tick: Duration::from_millis(20) };
+
+    #[test]
+    fn child_stop_policy_waits_bounded_terminates_and_fails_closed() {
+        // Already exited: observed, never terminated.
+        let mut exited = FakeChild { alive: false, ..FakeChild::default() };
+        assert_eq!(stop_child_with(&mut exited, TEST_POLICY, |_| {}), Ok(StopOutcome::AlreadyExited));
+        assert_eq!((exited.terminate_calls, exited.alive), (0, false));
+
+        // Exits on its own during the bounded grace wait: never terminated.
+        let mut graceful = FakeChild { alive: true, graceful_polls: Some(2), ..FakeChild::default() };
+        assert_eq!(stop_child_with(&mut graceful, TEST_POLICY, |_| {}), Ok(StopOutcome::Waited));
+        assert_eq!((graceful.terminate_calls, graceful.alive), (0, false));
+
+        // Still alive after grace: terminated explicitly, then its exit is observed (bounded).
+        let mut alive = FakeChild { alive: true, post_terminate_polls: Some(2), ..FakeChild::default() };
+        assert_eq!(stop_child_with(&mut alive, TEST_POLICY, |_| {}), Ok(StopOutcome::Terminated));
+        assert_eq!((alive.terminate_calls, alive.alive), (1, false));
+
+        // Terminated but never exits within the bounded wait: fail closed with error.
+        let mut stuck = FakeChild { alive: true, post_terminate_polls: None, ..FakeChild::default() };
+        let error = stop_child_with(&mut stuck, TEST_POLICY, |_| {}).unwrap_err();
+        assert!(error.contains("did not exit within"), "{error}");
+        assert_eq!(stuck.terminate_calls, 1);
+        assert!(stuck.alive);
+
+        // Terminate itself fails and the child is still alive: fail closed.
+        let mut denied = FakeChild { alive: true, terminate_error: Some("access denied"), ..FakeChild::default() };
+        let error = stop_child_with(&mut denied, TEST_POLICY, |_| {}).unwrap_err();
+        assert!(error.contains("could not terminate"), "{error}");
+        assert!(denied.alive);
+
+        // Poll error is reported, not ignored.
+        let mut broken = FakeChild { alive: true, poll_error: Some("probe failed"), ..FakeChild::default() };
+        let error = stop_child_with(&mut broken, TEST_POLICY, |_| {}).unwrap_err();
+        assert!(error.contains("could not check"), "{error}");
+    }
+
+    #[test]
+    fn follow_up_actions_stop_old_child_for_retry_discard_quit_but_not_continue() {
+        // Continue keeps the child running for watch (applied/mismatch outcome).
+        let mut running = FakeChild { alive: true, ..FakeChild::default() };
+        assert_eq!(prepare_follow_up(FOLLOW_UP_CONTINUE, Some(&mut running), TEST_POLICY, |_| {}), Ok(StopOutcome::KeptRunning));
+        assert_eq!((running.terminate_calls, running.alive), (0, true));
+
+        // Retry, Discard-and-continue and Quit each clean the alive child before returning.
+        for code in [FOLLOW_UP_DISCARD, FOLLOW_UP_RETRY, FOLLOW_UP_QUIT] {
+            let mut child = FakeChild { alive: true, post_terminate_polls: Some(1), ..FakeChild::default() };
+            assert_eq!(prepare_follow_up(code, Some(&mut child), TEST_POLICY, |_| {}), Ok(StopOutcome::Terminated));
+            assert_eq!((child.terminate_calls, child.alive), (1, false), "code {code} must stop the old child");
+        }
+        // Already-exited child: observed/reaped, no kill.
+        for code in [FOLLOW_UP_DISCARD, FOLLOW_UP_RETRY, FOLLOW_UP_QUIT] {
+            let mut child = FakeChild { alive: false, ..FakeChild::default() };
+            assert_eq!(prepare_follow_up(code, Some(&mut child), TEST_POLICY, |_| {}), Ok(StopOutcome::AlreadyExited));
+            assert_eq!(child.terminate_calls, 0);
+        }
+        // Invalid pending state has no child.
+        assert_eq!(prepare_follow_up(FOLLOW_UP_RETRY, None::<&mut FakeChild>, TEST_POLICY, |_| {}), Ok(StopOutcome::NoChild));
+        // Unknown code is cleaned like Quit.
+        let mut unknown = FakeChild { alive: true, post_terminate_polls: Some(1), ..FakeChild::default() };
+        assert_eq!(prepare_follow_up(99, Some(&mut unknown), TEST_POLICY, |_| {}), Ok(StopOutcome::Terminated));
+        assert!(!unknown.alive);
+    }
+
+    #[test]
+    fn pending_replaced_while_child_alive_fails_and_cleans_old_child_before_follow_up() {
+        let t = Scratch::new("replaced");
+        let request = make_request(PendingAction::Restore, "main", Some("manual-0123456789abcdef"));
+        write_pending(&t.config, &request).unwrap();
+        let replacement = make_request(PendingAction::Backup, "main", None);
+        write_pending(&t.config, &replacement).unwrap();
+        // The phase reports the replacement immediately, with child_ended=false while the old
+        // game process is still starting.
+        assert!(matches!(
+            phase_from(&t.config, &request, false, false, None, None),
+            LaunchPhase::Failed { child_ended: false, .. }
+        ));
+        // Every follow-up action (Discard/Retry/Quit) stops the old child before the supervisor
+        // can respawn or exit; simulate a single-process slot so overlap is impossible.
+        let mut games_alive = 1usize;
+        let mut max_alive = 1usize;
+        for code in [FOLLOW_UP_DISCARD, FOLLOW_UP_RETRY, FOLLOW_UP_QUIT] {
+            let mut old_child = FakeChild { alive: true, post_terminate_polls: Some(1), ..FakeChild::default() };
+            assert_eq!(prepare_follow_up(code, Some(&mut old_child), TEST_POLICY, |_| {}), Ok(StopOutcome::Terminated));
+            assert!(!old_child.alive, "old child stopped before action {code}");
+            games_alive -= 1;
+            // Only after the old child is observed gone may a retry/discard respawn occur.
+            if matches!(code, FOLLOW_UP_DISCARD | FOLLOW_UP_RETRY) {
+                games_alive += 1;
+            }
+            max_alive = max_alive.max(games_alive);
+        }
+        assert_eq!(max_alive, 1, "no two game processes overlap");
+        // If the old child cannot be stopped, preparation returns an error (caller fails
+        // closed and never respawns).
+        let mut stuck = FakeChild { alive: true, post_terminate_polls: None, ..FakeChild::default() };
+        assert!(prepare_follow_up(FOLLOW_UP_RETRY, Some(&mut stuck), TEST_POLICY, |_| {}).is_err());
+        assert!(stuck.alive);
+    }
+
+    #[test]
+    fn applied_and_mismatch_confirmed_after_child_exit_stay_terminal_without_killing() {
+        // Applied result + pending cleared + child already exited: still Applied; Continue keeps
+        // the exited child handle for the normal watch (no terminate).
+        let t = Scratch::new("applied-exited");
+        let request = make_request(PendingAction::Backup, "main", None);
+        write_pending(&t.config, &request).unwrap();
+        let applied = PendingResult {
+            profile_id: request.profile_id.clone(),
+            action: PendingAction::Backup,
+            backup_id: None,
+            created_unix_ns: request.created_unix_ns,
+            active_profile_id: "main".into(),
+            active_profile_name: "Player 1".into(),
+            status: ResultStatus::Applied(AppliedOutcome::Backup(BackupSummary {
+                id: "manual-0123456789abcdef".into(),
+                files: 9,
+                bytes: 8_752,
+                created_unix_ns: 1_790_000_000_100_000_000,
+                pinned: false,
+            })),
+        };
+        write_result(&t.config, &applied).unwrap();
+        clear_pending(&t.config).unwrap();
+        assert_eq!(phase_from(&t.config, &request, true, false, None, None), LaunchPhase::Applied(applied));
+        let mut exited = FakeChild { alive: false, ..FakeChild::default() };
+        assert_eq!(prepare_follow_up(FOLLOW_UP_CONTINUE, Some(&mut exited), TEST_POLICY, |_| {}), Ok(StopOutcome::KeptRunning));
+        assert_eq!(exited.terminate_calls, 0);
+
+        // Mismatch result + pending intact + child already exited: still Mismatch notice;
+        // Continue hands the exited child to watch, no kill.
+        let t = Scratch::new("mismatch-exited");
+        let request = make_request(PendingAction::Restore, "p2", Some("manual-0123456789abcdef"));
+        write_pending(&t.config, &request).unwrap();
+        let mismatch = PendingResult {
+            profile_id: request.profile_id.clone(),
+            action: request.action,
+            backup_id: request.backup_id.clone(),
+            created_unix_ns: request.created_unix_ns,
+            active_profile_id: "main".into(),
+            active_profile_name: "Player 1".into(),
+            status: ResultStatus::Mismatch { active_profile_id: "main".into(), active_profile_name: "Player 1".into() },
+        };
+        write_result(&t.config, &mismatch).unwrap();
+        assert!(matches!(phase_from(&t.config, &request, true, false, None, None), LaunchPhase::Mismatch(_)));
+        let mut exited = FakeChild { alive: false, ..FakeChild::default() };
+        assert_eq!(prepare_follow_up(FOLLOW_UP_CONTINUE, Some(&mut exited), TEST_POLICY, |_| {}), Ok(StopOutcome::KeptRunning));
+        assert_eq!(exited.terminate_calls, 0);
+
+        // Stored failure with child already exited: failure buttons; Discard/Retry/Quit observe
+        // the already-exited child and never call terminate on it.
+        write_result(
+            &t.config,
+            &PendingResult {
+                profile_id: request.profile_id.clone(),
+                action: request.action,
+                backup_id: request.backup_id.clone(),
+                created_unix_ns: request.created_unix_ns,
+                active_profile_id: "main".into(),
+                active_profile_name: "Player 1".into(),
+                status: ResultStatus::Failed { error: "save restore refused".into() },
+            },
+        )
+        .unwrap();
+        assert!(matches!(phase_from(&t.config, &request, true, false, None, None), LaunchPhase::Failed { child_ended: false, .. }));
+        for code in [FOLLOW_UP_DISCARD, FOLLOW_UP_RETRY, FOLLOW_UP_QUIT] {
+            let mut exited = FakeChild { alive: false, ..FakeChild::default() };
+            assert_eq!(prepare_follow_up(code, Some(&mut exited), TEST_POLICY, |_| {}), Ok(StopOutcome::AlreadyExited));
+            assert_eq!(exited.terminate_calls, 0);
+        }
+    }
+
+    #[test]
+    fn launcher_parse_result_validates_profile_and_backup_fields_and_accepts_deleted_pnnn() {
+        let t = Scratch::new("validate-result");
+        // Deleted/renamed p123 ids are valid in pending and result records.
+        let request = make_request(PendingAction::Restore, "p123", Some("manual-0123456789abcdef"));
+        write_pending(&t.config, &request).unwrap();
+        assert_eq!(read_pending(&t.config), PendingRead::Valid(request.clone()));
+        let mismatch = PendingResult {
+            profile_id: "p123".into(),
+            action: PendingAction::Restore,
+            backup_id: Some("manual-0123456789abcdef".into()),
+            created_unix_ns: request.created_unix_ns,
+            active_profile_id: "main".into(),
+            active_profile_name: "Player 1".into(),
+            status: ResultStatus::Mismatch { active_profile_id: "main".into(), active_profile_name: "Player 1".into() },
+        };
+        write_result(&t.config, &mismatch).unwrap();
+        assert_eq!(read_result(&t.config).unwrap(), Some(mismatch.clone()));
+        assert!(mismatch.matches_request(&request));
+
+        let base = |status: &str, profile: &str, action: &str, backup: &str, created: &str, active_id: &str, active_name: &str, extra: &str| {
+            let mut text = format!(
+                "version=1\nstatus={status}\nprofile_id={profile}\naction={action}\nbackup_id={backup}\ncreated_unix_ns={created}\nactive_profile_id={active_id}\nactive_profile_name={active_name}\n"
+            );
+            text.push_str(extra);
+            text.push('\n');
+            text
+        };
+        // Sentinel failure record for an invalid pending file (no valid profile echo) is accepted.
+        let sentinel = base("failed", "", "backup", "", "0", "main", "Player 1", "error=invalid queued save request: bad version");
+        assert!(parse_result(&sentinel).is_ok());
+        // Invalid failed echoes are rejected safely.
+        for (name, text) in [
+            ("failed_bad_profile", base("failed", "../escape", "backup", "", "1", "main", "Player 1", "error=disk full")),
+            ("failed_bad_p9999", base("failed", "p9999", "backup", "", "1", "main", "Player 1", "error=disk full")),
+            ("failed_restore_empty_backup", base("failed", "main", "restore", "", "1", "main", "Player 1", "error=disk full")),
+            ("failed_restore_bad_backup", base("failed", "main", "restore", "../x", "1", "main", "Player 1", "error=disk full")),
+            ("failed_backup_with_id", base("failed", "main", "backup", "manual-1", "1", "main", "Player 1", "error=disk full")),
+            ("failed_bad_action", base("failed", "main", "delete", "", "1", "main", "Player 1", "error=disk full")),
+            ("failed_bad_active", base("failed", "main", "backup", "", "1", "p9999", "Player 1", "error=disk full")),
+            ("failed_empty_name", base("failed", "main", "backup", "", "1", "main", "", "error=disk full")),
+            ("failed_empty_error", base("failed", "main", "backup", "", "1", "main", "Player 1", "error=")),
+            ("failed_bad_created", base("failed", "main", "backup", "", "abc", "main", "Player 1", "error=disk full")),
+            (
+                "mismatch_bad_profile",
+                base("mismatch", "p9999", "backup", "", "1", "main", "Player 1", ""),
+            ),
+            (
+                "mismatch_bad_backup",
+                base("mismatch", "main", "restore", "../x", "1", "main", "Player 1", ""),
+            ),
+            (
+                "mismatch_bad_active",
+                base("mismatch", "main", "backup", "", "1", "../x", "Player 1", ""),
+            ),
+            (
+                "applied_bad_result_id",
+                base("applied", "main", "backup", "", "1", "main", "Player 1", "result_backup_id=../x\nresult_files=1\nresult_bytes=1\nresult_created_unix_ns=1\nresult_pinned=0"),
+            ),
+            (
+                "applied_restore_mismatch_id",
+                base("applied", "main", "restore", "manual-0123456789abcdef", "1", "main", "Player 1", "restored_backup_id=manual-other\nrestored_files=1\nrestored_bytes=1\npre_restore_id="),
+            ),
+        ] {
+            assert!(parse_result(&text).is_err(), "{name} must be rejected: {text}");
+            fs::write(t.result_path(), &text).unwrap();
+            assert!(read_result(&t.config).is_err(), "{name} read_result must fail safely");
+            // A rejected result is ignored by phase_from: still Waiting while the child runs.
+            assert_eq!(phase_from(&t.config, &request, false, false, None, None), LaunchPhase::Waiting, "{name}");
+        }
+    }
+
+    #[test]
+    fn launcher_result_record_accepts_long_multibyte_fields_over_old_cap_and_marks_truncation() {
+        let t = Scratch::new("long-result");
+        let request = make_request(PendingAction::Restore, "main", Some("manual-0123456789abcdef"));
+        // Near old 1024-B cap: 64 CJK name chars (192 B) + 240 CJK error chars (720 B) + ids/fields.
+        let long_name = "汉".repeat(64);
+        let long_error = "错".repeat(240);
+        let failed = PendingResult {
+            profile_id: "main".into(),
+            action: PendingAction::Restore,
+            backup_id: Some("manual-0123456789abcdef".into()),
+            created_unix_ns: request.created_unix_ns,
+            active_profile_id: "main".into(),
+            active_profile_name: long_name.clone(),
+            status: ResultStatus::Failed { error: long_error.clone() },
+        };
+        let rendered = render_result(&failed);
+        assert!(rendered.len() > 1024, "fixture must exceed the old 1024-B cap: {}", rendered.len());
+        assert!(rendered.len() as u64 <= MAX_RESULT_BYTES);
+        write_result(&t.config, &failed).unwrap();
+        let read = read_result(&t.config).unwrap().unwrap();
+        let ResultStatus::Failed { error } = &read.status else { panic!("failed result") };
+        assert_eq!(error, &long_error, "within-budget multibyte error preserved");
+        assert_eq!(read.active_profile_name, long_name, "within-budget multibyte name preserved");
+        assert!(read.matches_request(&request));
+
+        // Over the field budgets: truncated on UTF-8 char boundaries with an explicit marker,
+        // still a valid schema/size record (no data loss or invalid UTF-8).
+        let over = PendingResult {
+            profile_id: "main".into(),
+            action: PendingAction::Restore,
+            backup_id: Some("manual-0123456789abcdef".into()),
+            created_unix_ns: request.created_unix_ns,
+            active_profile_id: "main".into(),
+            active_profile_name: "名".repeat(100),
+            status: ResultStatus::Failed { error: "字".repeat(400) },
+        };
+        write_result(&t.config, &over).unwrap();
+        let bytes = fs::read(t.result_path()).unwrap();
+        assert!(bytes.len() as u64 <= MAX_RESULT_BYTES);
+        let read = read_result(&t.config).unwrap().unwrap();
+        assert!(read.active_profile_name.ends_with("...[truncated]"), "{}", read.active_profile_name);
+        assert!(read.active_profile_name.len() <= TEST_MAX_NAME_BYTES);
+        let ResultStatus::Failed { error } = &read.status else { panic!("failed result") };
+        assert!(error.ends_with("...[truncated]"), "{error}");
+        assert!(error.chars().count() <= TEST_MAX_ERROR_CHARS);
+        assert!(error.len() <= TEST_MAX_ERROR_BYTES);
+        assert!(std::str::from_utf8(&bytes).is_ok());
+
+        // Worst-case multibyte applied restore with maximum ids still fits the widened bound.
+        let long_id = format!("manual-{}", "a".repeat(153));
+        assert_eq!(long_id.len(), 160);
+        let pre_id = format!("pre-{}", "b".repeat(156));
+        assert_eq!(pre_id.len(), 160);
+        let worst = PendingResult {
+            profile_id: "p123".into(),
+            action: PendingAction::Restore,
+            backup_id: Some(long_id.clone()),
+            created_unix_ns: u128::MAX,
+            active_profile_id: "p123".into(),
+            active_profile_name: "汉".repeat(64),
+            status: ResultStatus::Applied(AppliedOutcome::Restore {
+                backup_id: long_id,
+                files: usize::MAX,
+                bytes: u64::MAX,
+                pre_restore: Some(BackupSummary { id: pre_id, files: usize::MAX, bytes: u64::MAX, created_unix_ns: u128::MAX, pinned: true }),
+            }),
+        };
+        let bytes = render_result(&worst);
+        assert!(bytes.len() as u64 <= MAX_RESULT_BYTES, "worst-case result {} <= {}", bytes.len(), MAX_RESULT_BYTES);
+        write_result(&t.config, &worst).unwrap();
+        assert!(read_result(&t.config).unwrap().is_some());
+        // Strict size bound still rejects one byte over the widened cap.
+        fs::write(t.result_path(), vec![b'x'; (MAX_RESULT_BYTES + 1) as usize]).unwrap();
+        assert!(read_result(&t.config).unwrap_err().contains("too large"));
     }
 
     const NEW_KEYS: &[&str] = &[

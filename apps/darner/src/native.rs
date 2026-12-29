@@ -347,6 +347,9 @@ fn supervise_pending(
                     pending_ui::WindowResult::Retry => continue,
                     pending_ui::WindowResult::Quit => return Ok(None),
                     pending_ui::WindowResult::Continue(_) => continue,
+                    pending_ui::WindowResult::ChildStopFailed(error) => {
+                        bail!("could not stop the previous game process safely: {error}")
+                    }
                     pending_ui::WindowResult::NoWindow(_) => match fallback_invalid(config_dir, &error, &profiles, log) {
                         pending_ui::FallbackDecision::DiscardAndContinue => continue,
                         pending_ui::FallbackDecision::Retry => continue,
@@ -370,6 +373,9 @@ fn supervise_pending(
                     pending_ui::WindowResult::DiscardAndContinue => continue,
                     pending_ui::WindowResult::Retry => continue,
                     pending_ui::WindowResult::Quit => return Ok(None),
+                    pending_ui::WindowResult::ChildStopFailed(error) => {
+                        bail!("could not stop the previous game process safely: {error}")
+                    }
                     pending_ui::WindowResult::NoWindow(child) => {
                         let Some(child) = child else { continue };
                         match fallback_game(config_dir, &request, child, &profiles, log, fallback_log)? {
@@ -408,6 +414,13 @@ fn fallback_invalid(config_dir: &Path, error: &str, profiles: &[darner_hle::prof
             },
             other => return other,
         }
+    }
+}
+
+fn stop_fallback_child(child: &mut std::process::Child, code: u8) -> Result<()> {
+    match pending::prepare_follow_up(code, Some(child), pending::ChildStopPolicy::PRODUCTION, |tick| std::thread::sleep(tick)) {
+        Ok(_) => Ok(()),
+        Err(error) => bail!("could not stop the previous game process safely: {error}"),
     }
 }
 
@@ -460,13 +473,24 @@ fn fallback_game(
                     let scene = pending_ui::scene(&view, profiles, log);
                     match pending_ui::fallback_decision(&scene) {
                         pending_ui::FallbackDecision::DiscardAndContinue => {
+                            // Stop the old game child before clearing/continuing so it cannot
+                            // overlap the normal launch that follows; fail closed if it cannot
+                            // be stopped.
+                            stop_fallback_child(&mut child, pending::FOLLOW_UP_DISCARD)?;
                             match pending::clear_pending(config_dir).and_then(|_| pending::clear_result(config_dir)) {
                                 Ok(()) => return Ok(FallbackFlow::Retry),
                                 Err(failure) => discard_error = Some(failure),
                             }
                         }
-                        pending_ui::FallbackDecision::Retry => return Ok(FallbackFlow::Retry),
-                        pending_ui::FallbackDecision::Quit => return Ok(FallbackFlow::Quit),
+                        pending_ui::FallbackDecision::Retry => {
+                            stop_fallback_child(&mut child, pending::FOLLOW_UP_RETRY)?;
+                            return Ok(FallbackFlow::Retry);
+                        }
+                        pending_ui::FallbackDecision::Quit => {
+                            // Quit must not leave a still-starting game attached to nothing.
+                            stop_fallback_child(&mut child, pending::FOLLOW_UP_QUIT)?;
+                            return Ok(FallbackFlow::Quit);
+                        }
                     }
                 }
             }
@@ -866,6 +890,24 @@ mod tests {
         std::fs::write(&fallback, "WARN one\nERROR darner_pc::start: the game cannot start: the disk is full\n").unwrap();
         let why = watch(ends("1"), Some(&none), &at.0, &fallback).unwrap_err().to_string();
         assert!(why.starts_with("the game ended while starting: the disk is full (its log: ") && why.contains("native.log"), "{why}");
+    }
+
+    #[test]
+    fn a_child_already_observed_exited_is_still_reported_by_watch() {
+        let at = Scratch::new("watch-reaped");
+        let fallback = at.0.join("logs").join(LOG_FALLBACK);
+        let log = at.0.join("none.log");
+        let mut child = Command::new("cmd").args(["/c", "exit", "3"]).stdout(Stdio::null()).spawn().unwrap();
+        let mut polls = 0;
+        while child.try_wait().unwrap().is_none() {
+            polls += 1;
+            assert!(polls < 200, "test child did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Applied/mismatch confirmed after the child exited hands this child to watch; it must
+        // report the exit status (not hang or silently succeed).
+        let why = watch(child, Some(&log), &at.0, &fallback).unwrap_err().to_string();
+        assert!(why.contains('3'), "{why}");
     }
 
     #[test]
