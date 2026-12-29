@@ -305,7 +305,7 @@ const ROWS: usize = 11;
 /// over the foot's line, as the design puts it (one line always, so the box never grows).
 const ROWS_OVER_BAR: usize = 10;
 const BAR_TOP: f32 = 598.0;
-const ABOUT_LEFT: f32 = 800.0;
+const ABOUT_LEFT: f32 = 776.0;
 const FOOT_LINE: f32 = 652.0;
 /// The middle of the foot's text.
 const FOOT_TEXT: f32 = 674.0;
@@ -1506,7 +1506,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
     }
 
     // Beside the list: what the row picked is and does.
-    let right = px(w - 36.0);
+    let right = px(w - 24.0);
     let left = px(g.about_left);
     // The description stops above the bar.
     let mut floor = if g.dock {
@@ -1585,7 +1585,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
     let head = f_title(21.0);
     let mut top = stack.map_or(px(g.about_top), |t| t + px(10.0));
     if v.preview && !g.dock && v.question.is_none() && v.bar.as_ref().is_none_or(|b|b.open.is_none()) && floor>px(440.) {
-        hits.window=Some(rect(g.about_left,140.,w-36.,242.));
+        hits.window=Some(rect(g.about_left,140.,w-24.,242.));
         let hold = if v.tools_key == "T" { "Hold V for fullscreen" } else { "Hold L3 for fullscreen" };
         c.text_mid(left,px(256.),&format!("Live scene    •    {hold}"),f_mono(10.5,true),theme::BRASS,false);
         top=px(274.);
@@ -1598,7 +1598,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
         c.text_mid(left, top + lh / 2, &line, head, theme::INK, false);
         top += lh;
     }
-    top += px(8.0);
+    top += px(6.0);
     c.shade(
         (left as f32, top as f32, right as f32, top as f32 + hair),
         theme::ACCENT,
@@ -1606,7 +1606,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
         0.55,
         0.55,
     );
-    top += px(14.0);
+    top += px(10.0);
     let body = font(15.5, false);
     // The row's values keep their room (up to five lines, the marked one among them): a long
     // description used to push them out of the panel (F1 feedback, 12-16).
@@ -1614,9 +1614,9 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
     let value_room = if value_rows > 0 { value_rows * (c.text_size("0", body).1 + px(2.0)) + px(8.0) } else { 0 };
     let text_floor = (floor - value_room).max(top);
     // The parts of the description, in order: text, colour, gap after.
-    let mut parts: Vec<(&str, Rgb, i32)> = vec![(v.about.as_str(), theme::LABEL, px(10.0))];
+    let mut parts: Vec<(&str, Rgb, i32)> = vec![(v.about.as_str(), theme::LABEL, px(8.0))];
     for note in &v.notes {
-        // The notes: the pink part, and after a tab plain help in the label's colour.
+        // The notes: the amber part, and after a tab plain help in the brass colour.
         let (lead, plain) = note.split_once('\t').unwrap_or((note, ""));
         if !lead.trim().is_empty() {
             parts.push((lead, theme::AMBER, px(2.0)));
@@ -1625,20 +1625,23 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
             parts.push((plain, theme::BRASS, px(2.0)));
         }
     }
+    // Tight body leading (0.9 of GDI's boxed line height + 1px) keeps the long Trainer conflict
+    // notes fully visible in the right pane without shrinking the copy below 12pt.
+    let pitch = |lh: i32| ((lh as f32 * 0.9).round() as i32 + px(1.0)).max(px(2.0));
     let height_of = |c: &mut Canvas, face: Face| -> i32 {
         parts
             .iter()
             .map(|&(text, _, gap)| {
-                wrapped(c, text, face, right - left).iter().map(|l| c.text_size(l, face).1 + px(2.0)).sum::<i32>() + gap
+                wrapped(c, text, face, right - left).iter().map(|l| pitch(c.text_size(l, face).1)).sum::<i32>() + gap
             })
             .sum()
     };
-    // The largest face it fits in, down to 13 points; else the smallest, cut with an ellipsis.
-    let text_face = [17.0, 15.5, 14.0, 13.0]
+    // The largest face it fits in, down to 12 points; else the smallest, cut with an ellipsis.
+    let text_face = [17.0, 15.5, 14.0, 13.0, 12.5, 12.0]
         .into_iter()
         .map(|size| font(size, false))
         .find(|&face| top + height_of(&mut c, face) <= text_floor)
-        .unwrap_or_else(|| font(13.0, false));
+        .unwrap_or_else(|| font(12.0, false));
     // Every line with its colour and the gap after it (the last line of a part has its gap).
     let mut lines: Vec<(String, Rgb, i32)> = Vec::new();
     for &(text, colour, gap) in &parts {
@@ -1652,15 +1655,16 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
             break;
         }
         // The last line there is room for, with more after it: it ends with an ellipsis.
-        let more = n + 1 < lines.len() && top + 2 * (lh + px(2.0)) + gap > text_floor;
+        let step = pitch(lh);
+        let more = n + 1 < lines.len() && top + step + lh + gap > text_floor;
         let shown = if more { cut(&mut c, &format!("{line} \u{2026}"), text_face, right - left) } else { line.clone() };
         c.text_mid(left, top + lh / 2, &shown, text_face, *colour, false);
-        top += lh + px(2.0) + gap;
+        top += step + gap;
         if more {
             break;
         }
     }
-    top += px(8.0);
+    top += px(4.0);
     // The values the row takes, the current one (or the one being chosen) marked.
     if v.values.len() >= 2 {
         let step = c.text_size("0", body).1 + px(2.0);

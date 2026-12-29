@@ -228,6 +228,66 @@ fn trainer_choice_locales_are_valid_utf8_translations_without_ascii_substitution
 }
 
 #[test]
+fn pause_menu_locales_use_indica_name_and_keep_other_pause_strings() {
+    const TAGS: [&str; 12] = ["cs", "de", "en", "es", "fr", "it", "pl", "pt-BR", "ru", "tr", "zh-CN", "zh-TW"];
+    // Pause achievements and quit entries stay exactly as they were (not replaced by the Indica name).
+    const UNCHANGED: [(&str, &str, &str); 12] = [
+        ("cs", "Úspěchy", "Ukončit hru"),
+        ("de", "Erfolge", "Spiel beenden"),
+        ("en", "Achievements", "Quit game"),
+        ("es", "Logros", "Salir del juego"),
+        ("fr", "Succès", "Quitter le jeu"),
+        ("it", "Obiettivi", "Esci dal gioco"),
+        ("pl", "Osiągnięcia", "Wyjdź z gry"),
+        ("pt-BR", "Conquistas", "Sair do jogo"),
+        ("ru", "Достижения", "Выйти из игры"),
+        ("tr", "Başarımlar", "Oyundan çık"),
+        ("zh-CN", "成就", "退出游戏"),
+        ("zh-TW", "成就", "離開遊戲"),
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../locales");
+    let mut abouts: Vec<String> = Vec::new();
+    for tag in TAGS {
+        let path = root.join(format!("{tag}.json"));
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let mut found = std::collections::BTreeMap::new();
+        for key in [
+            "achievements.pause_entry",
+            "achievements.pause_menu_entry",
+            "achievements.pause_quit_entry",
+            "look.start.pause_entries.about",
+        ] {
+            let needle = format!("\"{key}\": ");
+            let mut values = text.lines().filter_map(|line| {
+                let trimmed = line.trim().trim_end_matches(',');
+                let rest = trimmed.strip_prefix(&needle)?;
+                let value = rest.strip_prefix('"')?.strip_suffix('"')?;
+                Some(value.to_owned())
+            });
+            let value = values.next().unwrap_or_else(|| panic!("{tag}: missing {key}"));
+            assert!(values.next().is_none(), "{tag}: duplicate {key}");
+            found.insert(key, value);
+        }
+        // The pause menu's new entry is the proper name "Indica" in every locale (no Darner/translation).
+        assert_eq!(found["achievements.pause_menu_entry"], "Indica", "{tag}");
+        let (_, entry, quit) = UNCHANGED.iter().find(|(t, _, _)| *t == tag).expect("tag listed");
+        assert_eq!(found["achievements.pause_entry"], *entry, "{tag}: pause_entry must stay unchanged");
+        assert_eq!(found["achievements.pause_quit_entry"], *quit, "{tag}: pause_quit_entry must stay unchanged");
+        // The help keeps ON/OFF behavior, the F1 note, next-start/default wording and mentions Indica (not Darner).
+        let about = &found["look.start.pause_entries.about"];
+        let lower = about.to_ascii_lowercase();
+        assert!(lower.contains("indica"), "{tag}: help does not name the Indica menu: {about}");
+        assert!(!lower.contains("darner"), "{tag}: help still says Darner: {about}");
+        assert!(about.contains("F1"), "{tag}: help lost the F1 note: {about}");
+        assert!(about.chars().count() >= 40, "{tag}: help lost its OFF/next-start/default text: {about}");
+        abouts.push(about.clone());
+    }
+    abouts.sort();
+    abouts.dedup();
+    assert_eq!(abouts.len(), 12, "each locale keeps its own translated help text");
+}
+
+#[test]
 fn the_pacing_row_shows_what_the_variable_makes_the_program_do() {
     let row = &extra::STARTS[extra::start("fg_backend").unwrap()];
     let shows = |variable, kept| row.values[extra::shown_of(row, variable, kept)].0;
