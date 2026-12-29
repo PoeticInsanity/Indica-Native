@@ -37,6 +37,16 @@ use alloc::vec::Vec;
 pub const WHEEL_UP: u16 = 0x100;
 pub const WHEEL_DOWN: u16 = 0x101;
 
+/// Side-specific virtual keys used by the N5 defaults and the AltGr chord.
+pub const VK_ALT: u16 = 0x12;
+pub const VK_LCTRL: u16 = 0xA2;
+pub const VK_LALT: u16 = 0xA4;
+pub const VK_RALT: u16 = 0xA5;
+/// Fresh-file defaults for the pressure meter and on-foot walk (see [options] in truekeys.ini).
+pub const DEFAULT_PRESSURE_KEY: u16 = VK_RALT;
+pub const DEFAULT_WALK_KEY: u16 = VK_LALT;
+pub const DEFAULT_WALK_SCALE: f32 = 0.4;
+
 /// Pad inputs for `pad:` targets.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pad {
@@ -227,7 +237,13 @@ pub struct Config {
     /// Mouse counts for the meter to go from empty to full.
     pub pressure_counts: f32,
     /// Show the game's toast about the pressure key on each load into the world (toast.rs).
+    /// Off by default; an explicit `pressure_note = on` is preserved.
     pub pressure_note: bool,
+    /// On foot, holding this key scales the on-foot movement actions to `walk_scale` (40% by
+    /// default). Empty: off. Ignored when equal to `pressure_key` (pressure wins).
+    pub walk_key: Option<u16>,
+    /// How far on-foot movement goes while `walk_key` is held (0.05-1.0; default 0.4 = 40%).
+    pub walk_scale: f32,
     /// The game runs under VODKA (set by the installer's VODKA option): its own keyboard and
     /// mouse mode is switched off in the bindings file it uses (vodka.rs).
     pub vodka: bool,
@@ -274,7 +290,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(0xA4), pressure_counts: 500.0, pressure_note: true, vodka: false, pressure_actions: Vec::new(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: alloc::vec!["VEH_MOVE_UD".into()], snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
+        Config { sections: Vec::new(), aim_key: None, tap_ms: 120, hold_ms: 220, wheel_ms: 120, wheel_gap_ms: 130, host_pad: HostPad::Auto, log: false, log_reads: false, pressure_key: Some(DEFAULT_PRESSURE_KEY), pressure_counts: 500.0, pressure_note: false, walk_key: Some(DEFAULT_WALK_KEY), walk_scale: DEFAULT_WALK_SCALE, vodka: false, pressure_actions: Vec::new(), map_pan_speed: 600.0, map_cursor_speed: 1.0, map_click_slop: 30, write_watch: false, map_drag_invert: false, map_wheel_invert: false, write_actions: alloc::vec!["VEH_MOVE_UD".into()], snap_action: None, caller_action: None, watch_action: None, scan_action: None, rebind: Vec::new(), memscan_action: None, rebind_copy: Vec::new(), native_actions: Vec::new(), keybind: Vec::new(), kinds: Vec::new(), mouse: Mouse::default() }
     }
 }
 
@@ -693,6 +709,15 @@ impl Config {
                     _ => return Err(alloc::format!("pressure_note: expected on or off, not {value}")),
                 }
             }
+            "walk_key" if value.is_empty() => self.walk_key = None,
+            "walk_key" => self.walk_key = Some(key_code(value).ok_or_else(|| alloc::format!("unknown key {value}"))?),
+            "walk_scale" => {
+                self.walk_scale = value
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite() && (0.05..=1.0).contains(v))
+                    .ok_or_else(|| alloc::format!("{key}: expected a number 0.05-1"))?;
+            }
             "vodka" => {
                 self.vodka = match value.to_ascii_lowercase().as_str() {
                     "on" => true,
@@ -1080,10 +1105,20 @@ impl Config {
         if let Some(p) = self.pressure_key {
             v.push(p);
         }
+        if let Some(w) = self.walk_key {
+            v.push(w);
+        }
         v.extend(self.keybind.iter().map(|(_, c)| *c));
         v.sort_unstable();
         v.dedup();
         v
+    }
+
+    /// The walk key in effect: `walk_key` unless it is the same key as `pressure_key` (pressure
+    /// wins, so an existing file with `pressure_key = LAlt` keeps its meter without a walk
+    /// cross-trigger until one of the keys changes).
+    pub fn walk_key_effective(&self) -> Option<u16> {
+        self.walk_key.filter(|key| Some(*key) != self.pressure_key)
     }
 
     /// Fills in action indexes with `find` (name -> index); returns the names it could not find.
@@ -1173,17 +1208,23 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
     }
 
     #[test]
-    fn pressure_options() {
+    fn pressure_and_walk_options() {
         let (c, notes) = Config::parse("[options]\nthrottle_reset_ms = 2000\n");
         assert!(notes.is_empty(), "{notes:?}");
-        assert_eq!(c.pressure_key, Some(0xA4), "LAlt unless the file says otherwise");
-        assert!(c.keys().contains(&0xA4));
-        let (c, notes) = Config::parse("[options]\npressure_key = RAlt\npressure_counts = 800\npressure_actions = INPUT_SCRIPT_RT, script_lt\n");
+        assert_eq!(c.pressure_key, Some(VK_RALT), "RAlt unless the file says otherwise");
+        assert!(!c.pressure_note, "pressure startup note off unless the file says otherwise");
+        assert_eq!(c.walk_key, Some(VK_LALT), "LAlt walk unless the file says otherwise");
+        assert_eq!(c.walk_scale, DEFAULT_WALK_SCALE, "40% walk unless the file says otherwise");
+        assert_eq!(c.walk_key_effective(), Some(VK_LALT));
+        assert!(c.keys().contains(&VK_RALT) && c.keys().contains(&VK_LALT));
+        // Explicit overrides are preserved.
+        let (c, notes) = Config::parse("[options]\npressure_key = RAlt\npressure_counts = 800\npressure_actions = INPUT_SCRIPT_RT, script_lt\npressure_note = on\nwalk_key = G\nwalk_scale = 0.3\n");
         assert!(notes.is_empty(), "{notes:?}");
-        assert_eq!(c.pressure_key, Some(0xA5));
+        assert_eq!(c.pressure_key, Some(VK_RALT));
         assert_eq!(c.pressure_counts, 800.0);
         assert_eq!(c.pressure_actions, ["SCRIPT_RT", "SCRIPT_LT"]);
-        assert!(c.pressure_note, "on unless the file says otherwise");
+        assert!(c.pressure_note, "explicit on stays on");
+        assert_eq!((c.walk_key, c.walk_scale, c.walk_key_effective()), (Some(0x47), 0.3, Some(0x47)));
         assert!(!Config::parse("[options]\npressure_note = off\n").0.pressure_note);
         assert!(!c.vodka, "off unless the installer's VODKA option set it");
         assert!(Config::parse("[options]\nvodka = on\n").0.vodka);
@@ -1191,6 +1232,32 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
         assert_eq!(c.pressure_key, None);
         let (_, notes) = Config::parse("[options]\npressure_counts = 0\n");
         assert_eq!(notes.len(), 1);
+        let (c, notes) = Config::parse("[options]\nwalk_key =\n");
+        assert!(notes.is_empty() && c.walk_key.is_none() && c.walk_key_effective().is_none());
+        assert!(Config::parse("[options]\nwalk_key = RAlt\n").0.walk_key_effective().is_none(), "a walk key equal to the pressure key does not cross-trigger");
+        assert!(Config::parse("[options]\nwalk_scale = 0\n").1.len() == 1);
+        assert!(Config::parse("[options]\nwalk_scale = 1.5\n").1.len() == 1);
+        assert!(Config::parse("[options]\nwalk_scale = nope\n").1.len() == 1);
+        assert!(Config::parse("[options]\nwalk_key = NotAKey\n").1.len() == 1);
+        // An existing file that explicitly names old pressure_key = LAlt keeps that override;
+        // the new default walk key (LAlt) is suppressed while the two collide.
+        let (old, notes) = Config::parse("[options]\npressure_key = LAlt\npressure_note = on\n");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(old.pressure_key, Some(VK_LALT));
+        assert!(old.pressure_note);
+        assert_eq!(old.walk_key, Some(VK_LALT));
+        assert_eq!(old.walk_key_effective(), None, "pressure wins; old file is not cross-triggered or rewritten");
+    }
+
+    #[test]
+    fn bundled_file_carries_the_n5_defaults() {
+        let (c, notes) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(c.pressure_key, Some(VK_RALT));
+        assert!(!c.pressure_note);
+        assert_eq!(c.walk_key, Some(VK_LALT));
+        assert_eq!(c.walk_key_effective(), Some(VK_LALT));
+        assert_eq!(c.walk_scale, DEFAULT_WALK_SCALE);
     }
 
     #[test]
