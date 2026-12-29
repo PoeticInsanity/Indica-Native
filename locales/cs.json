@@ -1209,6 +1209,7 @@
         "preload.quit": "Ukončit",
         "preload.log": "Protokol: {0}",
         "preload.progress.count": "{2}: {0} z {1}  ({3} %)",
+        "preload.progress.count_detail": "{2}: {0} z {1}",
         "preload.progress.counting": "Počítám",
         "preload.progress.minute_left": "zbývá asi minuta",
         "preload.progress.minutes_left": "zbývá asi {0} min",

@@ -1215,6 +1215,7 @@
         "preload.done": "Fertig",
         "preload.log": "Log: {0}",
         "preload.progress.count": "{0} von {1} {2}  ({3} %)",
+        "preload.progress.count_detail": "{0} von {1} {2}",
         "preload.progress.counting": "Wird gezählt",
         "preload.progress.minute_left": "noch etwa eine Minute",
         "preload.progress.minutes_left": "noch etwa {0} min",

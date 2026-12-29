@@ -1213,6 +1213,7 @@
         "preload.done": "Listo",
         "preload.log": "Registro: {0}",
         "preload.progress.count": "{0} de {1} {2}  ({3} %)",
+        "preload.progress.count_detail": "{0} de {1} {2}",
         "preload.progress.counting": "Contando",
         "preload.progress.minute_left": "queda alrededor de un minuto",
         "preload.progress.minutes_left": "quedan unos {0} min",

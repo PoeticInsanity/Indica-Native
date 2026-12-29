@@ -22,6 +22,7 @@ mod nvprofile;
 mod play_log;
 mod pipeline_list;
 #[cfg(windows)]
+mod preload_draw;
 mod preload_ui;
 mod profile_pick;
 mod sdk_offer;

@@ -1212,6 +1212,7 @@
         "preload.done": "Bitti",
         "preload.log": "Günlük: {0}",
         "preload.progress.count": "{0} / {1} {2}  (%{3})",
+        "preload.progress.count_detail": "{0} / {1} {2}",
         "preload.progress.counting": "Sayılıyor",
         "preload.progress.minute_left": "yaklaşık bir dakika kaldı",
         "preload.progress.minutes_left": "yaklaşık {0} dk kaldı",

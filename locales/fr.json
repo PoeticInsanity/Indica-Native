@@ -1215,6 +1215,7 @@
         "preload.done": "Terminé",
         "preload.log": "Journal : {0}",
         "preload.progress.count": "{0} sur {1} {2}  ({3} %)",
+        "preload.progress.count_detail": "{0} sur {1} {2}",
         "preload.progress.counting": "Comptage",
         "preload.progress.minute_left": "environ une minute restante",
         "preload.progress.minutes_left": "environ {0} min restantes",

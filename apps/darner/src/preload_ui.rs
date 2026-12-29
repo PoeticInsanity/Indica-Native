@@ -11,9 +11,12 @@
 //! pipeline, not a hang). The lines, printed and logged, are also written to `<root>\logs\indica-preload-<time>-<pid>.log`, which a player can
 //! attach to a report. Older `darner-preload-*.log` files are left untouched.
 //!
-//! Drawn by hand with GDI in the Indica Native Purple Haze palette (the same tokens as the native F10/F9 panels), with the owned Indica leaf
-//! icon and Alpha 1 identity, so it needs no manifest and no common controls. It follows Windows' light or dark app theme (`theme`): chosen when
-//! it opens, changed live when the system changes it.
+//! Drawn with GDI+ in the Indica Purple Haze design (`preload_draw.rs`): near-black ground, one
+//! `#1A0E26` panel, the official Indica lockup, Archivo and IBM Plex faces, violet/orchid accents
+//! and restrained leaf green. The window title and on-screen brand are `Indica` only (no edition,
+//! milestone or product suffix); the current task is shown in the body. It needs no manifest and
+//! no common controls. It follows Windows' light or dark app theme (`theme`): chosen when it
+//! opens, changed live when the system changes it.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -23,15 +26,11 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use darner_core::i18n::{format as tr_format, text as tr};
+use crate::preload_draw::{self, Part, Scene, Script};
 
-/// Product identity shown in the preparation window (proper names; localized work text stays in the locale files).
-const PRODUCT_NAME: &str = "Indica Native";
-const EDITION_NAME: &str = "Purple Haze";
-const MILESTONE_LABEL: &str = "Alpha 1";
-
-/// What the window's title bar says: product, edition, milestone, then the localized work title.
-fn window_title() -> String {
-    format!("{PRODUCT_NAME} — {EDITION_NAME} — {MILESTONE_LABEL} — {}", tr(look().title))
+/// What the window's title bar says: `Indica` only. The work shown lives in the body.
+pub(crate) fn window_title() -> String {
+    "Indica".to_owned()
 }
 
 /// What the window says of the work it shows, and which of its controls that work has.
@@ -127,6 +126,9 @@ static ENDED: AtomicBool = AtomicBool::new(false);
 static CHOICE: AtomicU8 = AtomicU8::new(0);
 /// The button under the pointer: 0 none, 1 play now, 2 quit, 8 the box.
 static HOVER: AtomicU8 = AtomicU8::new(0);
+/// The control with keyboard focus (Tab): 0 none, 1 play now, 2 quit, 8 the box. Nothing starts
+/// focused, so an Enter meant for another window cannot skip the work.
+static FOCUS: AtomicU8 = AtomicU8::new(0);
 /// The window's box "Start the game when the preload is done". Checked is what a start did
 /// before the box existed (the window closed when the preload ended and the game started), so
 /// that is the default; the choice is kept for this run only, as the presets are.
@@ -280,33 +282,46 @@ fn activity_line(p: &Progress, now: Instant) -> Option<String> {
     }
 }
 
-/// The lines of the window for `p`: the step with the time in it, the count under the bar,
-/// and what it is doing.
-fn lines(p: &Progress, now: Instant) -> (String, String, String) {
+/// The percentage shown big in the panel (`100 %` when done).
+fn percent(p: &Progress) -> String {
     if p.finished {
-        return (tr("preload.done").to_owned(), "100 %".to_owned(), String::new());
+        return "100 %".to_owned();
+    }
+    let part = if p.total > 0 { p.done.min(p.total) * 100 / p.total } else { 0 };
+    format!("{part} %")
+}
+
+/// The lines of the window for `p`: the step with the time in it, the count under the bar (no
+/// repeated percentage: the big percentage beside it already says that), the time left and what
+/// it is doing.
+fn lines(p: &Progress, now: Instant) -> (String, String, String, String) {
+    if p.finished {
+        return (tr("preload.done").to_owned(), String::new(), String::new(), String::new());
     }
     let activity = activity_line(p, now).unwrap_or_default();
     let Some(named) = p.named else {
-        return (tr("preload.progress.starting").to_owned(), tr("preload.progress.reading_cache").to_owned(), activity);
+        return (
+            tr("preload.progress.starting").to_owned(),
+            tr("preload.progress.reading_cache").to_owned(),
+            String::new(),
+            activity,
+        );
     };
     let mut step = tr_format("preload.progress.step", &[&p.step, &named.steps, &tr(named.label)]);
     if let Some(began) = p.step_since {
         step = tr_format("preload.progress.step_time", &[&step, &clock(now.duration_since(began).as_secs())]);
     }
     if p.total == 0 {
-        return (step, tr("preload.progress.counting").to_owned(), activity);
+        return (step, tr("preload.progress.counting").to_owned(), String::new(), activity);
     }
-    let part = p.done.min(p.total) * 100 / p.total;
-    let mut count = match named.pipelines {
-        Some((made, of)) => tr_format("preload.progress.count", &[&grouped(made), &grouped(of), &tr("preload.progress.pipelines"), &part]),
-        None => format!("{part} %"),
+    let detail = match named.pipelines {
+        Some((made, of)) => {
+            tr_format("preload.progress.count_detail", &[&grouped(made), &grouped(of), &tr("preload.progress.pipelines")])
+        }
+        None => String::new(),
     };
-    if let Some(left) = time_left(p, now) {
-        count.push_str("  ");
-        count.push_str(&left);
-    }
-    (step, count, activity)
+    let eta = time_left(p, now).unwrap_or_default();
+    (step, detail, eta, activity)
 }
 
 /// `seconds` since 1970 as `YYYYMMDD-HHMMSS` (UTC), for a log's name.
@@ -377,6 +392,7 @@ pub(crate) fn show(mut command: Command, look: &'static Look) -> Outcome {
     ENDED.store(false, Ordering::Relaxed);
     CHOICE.store(0, Ordering::Relaxed);
     HOVER.store(0, Ordering::Relaxed);
+    FOCUS.store(0, Ordering::Relaxed);
     START_WHEN_DONE.store(true, Ordering::Relaxed);
     let log = log_path();
     *lock(&LOG_PATH) = log.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
@@ -453,149 +469,34 @@ pub(crate) fn show(mut command: Command, look: &'static Look) -> Outcome {
 }
 
 mod window {
-    use super::{CHOICE, ENDED, HOVER, Ordering, Progress, START_WHEN_DONE, lines, look, progress, stays_open};
-    use std::time::Instant;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE as SIZE_T, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::{
-        BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush,
-        DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, GetDC, GetStockObject, GetTextExtentPoint32W, HDC,
-        InvalidateRect, LineTo, MoveToEx, PAINTSTRUCT, ReleaseDC, RoundRect, SRCCOPY, SelectClipRgn, SelectObject,
-        SetBkMode, SetTextCharacterExtra, SetTextColor,
+    use super::{
+        CHOICE, ENDED, FOCUS, HOVER, Ordering, Part, Progress, START_WHEN_DONE, Scene, Script, lines, look, percent,
+        progress, stays_open,
     };
+    use crate::preload_draw::{self, DARK, HEIGHT, LIGHT, Theme, WIDTH};
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{
+        BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EndPaint, HDC,
+        InvalidateRect, PAINTSTRUCT, SelectObject, SRCCOPY,
+    };
+    use windows_sys::Win32::Graphics::GdiPlus::{GdipCreateFromHDC, GdipDeleteGraphics, GpGraphics, Ok as GpOk};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AdjustWindowRect, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW,
-        DrawIconEx, GetClientRect, GetMessageW, GetSystemMetrics, IDC_ARROW, IMAGE_ICON, KillTimer, LoadCursorW, LoadIconW, LoadImageW, MSG,
-        PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage,
-        WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_CAPTION,
-        WS_MINIMIZEBOX, WS_SYSMENU,
-    };
-
-    /// The client area at 96 dots an inch.
-    const SIZE: (i32, i32) = (620, 340);
-    const MARGIN: i32 = 26;
-    /// The row of the buttons (at 96 dots an inch): top and bottom. Play now and Quit sit at its
-    /// right, the "start the game when done" box at its left, all on one vertical centre.
-    const ROW: [i32; 2] = [258, 294];
-    /// The box's side, and the room left and right of a button's label.
-    const BOX: i32 = 20;
-    const PAD: i32 = 22;
-    /// The gap between the buttons, and between the box's row and the first button.
-    const GAP: i32 = 12;
-    /// The font size and letter spacing of the two big buttons' labels ([`pill`]).
-    const BIG: i32 = 14;
-
-    /// The width of `what` as [`text`] draws it, at 96 dots an inch.
-    fn label_width(what: &str, size: i32, bold: bool, spacing: i32) -> i32 {
-        // SAFETY: a screen DC taken and given back here; the font is selected out and deleted.
-        unsafe {
-            let dc = GetDC(std::ptr::null_mut());
-            let font = CreateFontW(-scaled(size), 0, 0, 0, if bold { 700 } else { 400 }, 0, 0, 0, 1, 0, 0, 5, 0, face().as_ptr());
-            let old = SelectObject(dc, font);
-            SetTextCharacterExtra(dc, scaled(spacing));
-            let w = wide(what);
-            let mut extent = SIZE_T { cx: 0, cy: 0 };
-            GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32 - 1, &mut extent);
-            SelectObject(dc, old);
-            DeleteObject(font);
-            ReleaseDC(std::ptr::null_mut(), dc);
-            extent.cx * 96 / dpi()
-        }
-    }
-
-    /// Play now's (where there is one) and Quit's places (96 dpi; left, top, right, bottom), each as wide as its label and [`PAD`] either side,
-    /// right-aligned.
-    fn buttons() -> (Option<[i32; 4]>, [i32; 4]) {
-        let wide_of = |key: &str| label_width(&super::tr(key).to_uppercase(), BIG, true, 1) + 2 * PAD;
-        let right = SIZE.0 - MARGIN;
-        let play = look().play.map(|label| [right - wide_of(label), ROW[0], right, ROW[1]]);
-        let right = play.map_or(right, |play| play[0] - GAP);
-        (play, [right - wide_of("preload.quit"), ROW[0], right, ROW[1]])
-    }
-
-    /// The "start the game when the preload is done" box and the row it can be clicked in (up to
-    /// the Quit button), vertically centred on the buttons' row.
-    fn check_places() -> ([i32; 4], [i32; 4]) {
-        let (_, quit) = buttons();
-        let mid = (quit[1] + quit[3]) / 2;
-        let boxed = [MARGIN, mid - BOX / 2, MARGIN + BOX, mid + BOX / 2];
-        (boxed, [MARGIN, quit[1], quit[0] - GAP, quit[3]])
-    }
-    const DT_LEFT: u32 = 0x0;
-    const DT_CENTER: u32 = 0x1;
-    const DT_VCENTER: u32 = 0x4;
-    const DT_SINGLELINE: u32 = 0x20;
-    const DT_NOPREFIX: u32 = 0x800;
-    const DT_PATH_ELLIPSIS: u32 = 0x4000;
-    const DT_END_ELLIPSIS: u32 = 0x8000;
-
-    /// A colour (sRGB, 0 to 255 each), as in the native Purple Haze panels.
-    type Rgb = (u8, u8, u8);
-
-    /// The colours of the window: the Indica Native Purple Haze palette from the native
-    /// `panels/theme.rs` (`BG`, `ROW_HI`, `BORDER`, `PINK`, `CYAN`, `MINT`, `AMBER`, `TEXT`,
-    /// `LABEL`, `MUTED`, `SHADOW`), used here so the preparation window and the native F10/F9
-    /// panels cannot drift apart. Light keeps the two accents and turns the ground and text
-    /// round; it follows the system's app theme (`darner_hle::modules::theme`, as the game
-    /// window's title bar does).
-    #[derive(Clone, Copy)]
-    pub(super) struct Theme {
-        /// The box's background, its border, and the bar behind the row picked.
-        pub(super) bg: Rgb,
-        pub(super) border: Rgb,
-        pub(super) row_hi: Rgb,
-        /// The two Purple Haze accents: the bar, badge and progress run from one to the other.
-        pub(super) pink: Rgb,
-        pub(super) cyan: Rgb,
-        /// On and live; notes.
-        pub(super) mint: Rgb,
-        pub(super) amber: Rgb,
-        /// Text, a label beside a value, and what matters less.
-        pub(super) text: Rgb,
-        pub(super) label: Rgb,
-        pub(super) muted: Rgb,
-        /// Text and tick on the accents' gradient.
-        pub(super) on_accent: Rgb,
-        /// What a hovered accent is mixed towards.
-        pub(super) lift: Rgb,
-    }
-
-    pub(super) const DARK: Theme = Theme {
-        bg: (20, 10, 38),
-        border: (104, 64, 154),
-        row_hi: (44, 22, 74),
-        pink: (255, 86, 196),
-        cyan: (124, 226, 255),
-        mint: (104, 255, 190),
-        amber: (255, 190, 110),
-        text: (240, 232, 255),
-        label: (206, 192, 232),
-        muted: (166, 150, 196),
-        on_accent: (20, 10, 38),
-        lift: (240, 232, 255),
-    };
-
-    pub(super) const LIGHT: Theme = Theme {
-        bg: (250, 247, 255),
-        border: (168, 144, 206),
-        row_hi: (234, 224, 250),
-        pink: (255, 86, 196),
-        cyan: (124, 226, 255),
-        mint: (0, 112, 70),
-        amber: (148, 78, 0),
-        text: (26, 14, 44),
-        label: (62, 44, 94),
-        muted: (92, 74, 126),
-        on_accent: (20, 10, 38),
-        lift: (255, 255, 255),
+        AdjustWindowRect, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+        GetClientRect, GetMessageW, GetSystemMetrics, IDC_ARROW, KillTimer, LoadCursorW, LoadIconW, MSG,
+        PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SetForegroundWindow, SetTimer, ShowWindow,
+        TranslateMessage, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+        WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_SYSMENU,
     };
 
     /// Whether the window is drawn dark; set from the system's theme when it is made and when
     /// the system changes it.
-    static DARK_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+    static DARK_NOW: AtomicBool = AtomicBool::new(true);
 
-    /// The colours now.
+    /// The colours now (the Indica Purple Haze tokens in `preload_draw`).
     fn theme() -> &'static Theme {
         if DARK_NOW.load(Ordering::Relaxed) { &DARK } else { &LIGHT }
     }
@@ -611,25 +512,6 @@ mod window {
         unsafe { darner_hle::modules::theme::set_title_dark(hwnd, dark) };
     }
 
-    /// The settings menu's face (`overlay/dfont.rs` `UI`); GDI takes another where it is missing.
-    const FACE: &str = "Bahnschrift";
-    const FACE_CJK: &str = "Microsoft YaHei UI";
-
-    /// `a` towards `b` by `t` (0 to 1).
-    fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
-        let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
-        (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
-    }
-    /// GDI's COLORREF.
-    fn col((r, g, b): Rgb) -> u32 {
-        u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16
-    }
-
-    /// The face's name, as a wide string.
-    fn face() -> Vec<u16> {
-        wide(if darner_core::i18n::language().starts_with("zh") { FACE_CJK } else { FACE })
-    }
-
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
@@ -639,194 +521,29 @@ mod window {
         (unsafe { GetDpiForSystem() } as i32).max(96)
     }
 
-    fn scaled(v: i32) -> i32 {
-        v * dpi() / 96
-    }
-
-    fn rect(at: [i32; 4]) -> RECT {
-        RECT { left: scaled(at[0]), top: scaled(at[1]), right: scaled(at[2]), bottom: scaled(at[3]) }
-    }
-
-    /// The button at a point of the client area (pixels): 1 play now, 2 quit, 8 the "start the game when done" box, 0 none.
-    fn button_at(x: i32, y: i32) -> u8 {
-        let inside = |r: RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-        let (play, quit) = buttons();
-        if play.is_some_and(|play| inside(rect(play))) {
-            1
-        } else if inside(rect(quit)) {
-            2
-        } else if look().check && inside(rect(check_places().1)) {
-            8
-        } else {
-            0
+    fn part(code: u8) -> Part {
+        match code {
+            1 => Part::Play,
+            2 => Part::Quit,
+            8 => Part::Check,
+            _ => Part::None,
         }
     }
 
-    /// # Safety
-    /// `dc` is a device context to draw into.
-    unsafe fn fill(dc: HDC, r: &RECT, colour: Rgb) {
-        // SAFETY: `dc` is valid for the call (the function's contract); the brush is made here, used by FillRect
-        // while alive, and deleted before returning, so no handle leaks or outlives its use. `r` is a live reference.
-        unsafe {
-            let brush = CreateSolidBrush(col(colour));
-            FillRect(dc, r, brush);
-            DeleteObject(brush);
-        }
-    }
-
-    /// `r` from `a` at its left to `b` at its right (a column at a time).
-    ///
-    /// # Safety
-    /// `dc` is a device context to draw into.
-    unsafe fn gradient(dc: HDC, r: &RECT, a: Rgb, b: Rgb) {
-        let w = (r.right - r.left).max(1);
-        for x in 0..w {
-            let t = if w > 1 { x as f32 / (w - 1) as f32 } else { 0.0 };
-            // SAFETY: as the function's.
-            unsafe { fill(dc, &RECT { left: r.left + x, right: r.left + x + 1, ..*r }, mix(a, b, t)) };
-        }
-    }
-
-    /// The owned Indica leaf icon (resource id 1, written into the executable from `indica.ico` by `build.rs`).
-    ///
-    /// # Safety
-    /// `dc` is a device context to draw into.
-    unsafe fn brand_icon(dc: HDC, left: i32, top: i32, size: i32) {
-        // SAFETY: the module instance and resource id are valid for this executable; the image is
-        // destroyed after drawing. If the build carries no icon, drawing is skipped.
-        unsafe {
-            let instance = GetModuleHandleW(std::ptr::null());
-            let pixel = scaled(size);
-            let icon = LoadImageW(instance, std::ptr::without_provenance(1), IMAGE_ICON, pixel, pixel, 0);
-            if !icon.is_null() {
-                DrawIconEx(dc, scaled(left), scaled(top), icon, pixel, pixel, 0, std::ptr::null_mut(), DI_NORMAL);
-                DestroyIcon(icon);
-            }
-        }
-    }
-
-    /// `draw` with its drawing cut to `r` with round ends (a radius of half its height is a pill).
-    ///
-    /// # Safety
-    /// `dc` is a device context to draw into.
-    unsafe fn rounded(dc: HDC, r: &RECT, radius: i32, draw: impl FnOnce()) {
-        // SAFETY: the region is made, selected and deleted here; `dc` is the caller's.
-        unsafe {
-            let region = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, radius * 2, radius * 2);
-            SelectClipRgn(dc, region);
-            draw();
-            SelectClipRgn(dc, std::ptr::null_mut());
-            DeleteObject(region);
-        }
-    }
-
-    /// A rounded outline `width` thick, filled with `ground` when given.
-    ///
-    /// # Safety
-    /// `dc` is a device context to draw into.
-    unsafe fn outline(dc: HDC, r: &RECT, radius: i32, colour: Rgb, width: i32, ground: Option<Rgb>) {
-        // SAFETY: the pen and brush are made here, selected out again and deleted; `dc` is the caller's.
-        unsafe {
-            const NULL_BRUSH: i32 = 5;
-            let pen = CreatePen(0, width.max(1), col(colour));
-            let brush = ground.map(|g| CreateSolidBrush(col(g)));
-            let old_pen = SelectObject(dc, pen);
-            let old_brush = SelectObject(dc, brush.unwrap_or_else(|| GetStockObject(NULL_BRUSH)));
-            RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
-            SelectObject(dc, old_brush);
-            SelectObject(dc, old_pen);
-            DeleteObject(pen);
-            if let Some(brush) = brush {
-                DeleteObject(brush);
-            }
-        }
-    }
-
-    /// A pill with a label, as the menu's buttons: Purple Haze accent gradient with dark text when
-    /// `on` (the primary button or badge), an outline in `ink` otherwise. `hot`: under the pointer.
-    ///
-    /// # Safety
-    /// `dc` is a device context to draw into.
-    unsafe fn pill(dc: HDC, at: [i32; 4], label: &str, on: bool, hot: bool, ink: Rgb, size: i32) {
-        // SAFETY: only the drawing helpers above, on the caller's `dc`.
-        unsafe {
-            let r = rect(at);
-            let radius = (r.bottom - r.top) / 2;
-            let upper = label.to_uppercase();
-            if on {
-                let lift = if hot { 0.22 } else { 0.0 };
-                let (a, b) = (mix(theme().pink, theme().lift, lift), mix(theme().cyan, theme().lift, lift));
-                rounded(dc, &r, radius, || gradient(dc, &r, a, b));
-                text(dc, &upper, at, size, true, theme().on_accent, DT_CENTER | DT_VCENTER, 1);
-            } else {
-                outline(dc, &r, radius, if hot { theme().text } else { ink }, scaled(2), hot.then_some(theme().row_hi));
-                text(dc, &upper, at, size, true, if hot { theme().text } else { ink }, DT_CENTER | DT_VCENTER, 1);
-            }
-        }
-    }
-
-    /// The "start the game when the preload is done" box and its label.
-    ///
-    /// # Safety
-    /// `dc` is a device context to draw into.
-    unsafe fn check(dc: HDC, on: bool, hot: bool) {
-        // SAFETY: GDI calls on the caller's `dc` with pens, brushes and regions made and freed here.
-        unsafe {
-            let (box_at, row) = check_places();
-            let r = rect(box_at);
-            let radius = scaled(5);
-            if on {
-                rounded(dc, &r, radius, || gradient(dc, &r, theme().pink, theme().cyan));
-                // The tick, in the ground's colour.
-                let pen = CreatePen(0, scaled(2).max(2), col(theme().on_accent));
-                let old = SelectObject(dc, pen);
-                let (w, h) = (r.right - r.left, r.bottom - r.top);
-                let at = |fx: i32, fy: i32| (r.left + w * fx / 100, r.top + h * fy / 100);
-                let (x0, y0) = at(24, 52);
-                let (x1, y1) = at(43, 70);
-                let (x2, y2) = at(76, 32);
-                MoveToEx(dc, x0, y0, std::ptr::null_mut());
-                LineTo(dc, x1, y1);
-                LineTo(dc, x2, y2);
-                SelectObject(dc, old);
-                DeleteObject(pen);
-            } else {
-                outline(dc, &r, radius, if hot { theme().pink } else { theme().label }, 2, Some(if hot { theme().row_hi } else { theme().bg }));
-            }
-            let label = [box_at[2] + 10, row[1], row[2], row[3]];
-            text(dc, super::tr("preload.start_when_done"), label, 13, false, if hot || on { theme().text } else { theme().label }, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS, 0);
-        }
-    }
-
-    /// # Safety
-    /// `dc` is a device context to draw into.
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn text(dc: HDC, what: &str, at: [i32; 4], size: i32, bold: bool, colour: Rgb, format: u32, spacing: i32) {
-        // SAFETY: `dc` is valid (the function's contract). `face` (NUL-terminated by `wide`) and `w` (the same)
-        // outlive the CreateFontW and DrawTextW calls that read them; length -1 tells DrawTextW to stop at the NUL.
-        // `r` is a local RECT, writable for DrawTextW. The font is selected out (`old` restored) before DeleteObject,
-        // and the text colour and character extra are reset or left only on the caller's `dc`.
-        unsafe {
-            let face = face();
-            let font = CreateFontW(-scaled(size), 0, 0, 0, if bold { 700 } else { 400 }, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-            let old = SelectObject(dc, font);
-            SetTextColor(dc, col(colour));
-            SetTextCharacterExtra(dc, scaled(spacing));
-            let mut r = rect(at);
-            let w = wide(what);
-            DrawTextW(dc, w.as_ptr(), -1, &mut r, format | DT_SINGLELINE | DT_NOPREFIX);
-            SetTextCharacterExtra(dc, 0);
-            SelectObject(dc, old);
-            DeleteObject(font);
-        }
+    /// Original Indica heading treatment: short titles are set in uppercase; long ones keep
+    /// their case so a sentence-like localized title still reads naturally.
+    fn heading(title: &str) -> String {
+        if title.split_whitespace().count() <= 4 { title.to_uppercase() } else { title.to_owned() }
     }
 
     /// What the window shows: everything [`paint`] reads, so a test can draw any state.
     pub(super) struct View {
         pub(super) progress: Progress,
         pub(super) log: String,
-        /// The button under the pointer ([`button_at`]).
+        /// The control under the pointer (0 none, 1 play now, 2 quit, 8 the box).
         pub(super) hover: u8,
+        /// The control with keyboard focus (same codes; 0 none).
+        pub(super) focus: u8,
         pub(super) start_when_done: bool,
         pub(super) now: Instant,
     }
@@ -837,96 +554,124 @@ mod window {
                 progress: progress(),
                 log: super::lock(&super::LOG_PATH).clone(),
                 hover: HOVER.load(Ordering::Relaxed),
+                focus: FOCUS.load(Ordering::Relaxed),
                 start_when_done: START_WHEN_DONE.load(Ordering::Relaxed),
                 now: Instant::now(),
             }
         }
     }
 
-    /// # Safety
-    /// `dc` is a device context the size of the client area.
-    pub(super) unsafe fn paint(dc: HDC, client: &RECT, v: &View) {
+    /// The display scene for the shared drawing module: localized task in the body, Indica-only
+    /// lockup above, percentage separated from the count so nothing is said twice.
+    fn make_scene(v: &View) -> Scene {
         let p = &v.progress;
-        let (step, count, activity) = lines(p, v.now);
-        let hover = v.hover;
-        // SAFETY: `dc` is valid and the size of `client` (the function's contract), so drawing at `client`'s
-        // coordinates stays inside it. The frame brush is made and deleted here; `client` and every RECT passed on
-        // are live references; the helpers are called with that same `dc`, as their contracts need. The closures only
-        // call helpers on the same `dc` and borrow locals that outlive each `rounded` call.
+        let (step, detail, eta, activity) = lines(p, v.now);
+        let current = look();
+        let log = if v.log.is_empty() { String::new() } else { super::tr_format("preload.log", &[&v.log]) };
+        let fraction = if p.total > 0 { (p.done.min(p.total) as f64 / p.total as f64) as f32 } else { 0.0 };
+        Scene {
+            heading: heading(super::tr(current.title)),
+            hint: super::tr(current.about).to_owned(),
+            percent: percent(p),
+            step,
+            detail,
+            eta,
+            activity,
+            kept: super::tr(current.kept).to_owned(),
+            log,
+            check: current.check.then(|| super::tr("preload.start_when_done").to_owned()),
+            checked: v.start_when_done,
+            play: current.play.map(|label| super::tr(label).to_owned()),
+            quit: super::tr("preload.quit").to_owned(),
+            hover: part(v.hover),
+            focus: part(v.focus),
+            finished: p.finished,
+            fraction,
+            script: Script::from_language(darner_core::i18n::language()),
+        }
+    }
+
+    /// # Safety
+    /// `dc` is a device context to draw into; `client` is its pixel size.
+    pub(super) unsafe fn paint(dc: HDC, client: &RECT, v: &View) {
+        let scale = (client.right.max(1) as f32 / WIDTH).max(0.1);
+        let scene = make_scene(v);
+        let theme = theme();
+        // SAFETY: `dc` is valid for the call; the GDI+ graphics context is made from it and
+        // deleted here.
         unsafe {
-            // Purple Haze ground: deep violet, a little more violet to the right, a frame, the accent line on top.
-            gradient(dc, client, theme().bg, theme().row_hi);
-            let frame = CreateSolidBrush(col(theme().border));
-            FrameRect(dc, client, frame);
-            DeleteObject(frame);
-            gradient(dc, &RECT { left: 0, top: 0, right: client.right, bottom: scaled(4) }, theme().pink, theme().cyan);
-            SetBkMode(dc, 1);
-            let right = SIZE.0 - MARGIN;
+            let mut g: *mut GpGraphics = std::ptr::null_mut();
+            if GdipCreateFromHDC(dc, &mut g) == GpOk && !g.is_null() {
+                preload_draw::draw(g, scale, &scene, theme);
+                GdipDeleteGraphics(g);
+            }
+        }
+    }
 
-            // Indica Native Purple Haze identity: owned leaf icon, product name, edition, and Alpha 1 badge.
-            brand_icon(dc, MARGIN, 16, 44);
-            text(dc, &super::PRODUCT_NAME.to_uppercase(), [MARGIN + 56, 12, right - 114, 38], 25, true, theme().text, DT_LEFT | DT_VCENTER, 1);
-            text(dc, &super::EDITION_NAME.to_uppercase(), [MARGIN + 56, 36, right - 114, 54], 12, true, theme().label, DT_LEFT | DT_VCENTER, 2);
-            pill(dc, [right - 104, 18, right, 46], super::MILESTONE_LABEL, true, false, theme().on_accent, 12);
-            gradient(dc, &rect([MARGIN, 64, right, 65]), theme().pink, theme().cyan);
+    /// The control at a client-area pixel: 0 none, 1 play now, 2 quit, 8 the checkbox row.
+    fn hit_at(hwnd: HWND, x: i32, y: i32) -> u8 {
+        let mut client: RECT = unsafe { std::mem::zeroed() };
+        // SAFETY: `hwnd` is our window; `client` is a live local.
+        unsafe { GetClientRect(hwnd, &mut client) };
+        let scale = (client.right.max(1) as f32 / WIDTH).max(0.1);
+        let scene = make_scene(&View::current());
+        match preload_draw::hit_test(&scene, x as f32 / scale, y as f32 / scale) {
+            Part::Play => 1,
+            Part::Quit => 2,
+            Part::Check => 8,
+            Part::None => 0,
+        }
+    }
 
-            // Localized work title and explanation.
-            text(
-                dc,
-                &super::tr(look().title).to_uppercase(),
-                [MARGIN, 72, right, 96],
-                19,
-                true,
-                theme().text,
-                DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
-                1,
-            );
-            text(dc, super::tr(look().about), [MARGIN, 98, right, 118], 13, false, theme().muted, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS, 0);
+    /// The controls Tab visits, in visual order.
+    fn tab_order() -> Vec<u8> {
+        let current = look();
+        let mut order = Vec::new();
+        if current.check {
+            order.push(8);
+        }
+        if current.play.is_some() {
+            order.push(1);
+        }
+        order.push(2);
+        order
+    }
 
-            // Progress: step, readable bar, count, activity note and what is kept.
-            let step_colour = if p.finished { theme().mint } else { theme().label };
-            text(dc, &step, [MARGIN, 126, right, 148], 15, true, step_colour, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS, 0);
-            let bar = rect([MARGIN, 154, right, 170]);
-            let radius = (bar.bottom - bar.top) / 2;
-            rounded(dc, &bar, radius, || fill(dc, &bar, theme().row_hi));
-            let full = p.finished && p.total > 0;
-            let width = if p.total > 0 && !full { i64::from(bar.right - bar.left) * p.done.min(p.total) as i64 / p.total as i64 } else { 0 };
-            let width = if full { bar.right - bar.left } else { width as i32 };
-            if width > 0 {
-                let part = RECT { right: bar.left + width, ..bar };
-                rounded(dc, &part, radius, || gradient(dc, &part, theme().pink, theme().cyan));
+    /// Applies Space/Enter to the focused control. Returns true if the window was closed.
+    fn activate(hwnd: HWND, focused: u8) -> bool {
+        match focused {
+            8 if look().check => {
+                START_WHEN_DONE.fetch_xor(true, Ordering::Relaxed);
+                // SAFETY: our window; null rect means the whole client area.
+                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+                false
             }
-            outline(dc, &bar, radius, theme().border, 1, None);
-            text(dc, &count, [MARGIN, 178, right, 200], 15, true, theme().text, DT_LEFT | DT_VCENTER, 0);
-            text(dc, &activity, [MARGIN, 202, right, 222], 13, false, theme().amber, DT_LEFT | DT_VCENTER, 0);
-            text(dc, super::tr(look().kept), [MARGIN, 224, right, 244], 13, false, theme().muted, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS, 0);
-            if look().check {
-                check(dc, v.start_when_done, hover == 8);
+            1 if look().play.is_some() => {
+                CHOICE.store(1, Ordering::Relaxed);
+                // SAFETY: our window; WM_DESTROY ends the loop.
+                unsafe { DestroyWindow(hwnd) };
+                true
             }
-            if !v.log.is_empty() {
-                let shown = super::tr_format("preload.log", &[&v.log]);
-                text(dc, &shown, [MARGIN, 306, right, 326], 11, false, theme().muted, DT_LEFT | DT_PATH_ELLIPSIS, 0);
+            2 => {
+                CHOICE.store(2, Ordering::Relaxed);
+                // SAFETY: our window; WM_DESTROY ends the loop.
+                unsafe { DestroyWindow(hwnd) };
+                true
             }
-            let (play, quit) = buttons();
-            if let (Some(at), Some(label)) = (play, look().play) {
-                pill(dc, at, super::tr(label), true, hover == 1, theme().on_accent, BIG);
-            }
-            pill(dc, quit, super::tr("preload.quit"), false, hover == 2, theme().text, BIG);
+            _ => false,
         }
     }
 
     unsafe extern "system" fn proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         let point = || ((lparam & 0xFFFF) as i16 as i32, (lparam >> 16 & 0xFFFF) as i16 as i32);
-        // SAFETY: the system calls this window procedure on the thread that made the window, with the `hwnd` of
-        // that window, which stays valid for the whole call (DestroyWindow's WM_DESTROY comes through here before it
-        // goes). `ps` and `client` are zeroed locals (plain C structs, valid all-zero) that BeginPaint and
-        // GetClientRect fill and that outlive their uses; BeginPaint and EndPaint are paired in WM_PAINT. The memory
-        // DC and bitmap are made from `dc`, the bitmap is selected out again before being deleted, and `mem` is the
-        // client's size, as `paint` requires. Nothing else holds a pointer past its call; null RECT for
-        // InvalidateRect means the whole client area. Unhandled messages go to DefWindowProcW with the original arguments.
+        // SAFETY: the system calls this window procedure on the window's thread with a valid
+        // `hwnd`. `ps` and `client` are zeroed locals filled by the system and live for the
+        // branch. The memory DC and bitmap are made from the paint DC, the bitmap is selected
+        // out before deletion, and GDI+ is created and deleted for each paint. Null RECT means
+        // the whole client area. Unhandled messages go to DefWindowProcW.
         unsafe {
             match message {
-                WM_ERASEBKGND => return 1,
+                WM_ERASEBKGND => 1,
                 WM_PAINT => {
                     let mut ps: PAINTSTRUCT = std::mem::zeroed();
                     let dc = BeginPaint(hwnd, &mut ps);
@@ -934,7 +679,7 @@ mod window {
                     GetClientRect(hwnd, &mut client);
                     // Drawn off screen and copied over, so nothing flickers.
                     let mem = CreateCompatibleDC(dc);
-                    let bitmap = CreateCompatibleBitmap(dc, client.right, client.bottom);
+                    let bitmap = CreateCompatibleBitmap(dc, client.right.max(1), client.bottom.max(1));
                     let old = SelectObject(mem, bitmap);
                     paint(mem, &client, &View::current());
                     BitBlt(dc, 0, 0, client.right, client.bottom, mem, 0, 0, SRCCOPY);
@@ -942,59 +687,89 @@ mod window {
                     DeleteObject(bitmap);
                     DeleteDC(mem);
                     EndPaint(hwnd, &ps);
-                    return 0;
+                    0
                 }
                 WM_TIMER => {
-                    if ENDED.load(Ordering::Relaxed) && !stays_open(true, progress().finished, START_WHEN_DONE.load(Ordering::Relaxed)) {
+                    if ENDED.load(Ordering::Relaxed)
+                        && !stays_open(true, progress().finished, START_WHEN_DONE.load(Ordering::Relaxed))
+                    {
                         DestroyWindow(hwnd);
                     } else {
                         InvalidateRect(hwnd, std::ptr::null(), 0);
                     }
-                    return 0;
+                    0
                 }
                 WM_MOUSEMOVE => {
                     let (x, y) = point();
-                    let over = button_at(x, y);
+                    let over = hit_at(hwnd, x, y);
                     if HOVER.swap(over, Ordering::Relaxed) != over {
                         InvalidateRect(hwnd, std::ptr::null(), 0);
                     }
-                    return 0;
+                    0
                 }
                 WM_LBUTTONUP => {
                     let (x, y) = point();
-                    let pressed = button_at(x, y);
+                    let pressed = hit_at(hwnd, x, y);
                     if pressed == 8 {
-                        // The box: the window stays.
                         START_WHEN_DONE.fetch_xor(true, Ordering::Relaxed);
                         InvalidateRect(hwnd, std::ptr::null(), 0);
                     } else if pressed != 0 {
                         CHOICE.store(pressed, Ordering::Relaxed);
                         DestroyWindow(hwnd);
                     }
-                    return 0;
+                    0
                 }
-                // No key plays now: the window comes to the front when it opens, and an Enter
-                // meant for another window (2026-12-10: 2.3 min into 83,495 pipelines) skipped
-                // the preload and left them all to the game's loading screen. Play now is a click.
+                WM_KEYDOWN => {
+                    const VK_TAB: usize = 0x09;
+                    const VK_RETURN: usize = 0x0D;
+                    const VK_SPACE: usize = 0x20;
+                    let key = wparam as usize;
+                    if key == VK_TAB {
+                        let order = tab_order();
+                        let current = FOCUS.load(Ordering::Relaxed);
+                        let next = match order.iter().position(|&c| c == current) {
+                            Some(pos) => order[(pos + 1) % order.len()],
+                            None => order[0],
+                        };
+                        if FOCUS.swap(next, Ordering::Relaxed) != next {
+                            InvalidateRect(hwnd, std::ptr::null(), 0);
+                        }
+                        0
+                    } else if key == VK_RETURN || key == VK_SPACE {
+                        let focused = FOCUS.load(Ordering::Relaxed);
+                        if activate(hwnd, focused) {
+                            return 0;
+                        }
+                        if focused != 0 {
+                            InvalidateRect(hwnd, std::ptr::null(), 0);
+                        }
+                        0
+                    } else {
+                        DefWindowProcW(hwnd, message, wparam, lparam)
+                    }
+                }
+                // No key plays now without first tabbing to it: the window comes to the front
+                // when it opens, and an Enter meant for another window (2026-12-10: 2.3 min into
+                // 83,495 pipelines) skipped the preload and left them all to the loading screen.
+                // Tab moves focus, Space/Enter activates the focused control, Play now is a click
+                // or focused activation.
                 WM_SETTINGCHANGE if darner_hle::modules::theme::is_setting_change(lparam) => {
-                    // The system's theme changed: take it and draw again.
                     follow_system(hwnd);
                     InvalidateRect(hwnd, std::ptr::null(), 0);
-                    return 0;
+                    0
                 }
                 WM_CLOSE => {
                     CHOICE.store(2, Ordering::Relaxed);
                     DestroyWindow(hwnd);
-                    return 0;
+                    0
                 }
                 WM_DESTROY => {
                     KillTimer(hwnd, 1);
                     PostQuitMessage(0);
-                    return 0;
+                    0
                 }
-                _ => {}
+                _ => DefWindowProcW(hwnd, message, wparam, lparam),
             }
-            DefWindowProcW(hwnd, message, wparam, lparam)
         }
     }
 
@@ -1018,10 +793,17 @@ mod window {
             };
             RegisterClassExW(&wc);
             let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-            let mut r = RECT { left: 0, top: 0, right: scaled(SIZE.0), bottom: scaled(SIZE.1) };
+            // 96-dpi logical 960 × 540 scaled by the system DPI, capped to fit the screen so a
+            // 200 % display on 1080p still shows the whole window and its caption.
+            let screen_w = GetSystemMetrics(SM_CXSCREEN).max(1) as f32;
+            let screen_h = GetSystemMetrics(SM_CYSCREEN).max(1) as f32;
+            let scale = (dpi() as f32 / 96.0).min(screen_w * 0.92 / WIDTH).min(screen_h * 0.86 / HEIGHT).max(0.75);
+            let cw = (WIDTH * scale).round().max(1.0) as i32;
+            let ch = (HEIGHT * scale).round().max(1.0) as i32;
+            let mut r = RECT { left: 0, top: 0, right: cw, bottom: ch };
             AdjustWindowRect(&mut r, style, 0);
             let (w, h) = (r.right - r.left, r.bottom - r.top);
-            let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2);
+            let (x, y) = ((screen_w as i32 - w) / 2, (screen_h as i32 - h) / 2);
             let title = wide(&super::window_title());
             let hwnd = CreateWindowExW(
                 0,
@@ -1098,46 +880,59 @@ mod tests {
 
     #[test]
     fn both_themes_read_at_wcag_aa() {
-        for (name, t) in [("dark", &window::DARK), ("light", &window::LIGHT)] {
-            // every text colour on both grounds it is drawn on (the page's gradient runs bg to
-            // row_hi; the hovered button is row_hi)
-            for (what, ink) in [("text", t.text), ("label", t.label), ("muted", t.muted), ("mint", t.mint), ("amber", t.amber)] {
-                for ground in [t.bg, t.row_hi] {
-                    let c = contrast(ink, ground);
+        for (name, t) in [("dark", &preload_draw::DARK), ("light", &preload_draw::LIGHT)] {
+            // Text tokens on the grounds they are drawn on (base, panel card, hovered raised).
+            for (what, ink, grounds) in [
+                ("ink", t.ink, &[t.base, t.card, t.raised][..]),
+                ("muted", t.muted, &[t.base, t.card][..]),
+                ("faint", t.faint, &[t.base, t.card][..]),
+                ("accent_line", t.accent_line, &[t.card][..]),
+                ("teal", t.teal, &[t.card][..]),
+                ("brass", t.brass, &[t.card][..]),
+            ] {
+                for ground in grounds {
+                    let c = contrast(ink, *ground);
                     assert!(c >= 4.5, "{name} {what} {ink:?} on {ground:?}: {c:.2}");
                 }
             }
-            // the buttons' label and the tick on the accents' gradient
-            for accent in [t.pink, t.cyan] {
-                let c = contrast(t.on_accent, accent);
-                assert!(c >= 4.5, "{name} on_accent on {accent:?}: {c:.2}");
+            // Primary button label and check tick on the accent gradient / hover gradient.
+            for accent in [t.accent_hover, t.accent, t.brass] {
+                let c = contrast(t.accent_ink, accent);
+                assert!(c >= 4.5, "{name} accent_ink on {accent:?}: {c:.2}");
             }
         }
     }
 
     #[test]
-    fn the_light_theme_is_light_and_keeps_the_accents() {
-        let (d, l) = (&window::DARK, &window::LIGHT);
-        assert_eq!((l.pink, l.cyan), (d.pink, d.cyan));
-        assert!(contrast(l.bg, (255, 255, 255)) < contrast(d.bg, (255, 255, 255)));
-        assert!(contrast(l.text, l.bg) > 10.0);
+    fn the_light_theme_is_light_and_keeps_the_accent_family() {
+        let (d, l) = (&preload_draw::DARK, &preload_draw::LIGHT);
+        assert_eq!((l.accent, l.accent_hover), (d.accent, d.accent_hover));
+        assert!(contrast(l.base, (255, 255, 255)) < contrast(d.base, (255, 255, 255)));
+        assert!(contrast(l.ink, l.base) > 10.0);
     }
 
     #[test]
-    fn the_prep_window_carries_indica_native_purple_haze_identity() {
-        assert_eq!(PRODUCT_NAME, "Indica Native");
-        assert_eq!(EDITION_NAME, "Purple Haze");
-        assert_eq!(MILESTONE_LABEL, "Alpha 1");
+    fn the_prep_window_is_indica_only_in_the_original_purple_haze_tokens() {
         assert_eq!(LOG_PREFIX, "indica-preload-");
         let title = window_title();
-        assert!(title.contains("Indica Native") && title.contains("Purple Haze") && title.contains("Alpha 1"), "{title}");
-        // Dark tokens match the approved native Purple Haze palette (`native/.../panels/theme.rs`).
-        let d = &window::DARK;
-        assert_eq!((d.bg, d.border, d.row_hi), ((20, 10, 38), (104, 64, 154), (44, 22, 74)));
-        assert_eq!((d.pink, d.cyan), ((255, 86, 196), (124, 226, 255)));
-        assert_eq!((d.mint, d.amber), ((104, 255, 190), (255, 190, 110)));
-        assert_eq!((d.text, d.label, d.muted), ((240, 232, 255), (206, 192, 232), (166, 150, 196)));
-        assert_eq!(d.on_accent, (20, 10, 38));
+        assert_eq!(title, "Indica");
+        assert!(!title.contains("Native") && !title.contains("Purple Haze") && !title.contains("Alpha 1"), "{title}");
+        // Authoritative Indica design tokens (`launcher/design/tokens.json`): near-black,
+        // violet surface, orchid accent, copper/brass and restrained leaf green. No pink/cyan.
+        let d = &preload_draw::DARK;
+        assert_eq!(d.base, (7, 4, 13));
+        assert_eq!(d.card, (26, 14, 38));
+        assert_eq!(d.raised, (36, 20, 52));
+        assert_eq!((d.ink, d.muted, d.faint), ((244, 236, 255), (185, 168, 214), (138, 117, 173)));
+        assert_eq!((d.accent, d.accent_hover), ((180, 92, 255), (199, 125, 255)));
+        assert_eq!((d.copper, d.brass), ((157, 107, 255), (216, 180, 254)));
+        assert_eq!((d.teal, d.amber, d.accent_ink), ((74, 222, 128), (251, 191, 36), (7, 4, 13)));
+        let l = &preload_draw::LIGHT;
+        assert_eq!((l.base, l.card, l.ink), ((244, 240, 250), (251, 249, 255), (18, 11, 29)));
+        assert_eq!((l.accent_line, l.teal, l.amber), ((109, 40, 217), (21, 128, 61), (138, 90, 0)));
+        // Layout keeps the original Indica preparation geometry.
+        assert_eq!(preload_draw::CARD_RECT, [32.0, 294.0, 896.0, 216.0]);
+        assert_eq!(preload_draw::LOCKUP_RECT[1], 18.748);
     }
 
     #[test]
@@ -1164,15 +959,20 @@ mod tests {
         let now = Instant::now();
         let p = after(&[&step_line(2, 2, "native.step.programs", (30, 120), None)]);
         assert_eq!((p.step, p.done, p.total, p.activity), (2, 30, 120, Activity::None));
-        assert_eq!(lines(&p, now).1, "25 %");
-        assert!(lines(&p, now).0.starts_with("Step 2 of 2: "));
-        // (The bar goes by the work, the count by the pipelines.)
+        assert_eq!(percent(&p), "25 %");
+        let (step, detail, eta, _) = lines(&p, now);
+        assert!(step.starts_with("Step 2 of 2: "));
+        assert_eq!((detail.as_str(), eta.as_str()), ("", ""));
+        // (The bar goes by the work, the count by the pipelines; the percentage is not repeated.)
         let p = after(&[&step_line(1, 1, "preload.step.build", (500, 1000), Some((7000, 99000)))]);
-        assert_eq!((lines(&p, now).1.as_str(), p.activity), ("7,000 of 99,000 pipelines  (50 %)", Activity::Building));
+        let (_, detail, _, activity) = lines(&p, now);
+        assert_eq!((percent(&p).as_str(), detail.as_str(), p.activity), ("50 %", "7,000 of 99,000 pipelines", Activity::Building));
+        assert_eq!(activity, "");
         let p = after(&["step 1 1 no.such.step 1 2", "step 1", "step 1 1 preload.step.build x 2"]);
         assert_eq!((p.step, p.named), (0, None));
         let p = after(&[&step_line(1, 1, "preload.step.build", (1, 1), None), STEPS_DONE]);
-        assert_eq!(lines(&p, now), ("Done".into(), "100 %".into(), String::new()));
+        assert_eq!(lines(&p, now), ("Done".into(), String::new(), String::new(), String::new()));
+        assert_eq!(percent(&p), "100 %");
     }
 
     #[test]
@@ -1184,24 +984,31 @@ mod tests {
         // (All of those there are, counted one by one.)
         let made = |made: u64, of: u64| Some(Named { steps: 1, label: "preload.step.build", pipelines: Some((made, of)) });
         let p = Progress::NEW;
-        assert_eq!(lines(&p, now).0, "Getting started");
+        assert_eq!(lines(&p, now), ("Getting started".into(), "Reading what is already made".into(), String::new(), String::new()));
+        assert_eq!(percent(&p), "0 %");
         let from = |secs, was| [now.checked_sub(Duration::from_secs(secs)).map(|when| (when, was)), None];
         // Only what was done since the pace began counts, not what the cache had.
         let p = Progress { step: 1, named: made(21000, 84000), done: 21000, total: 84000, pace: from(100, 17500), ..Progress::NEW };
-        let (step, count, _) = lines(&p, now);
+        let (step, detail, eta, activity) = lines(&p, now);
         assert_eq!(step, "Step 1 of 1: Building pipelines");
-        assert_eq!(count, "21,000 of 84,000 pipelines  (25 %)  about 30 min left");
+        assert_eq!(percent(&p), "25 %");
+        assert_eq!(detail, "21,000 of 84,000 pipelines");
+        assert_eq!(eta, "about 30 min left");
+        assert_eq!(activity, "");
         let p = Progress { named: made(0, 0).map(|n| Named { pipelines: None, ..n }), step: 1, done: 812, total: 2410, ..Progress::NEW };
-        assert_eq!(lines(&p, now), ("Step 1 of 1: Building pipelines".into(), "33 %".into(), String::new()));
+        assert_eq!(percent(&p), "33 %");
+        assert_eq!(lines(&p, now), ("Step 1 of 1: Building pipelines".into(), String::new(), String::new(), String::new()));
         // too early to say
         let p = Progress { step: 1, named: made(100, 84000), done: 100, total: 84000, pace: from(2, 1), ..Progress::NEW };
-        assert_eq!(lines(&p, now).1, "100 of 84,000 pipelines  (0 %)");
+        assert_eq!(lines(&p, now).1, "100 of 84,000 pipelines");
+        assert_eq!(lines(&p, now).2, "");
         // the slow ones at the start say nothing about the rest
         let p = Progress { step: 1, named: made(1056, 88945), done: 1056, total: 88945, pace: from(100, 1), ..Progress::NEW };
-        assert_eq!(lines(&p, now).1, "1,056 of 88,945 pipelines  (1 %)");
+        assert_eq!(lines(&p, now).1, "1,056 of 88,945 pipelines");
         // nothing new since the pace began
         let p = Progress { step: 1, named: made(21000, 84000), done: 21000, total: 84000, pace: from(90, 21000), ..Progress::NEW };
-        assert_eq!(lines(&p, now).1, "21,000 of 84,000 pipelines  (25 %)");
+        assert_eq!(lines(&p, now).1, "21,000 of 84,000 pipelines");
+        assert_eq!(lines(&p, now).2, "");
         let p = Progress { step: 1, named: made(0, 0), ..Progress::NEW };
         assert_eq!(lines(&p, now).1, "Counting");
     }
@@ -1215,9 +1022,11 @@ mod tests {
         let ago = |s: u64| now.checked_sub(Duration::from_secs(s));
         let named = Some(Named { steps: 1, label: "preload.step.build", pipelines: Some((0, 822)) });
         let p = Progress { step: 1, named, total: 822, step_since: ago(125), changed: ago(30), activity: Activity::Building, ..Progress::NEW };
-        let (step, count, activity) = lines(&p, now);
+        let (step, detail, eta, activity) = lines(&p, now);
         assert_eq!(step, "Step 1 of 1: Building pipelines  (2:05 in this step)");
-        assert_eq!(count, "0 of 822 pipelines  (0 %)");
+        assert_eq!(detail, "0 of 822 pipelines");
+        assert_eq!(percent(&p), "0 %");
+        assert_eq!(eta, "");
         assert_eq!(activity, "Making pipelines. A slow one can take seconds.");
         let p = Progress { changed: ago(90), ..p };
         assert_eq!(activity_line(&p, now).unwrap(), "Still working: no new count for 90 s. Large pipelines take a while.");

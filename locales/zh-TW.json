@@ -1214,6 +1214,7 @@
         "preload.done": "完成",
         "preload.log": "日誌：{0}",
         "preload.progress.count": "{0}／{1} {2}（{3}%）",
+        "preload.progress.count_detail": "{0}／{1} {2}",
         "preload.progress.counting": "正在統計數量",
         "preload.progress.minute_left": "預計剩餘約 1 分鐘",
         "preload.progress.minutes_left": "預計剩餘約 {0} 分鐘",

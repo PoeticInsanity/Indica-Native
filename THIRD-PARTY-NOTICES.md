@@ -54,3 +54,17 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## Archivo and IBM Plex fonts (SIL Open Font License 1.1)
+
+The shader-preparation window embeds four unmodified font files under
+`apps/darner/assets/prep/`: Archivo Expanded ExtraBold (`ArchivoExpanded-ExtraBold.ttf`),
+IBM Plex Sans Regular and SemiBold (`IBMPlexSans-Regular.ttf`,
+`IBMPlexSans-SemiBold.ttf`), and IBM Plex Mono Medium (`IBMPlexMono-Medium.ttf`).
+
+- Archivo: Copyright 2020 The Archivo Project Authors
+  (https://github.com/Omnibus-Type/Archivo), licensed under the SIL Open Font License,
+  Version 1.1. Full licence: `apps/darner/licenses/OFL-1.1-archivo.txt`.
+- IBM Plex: Copyright 2017 IBM Corp. (https://github.com/IBM/plex), licensed under the
+  SIL Open Font License, Version 1.1. Full licence:
+  `apps/darner/licenses/OFL-1.1-ibm-plex.txt`.

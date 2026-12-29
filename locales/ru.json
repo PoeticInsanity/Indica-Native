@@ -1209,6 +1209,7 @@
     "preload.done": "Готово",
     "preload.log": "Журнал: {0}",
     "preload.progress.count": "{0} из {1} {2}  ({3} %)",
+    "preload.progress.count_detail": "{0} из {1} {2}",
     "preload.progress.counting": "Подсчёт",
     "preload.progress.minute_left": "осталось около минуты",
     "preload.progress.minutes_left": "осталось около {0} мин",
