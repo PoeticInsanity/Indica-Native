@@ -133,6 +133,11 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
     if build.as_str() != BUILD {
         bail!("this is another version of the game than the native program is for (its BLAKE3 is {build})");
     }
+    // First-run choices appear once in the prep window before anything that
+    // depends on the settings (presets, Raw reflections/pack, parts, pipelines).
+    if !crate::first_run::gate(game)? {
+        return Ok(());
+    }
     let card = card::ask(cvv)?;
     if let Some(why) = card::without_resizable_bar(&card, cvv) {
         println!("native         no Resizable BAR ({why}): what the processor writes goes to the card by copies, which is slower");

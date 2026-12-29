@@ -847,6 +847,433 @@ mod window {
     }
 }
 
+/// Outcome of the first-run options window: Proceed applies choices, Quit
+/// leaves everything unchanged, NoWindow means no window could be created.
+pub(crate) enum FirstRunOutcome {
+    Proceed(crate::first_run::FirstRunModel),
+    Quit,
+    NoWindow,
+}
+
+/// Builds the display scene for the first-run options from the live model and
+/// the active locale. Shared by the window and the offline preview fixtures.
+pub(crate) fn options_scene(model: &crate::first_run::FirstRunModel) -> crate::preload_draw::OptionsScene {
+    use crate::first_run::PresetId;
+    use crate::preload_draw::{OptionsScene, PresetTile};
+    let title = tr("firstrun.title");
+    let heading = if title.split_whitespace().count() <= 4 { title.to_uppercase() } else { title.to_owned() };
+    let custom = tr("firstrun.custom");
+    let derived_name = match model.derived() {
+        Some(preset) => tr(preset.label_key()).to_owned(),
+        None => custom.to_owned(),
+    };
+    let presets = PresetId::ALL
+        .iter()
+        .map(|&preset| PresetTile { name: tr(preset.label_key()).to_owned(), line: tr(preset.line_key()).to_owned() })
+        .collect();
+    let selected = model.derived().and_then(|preset| PresetId::ALL.iter().position(|&p| p == preset));
+    let raw_note = model.raw_lock.note_key().map(|key| {
+        let arg = model.raw_lock.note_arg();
+        tr_format(key, &[&arg])
+    });
+    let unsupported = if model.preset.is_some() { tr("firstrun.unsupported.note").to_owned() } else { String::new() };
+    OptionsScene {
+        heading,
+        hint: tr("firstrun.about").to_owned(),
+        presets_label: tr("firstrun.presets").to_owned(),
+        derived: tr_format("firstrun.derived", &[&derived_name]),
+        presets,
+        selected,
+        raw: tr("firstrun.raw").to_owned(),
+        raw_line: tr("firstrun.raw.line").to_owned(),
+        raw_checked: model.raw_shown(),
+        raw_enabled: model.raw_lock.editable(),
+        raw_note,
+        shortcut: tr("firstrun.shortcut").to_owned(),
+        shortcut_line: tr("firstrun.shortcut.line").to_owned(),
+        shortcut_checked: model.shortcut,
+        unsupported,
+        play: tr("firstrun.play").to_owned(),
+        play_line: tr("firstrun.play.line").to_owned(),
+        quit: tr("preload.quit").to_owned(),
+        hover: crate::preload_draw::OptionsPart::None,
+        focus: crate::preload_draw::OptionsPart::None,
+        script: Script::from_language(darner_core::i18n::language()),
+    }
+}
+
+/// Shows the first-run options in the same Indica window design as the prep
+/// window and returns once Play or Quit has been chosen.
+pub(crate) fn first_run_options(model: crate::first_run::FirstRunModel) -> FirstRunOutcome {
+    first_run_window::run(model)
+}
+
+mod first_run_window {
+    use super::{
+        FirstRunOutcome, options_scene, window_title,
+    };
+    use crate::first_run::{FirstRunModel, PresetId};
+    use crate::preload_draw::{self, DARK, HEIGHT, LIGHT, OptionsPart, Theme, WIDTH};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{
+        BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EndPaint, HDC,
+        InvalidateRect, PAINTSTRUCT, SelectObject, SRCCOPY,
+    };
+    use windows_sys::Win32::Graphics::GdiPlus::{GdipCreateFromHDC, GdipDeleteGraphics, GpGraphics, Ok as GpOk};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AdjustWindowRect, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+        GetClientRect, GetMessageW, GetSystemMetrics, IDC_ARROW, KillTimer, LoadCursorW, LoadIconW, MSG,
+        PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SetForegroundWindow, SetTimer, ShowWindow,
+        TranslateMessage, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+        WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_SYSMENU,
+    };
+
+    static MODEL: Mutex<Option<FirstRunModel>> = Mutex::new(None);
+    /// 0 open, 1 proceed (Play), 2 quit (Quit/Esc/close).
+    static FINISHED: AtomicU8 = AtomicU8::new(0);
+    static HOVER: AtomicU8 = AtomicU8::new(0);
+    static FOCUS: AtomicU8 = AtomicU8::new(0);
+    static DARK_NOW: AtomicBool = AtomicBool::new(true);
+
+    fn theme() -> &'static Theme {
+        if DARK_NOW.load(Ordering::Relaxed) { &DARK } else { &LIGHT }
+    }
+
+    // SAFETY: `hwnd` is the window's.
+    unsafe fn follow_system(hwnd: HWND) {
+        let dark = darner_hle::modules::theme::system_is_dark();
+        DARK_NOW.store(dark, Ordering::Relaxed);
+        // SAFETY: the caller's window.
+        unsafe { darner_hle::modules::theme::set_title_dark(hwnd, dark) };
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn dpi() -> i32 {
+        // SAFETY: a plain query.
+        (unsafe { GetDpiForSystem() } as i32).max(96)
+    }
+
+    fn encode(part: OptionsPart) -> u8 {
+        match part {
+            OptionsPart::None => 0,
+            OptionsPart::Preset(i) => (1 + i as u8).min(4),
+            OptionsPart::Raw => 5,
+            OptionsPart::Shortcut => 6,
+            OptionsPart::Play => 7,
+            OptionsPart::Quit => 8,
+        }
+    }
+
+    fn decode(code: u8) -> OptionsPart {
+        match code {
+            1..=4 => OptionsPart::Preset((code - 1) as usize),
+            5 => OptionsPart::Raw,
+            6 => OptionsPart::Shortcut,
+            7 => OptionsPart::Play,
+            8 => OptionsPart::Quit,
+            _ => OptionsPart::None,
+        }
+    }
+
+    fn current_hover() -> OptionsPart {
+        decode(HOVER.load(Ordering::Relaxed))
+    }
+
+    fn current_focus() -> OptionsPart {
+        decode(FOCUS.load(Ordering::Relaxed))
+    }
+
+    fn with_model<R>(f: impl FnOnce(&mut FirstRunModel) -> R) -> Option<R> {
+        let mut guard = MODEL.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_mut().map(f)
+    }
+
+    fn scene_now() -> crate::preload_draw::OptionsScene {
+        let guard = MODEL.lock().unwrap_or_else(|e| e.into_inner());
+        let model = guard.as_ref().cloned().unwrap_or_else(|| FirstRunModel::new(None, &|_| None));
+        let mut scene = options_scene(&model);
+        scene.hover = current_hover();
+        scene.focus = current_focus();
+        scene
+    }
+
+    // SAFETY: `dc` is a device context to draw into; `client` is its pixel size.
+    unsafe fn paint(dc: HDC, client: &RECT) {
+        let scale = (client.right.max(1) as f32 / WIDTH).max(0.1);
+        let scene = scene_now();
+        let theme = theme();
+        // SAFETY: `dc` is valid for the call; GDI+ graphics is made and deleted here.
+        unsafe {
+            let mut g: *mut GpGraphics = std::ptr::null_mut();
+            if GdipCreateFromHDC(dc, &mut g) == GpOk && !g.is_null() {
+                preload_draw::draw_options(g, scale, &scene, theme);
+                GdipDeleteGraphics(g);
+            }
+        }
+    }
+
+    fn hit_at(hwnd: HWND, x: i32, y: i32) -> OptionsPart {
+        let mut client: RECT = unsafe { std::mem::zeroed() };
+        // SAFETY: `hwnd` is our window; `client` is a live local.
+        unsafe { GetClientRect(hwnd, &mut client) };
+        let scale = (client.right.max(1) as f32 / WIDTH).max(0.1);
+        preload_draw::options_hit_test(&scene_now(), x as f32 / scale, y as f32 / scale)
+    }
+
+    fn activate(hwnd: HWND, part: OptionsPart) -> bool {
+        match part {
+            OptionsPart::Preset(i) => {
+                if let Some(preset) = PresetId::ALL.get(i).copied() {
+                    with_model(|model| {
+                        if model.preset == Some(preset) {
+                            model.set_preset(None);
+                        } else {
+                            model.set_preset(Some(preset));
+                        }
+                    });
+                }
+                // SAFETY: our window; null rect invalidates the whole client area.
+                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+                false
+            }
+            OptionsPart::Raw => {
+                with_model(|model| {
+                    model.toggle_raw();
+                });
+                // SAFETY: as above.
+                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+                false
+            }
+            OptionsPart::Shortcut => {
+                with_model(|model| model.toggle_shortcut());
+                // SAFETY: as above.
+                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+                false
+            }
+            OptionsPart::Play => {
+                FINISHED.store(1, Ordering::Relaxed);
+                // SAFETY: our window; WM_DESTROY ends the loop.
+                unsafe { DestroyWindow(hwnd) };
+                true
+            }
+            OptionsPart::Quit => {
+                FINISHED.store(2, Ordering::Relaxed);
+                // SAFETY: as above.
+                unsafe { DestroyWindow(hwnd) };
+                true
+            }
+            OptionsPart::None => false,
+        }
+    }
+
+    fn tab_order() -> Vec<u8> {
+        let mut order: Vec<u8> = (1..=4).collect();
+        order.extend([5, 6, 7, 8]);
+        order
+    }
+
+    unsafe extern "system" fn proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        let point = || ((lparam & 0xFFFF) as i16 as i32, (lparam >> 16 & 0xFFFF) as i16 as i32);
+        // SAFETY: standard window procedure; every pointer is a live local for its call.
+        unsafe {
+            match message {
+                WM_ERASEBKGND => 1,
+                WM_PAINT => {
+                    let mut ps: PAINTSTRUCT = std::mem::zeroed();
+                    let dc = BeginPaint(hwnd, &mut ps);
+                    let mut client: RECT = std::mem::zeroed();
+                    GetClientRect(hwnd, &mut client);
+                    let mem = CreateCompatibleDC(dc);
+                    let bitmap = CreateCompatibleBitmap(dc, client.right.max(1), client.bottom.max(1));
+                    let old = SelectObject(mem, bitmap);
+                    paint(mem, &client);
+                    BitBlt(dc, 0, 0, client.right, client.bottom, mem, 0, 0, SRCCOPY);
+                    SelectObject(mem, old);
+                    DeleteObject(bitmap);
+                    DeleteDC(mem);
+                    EndPaint(hwnd, &ps);
+                    0
+                }
+                WM_TIMER => {
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                    0
+                }
+                WM_MOUSEMOVE => {
+                    let (x, y) = point();
+                    let over = encode(hit_at(hwnd, x, y));
+                    if HOVER.swap(over, Ordering::Relaxed) != over {
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
+                    0
+                }
+                WM_LBUTTONUP => {
+                    let (x, y) = point();
+                    let part = hit_at(hwnd, x, y);
+                    if activate(hwnd, part) {
+                        return 0;
+                    }
+                    // Give the clicked control keyboard focus too.
+                    let code = encode(part);
+                    if code != 0 {
+                        FOCUS.store(code, Ordering::Relaxed);
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
+                    0
+                }
+                WM_KEYDOWN => {
+                    const VK_TAB: usize = 0x09;
+                    const VK_RETURN: usize = 0x0D;
+                    const VK_ESCAPE: usize = 0x1B;
+                    const VK_SPACE: usize = 0x20;
+                    const VK_LEFT: usize = 0x25;
+                    const VK_RIGHT: usize = 0x27;
+                    let key = wparam as usize;
+                    match key {
+                        VK_TAB => {
+                            let order = tab_order();
+                            let current = FOCUS.load(Ordering::Relaxed);
+                            let next = match order.iter().position(|&c| c == current) {
+                                Some(pos) => order[(pos + 1) % order.len()],
+                                None => order[0],
+                            };
+                            FOCUS.store(next, Ordering::Relaxed);
+                            InvalidateRect(hwnd, std::ptr::null(), 0);
+                            0
+                        }
+                        VK_LEFT | VK_RIGHT => {
+                            let current = current_focus();
+                            let preset = match current {
+                                OptionsPart::Preset(i) => Some(i),
+                                _ => None,
+                            };
+                            if let Some(i) = preset {
+                                let next = if key == VK_LEFT { (i + 3) % 4 } else { (i + 1) % 4 };
+                                FOCUS.store(encode(OptionsPart::Preset(next)), Ordering::Relaxed);
+                                with_model(|model| model.set_preset(Some(PresetId::ALL[next])));
+                                InvalidateRect(hwnd, std::ptr::null(), 0);
+                            }
+                            0
+                        }
+                        VK_ESCAPE => {
+                            FINISHED.store(2, Ordering::Relaxed);
+                            DestroyWindow(hwnd);
+                            0
+                        }
+                        VK_RETURN | VK_SPACE => {
+                            let focused = current_focus();
+                            if !matches!(focused, OptionsPart::None) {
+                                activate(hwnd, focused);
+                            }
+                            0
+                        }
+                        _ => DefWindowProcW(hwnd, message, wparam, lparam),
+                    }
+                }
+                WM_SETTINGCHANGE if darner_hle::modules::theme::is_setting_change(lparam) => {
+                    follow_system(hwnd);
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                    0
+                }
+                WM_CLOSE => {
+                    FINISHED.store(2, Ordering::Relaxed);
+                    DestroyWindow(hwnd);
+                    0
+                }
+                WM_DESTROY => {
+                    KillTimer(hwnd, 1);
+                    PostQuitMessage(0);
+                    0
+                }
+                _ => DefWindowProcW(hwnd, message, wparam, lparam),
+            }
+        }
+    }
+
+    /// Shows the options window; returns `None` when no window could be made.
+    fn show() -> Option<()> {
+        // SAFETY: a window of our own class on this thread, with its message loop.
+        let made = unsafe {
+            let instance = GetModuleHandleW(std::ptr::null());
+            let class = wide("IndicaNativeFirstRun");
+            let wc = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(proc),
+                hInstance: instance,
+                hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+                hIcon: LoadIconW(instance, std::ptr::without_provenance(1)),
+                lpszClassName: class.as_ptr(),
+                ..std::mem::zeroed()
+            };
+            RegisterClassExW(&wc);
+            let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+            let screen_w = GetSystemMetrics(SM_CXSCREEN).max(1) as f32;
+            let screen_h = GetSystemMetrics(SM_CYSCREEN).max(1) as f32;
+            let scale = (dpi() as f32 / 96.0).min(screen_w * 0.92 / WIDTH).min(screen_h * 0.86 / HEIGHT).max(0.75);
+            let cw = (WIDTH * scale).round().max(1.0) as i32;
+            let ch = (HEIGHT * scale).round().max(1.0) as i32;
+            let mut r = RECT { left: 0, top: 0, right: cw, bottom: ch };
+            AdjustWindowRect(&mut r, style, 0);
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            let (x, y) = ((screen_w as i32 - w) / 2, (screen_h as i32 - h) / 2);
+            let title = wide(&window_title());
+            let hwnd = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title.as_ptr(),
+                style,
+                x.max(0),
+                y.max(0),
+                w,
+                h,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            );
+            if hwnd.is_null() {
+                false
+            } else {
+                follow_system(hwnd);
+                SetTimer(hwnd, 1, 250, None);
+                ShowWindow(hwnd, SW_SHOW);
+                SetForegroundWindow(hwnd);
+                let mut msg: MSG = std::mem::zeroed();
+                while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                true
+            }
+        };
+        made.then_some(())
+    }
+
+    pub(super) fn run(model: FirstRunModel) -> FirstRunOutcome {
+        *MODEL.lock().unwrap_or_else(|e| e.into_inner()) = Some(model);
+        FINISHED.store(0, Ordering::Relaxed);
+        HOVER.store(0, Ordering::Relaxed);
+        FOCUS.store(0, Ordering::Relaxed);
+        if show().is_none() {
+            *MODEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return FirstRunOutcome::NoWindow;
+        }
+        let choice = FINISHED.load(Ordering::Relaxed);
+        let model = MODEL.lock().unwrap_or_else(|e| e.into_inner()).take();
+        match (choice, model) {
+            (1, Some(model)) => FirstRunOutcome::Proceed(model),
+            _ => FirstRunOutcome::Quit,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
