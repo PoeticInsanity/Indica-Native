@@ -14,7 +14,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
 use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 
 use crate::system::{self, Game};
-use crate::{achievements, advice, engine, impulse, online, panels, player, render, rows, scale, scene, scripthook, session, settings, title, trainer};
+use crate::{achievements, advice, engine, impulse, online, panels, player, presence, render, rows, scale, scene, scripthook, session, settings, title, trainer};
 
 /// Everything of ours is in place when this comes back: with where the thread goes on, at the engine's own entry point. If the game cannot start, the
 /// process ends here and says why.
@@ -227,6 +227,8 @@ fn set_up() -> Result<Option<usize>, String> {
     let programs: Vec<_> = std::iter::once((title::PROGRAM, &image)).chain(libraries.iter().map(|(name, library)| (&**name, library))).collect();
     // (Only with `DARNER_PC_CENSUS`.)
     system::census::install(&programs)?;
+    // Discord presence: opt-in only; off/dormant does no I/O or thread work.
+    presence::start(&at.data.join("settings.ini"));
     tracing::info!("everything is in place; the game begins");
     darner_core::logging::write_behind();
     // SAFETY: all that the program and its libraries ask for is filled in.
