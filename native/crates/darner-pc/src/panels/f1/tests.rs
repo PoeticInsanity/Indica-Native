@@ -823,6 +823,7 @@ fn a_small_card_starts_as_the_smaller_console_unless_the_player_chose() {
 #[test]
 fn save_management_ui_actions_previews_and_existing_tools_remain() {
     use crate::player::profiles;
+    use crate::player::save_pending::{self, PendingRead};
     use crate::player::save_recovery::{self, BackupKind};
     let _menu_guard = MENU_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let folder = std::env::temp_dir().join(format!("indica-save-ui-menu-{}", std::process::id()));
@@ -920,6 +921,7 @@ fn save_management_ui_actions_previews_and_existing_tools_remain() {
     assert!(full.texels.iter().any(|t| t >> 24 == 255) && full.at[0] + full.size[0] <= 2560 && full.at[1] + full.size[1] <= 1440);
     if let Some(to) = &pictures {
         png(&to.join("save-management-2560.png"), [2560, 1440], &full);
+        png(&to.join("f10-backup-list-plain-1440p.png"), [2560, 1440], &full);
     }
 
     // Narrow left dock 1280x720 preview: select Pre-restore (row 6) so the scrolled dock shows
@@ -930,6 +932,7 @@ fn save_management_ui_actions_previews_and_existing_tools_remain() {
     assert!(docked.at[0] + docked.size[0] <= 1280 && docked.at[1] + docked.size[1] <= 720);
     if let Some(to) = &pictures {
         png(&to.join("save-management-dock-1280.png"), [1280, 720], &docked);
+        png(&to.join("f10-backup-list-plain-720p.png"), [1280, 720], &docked);
     }
     menu::set_value(state().as_mut().unwrap(), "menu_layout", None);
     up(2);
@@ -1042,37 +1045,199 @@ fn save_management_ui_actions_previews_and_existing_tools_remain() {
     assert!(main_rows[0].1.contains("(main)"), "{:?}", main_rows[0]);
     assert_eq!(main_rows.len(), 12);
 
-    // Active-session refusal: guard warning before confirm, real fail-closed error, nothing changed.
+    // Active session: browsing/refresh still work; Create and Restore queue explicit two-step
+    // requests for the next start. Nothing is written to saves/backups and the marker is untouched.
     let marker = save_ui::fixture::write_marker(&data, "pid=777777\ntoken=save-ui-preview\n");
     let marker_bytes = std::fs::read(&marker).unwrap();
     let live_bytes = std::fs::read(data.join("saves").join("save-slot-1.dat")).unwrap();
-    let backups_before_refusal = save_recovery::backups(&store).unwrap();
+    let backups_before_queue = save_recovery::backups(&store).unwrap();
+    let config = data.join(".test-config");
     home_then_saves();
     let rows = look::studio::saves_rows(state().as_ref().unwrap()).unwrap();
-    assert_eq!(rows[1].1, "Active — backup and restore will be refused during this game session");
-    down(4);
-    let armed_help = look::studio::saves_help(state().as_ref().unwrap()).unwrap();
-    assert!(armed_help.contains("Session guard is active: this action will be refused with the real error until the game session ends. Nothing will be changed."), "{armed_help}");
+    assert_eq!(rows[1].1, "Active — backup and restore are queued for the next start");
+    assert_eq!(rows[3].1, "Queue backup for next start");
+    // Row kinds: backup rows (and store error/empty) are plain information (no chevrons/button);
+    // navigable/action rows are Action. No Save management row uses choice arrows (Plain).
+    let current_rows = look::studio::saves_rows(state().as_ref().unwrap()).unwrap();
+    let current_kinds = look::studio::saves_kinds(state().as_ref().unwrap()).unwrap();
+    assert_eq!(current_rows.len(), current_kinds.len());
+    assert_eq!(current_kinds[0], crate::panels::f1::overlay::dmenu::RowKind::Action);
+    assert_eq!(current_kinds[1], crate::panels::f1::overlay::dmenu::RowKind::Action);
+    assert_eq!(current_kinds[2], crate::panels::f1::overlay::dmenu::RowKind::Action);
+    assert_eq!(current_kinds[3], crate::panels::f1::overlay::dmenu::RowKind::Action);
+    for kind in &current_kinds[4..current_kinds.len() - 2] {
+        assert_eq!(*kind, crate::panels::f1::overlay::dmenu::RowKind::Info, "backup rows must be plain info rows");
+    }
+    assert!(current_kinds.iter().all(|k| *k != crate::panels::f1::overlay::dmenu::RowKind::Plain), "no save row uses choice arrows");
+
+    // Refresh works while the guard is active (from cursor 0 down to Refresh row 2).
+    down(2);
     look::act_on(state().as_mut().unwrap(), CONFIRM);
-    assert_eq!(look::studio::saves_armed(state().as_ref().unwrap()), Some(4));
+    assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some("Backup list refreshed"));
+    assert_eq!(std::fs::read(&marker).unwrap(), marker_bytes);
+    assert_eq!(look::studio::saves_rows(state().as_ref().unwrap()).unwrap().len(), rows.len());
+
+    // Queue backup: first Enter only arms with the on-disk wording; second Enter queues.
+    down(1);
+    assert_eq!(look::studio::saves_rows(state().as_ref().unwrap()).unwrap()[3].1, "Queue backup for next start");
+    let create_help = look::studio::saves_help(state().as_ref().unwrap()).unwrap();
+    assert!(create_help.contains("queues a backup for the next start"), "{create_help}");
+    assert!(create_help.contains("not unsaved in-memory state"), "{create_help}");
     look::act_on(state().as_mut().unwrap(), CONFIRM);
-    let refused_note = state().as_ref().unwrap().menu.note.clone().unwrap();
-    assert!(refused_note.starts_with("Restore failed:"), "{refused_note}");
-    assert!(refused_note.contains("a game session is active; save restore refused"), "{refused_note}");
+    assert_eq!(look::studio::saves_armed(state().as_ref().unwrap()), Some(3));
+    assert_eq!(
+        state().as_ref().unwrap().menu.note.as_deref(),
+        Some("Press Enter/A again to queue backup for next start, or Esc/B to cancel")
+    );
+    let queue_backup_help = look::studio::saves_help(state().as_ref().unwrap()).unwrap();
+    assert!(queue_backup_help.contains("Confirm queue backup for next start for profile Player 1"), "{queue_backup_help}");
+    assert!(queue_backup_help.contains("not unsaved in-memory state"), "{queue_backup_help}");
+    assert!(!config.join("save-pending.txt").exists(), "arming must not write the queued request");
+    let queue_backup_confirm = paint(2560, 1440);
+    if let Some(to) = &pictures {
+        png(&to.join("f10-queue-backup-confirm-1440p.png"), [2560, 1440], &queue_backup_confirm);
+    }
+    menu::set_value(state().as_mut().unwrap(), "menu_layout", Some("left"));
+    let queue_backup_confirm_720 = paint(1280, 720);
+    if let Some(to) = &pictures {
+        png(&to.join("f10-queue-backup-confirm-720p.png"), [1280, 720], &queue_backup_confirm_720);
+    }
+    menu::set_value(state().as_mut().unwrap(), "menu_layout", None);
+    paint(2560, 1440);
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    let queued_backup_note = state().as_ref().unwrap().menu.note.clone().unwrap();
+    assert!(queued_backup_note.starts_with("Backup queued for next start for Player 1 (main):"), "{queued_backup_note}");
+    assert!(queued_backup_note.contains("not unsaved in-memory state"), "{queued_backup_note}");
+    assert!(config.join("save-pending.txt").is_file());
     assert_eq!(std::fs::read(&marker).unwrap(), marker_bytes, "marker must remain untouched");
     assert_eq!(std::fs::read(data.join("saves").join("save-slot-1.dat")).unwrap(), live_bytes);
-    assert_eq!(save_recovery::backups(&store).unwrap(), backups_before_refusal);
-    let rows_after_refusal = look::studio::saves_rows(state().as_ref().unwrap()).unwrap();
-    assert_eq!(rows_after_refusal.len(), rows.len(), "failed restore does not reload or drop rows");
-    // Show the refusal state with the Last result row selected.
-    let last_row = rows_after_refusal.len() - 2;
-    down((last_row + rows_after_refusal.len() - 4) % rows_after_refusal.len());
-    let refused_help = look::studio::saves_help(state().as_ref().unwrap()).unwrap();
-    assert_eq!(refused_help, refused_note);
-    let refusal = paint(2560, 1440);
+    assert_eq!(save_recovery::backups(&store).unwrap(), backups_before_queue, "queuing writes no backup");
+    let rows_pending = look::studio::saves_rows(state().as_ref().unwrap()).unwrap();
+    assert_eq!(rows_pending.len(), 13);
+    assert_eq!(rows_pending[2].0, "Queued backup for Player 1 (main)");
+    assert_eq!(rows_pending[2].1, "Cancel");
+    assert_eq!(look::studio::saves_armed(state().as_ref().unwrap()), None);
+    let pending_help = look::studio::saves_help(state().as_ref().unwrap()).unwrap();
+    assert!(pending_help.contains("not unsaved in-memory state"), "{pending_help}");
+    assert!(pending_help.contains("Press Enter/A to cancel this queued request."), "{pending_help}");
+    let pending_1440 = paint(2560, 1440);
     if let Some(to) = &pictures {
-        png(&to.join("save-management-refusal-2560.png"), [2560, 1440], &refusal);
+        png(&to.join("f10-pending-row-1440p.png"), [2560, 1440], &pending_1440);
     }
+    menu::set_value(state().as_mut().unwrap(), "menu_layout", Some("left"));
+    let pending_720 = paint(1280, 720);
+    if let Some(to) = &pictures {
+        png(&to.join("f10-pending-row-720p.png"), [1280, 720], &pending_720);
+    }
+    menu::set_value(state().as_mut().unwrap(), "menu_layout", None);
+    paint(2560, 1440);
+
+    // Pending row is cancellable (two-step explicit cancel).
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    assert_eq!(look::studio::saves_armed(state().as_ref().unwrap()), Some(2));
+    assert_eq!(
+        state().as_ref().unwrap().menu.note.as_deref(),
+        Some("Press Enter/A again to cancel the queued request, or Esc/B to keep it")
+    );
+    let cancel_help = look::studio::saves_help(state().as_ref().unwrap()).unwrap();
+    assert!(cancel_help.contains("Confirm cancel of queued request?"), "{cancel_help}");
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some("Queued request cancelled"));
+    assert!(!config.join("save-pending.txt").exists());
+    assert_eq!(look::studio::saves_rows(state().as_ref().unwrap()).unwrap().len(), 12);
+    assert_eq!(std::fs::read(&marker).unwrap(), marker_bytes);
+
+    // Queue restore with explicit replace/pre-restore warning: first Enter arms, second queues.
+    home_then_saves();
+    let rows = look::studio::saves_rows(state().as_ref().unwrap()).unwrap();
+    let manual_row = rows
+        .iter()
+        .position(|(label, value)| label == "Manual backup" && value.contains(&manual.id))
+        .expect("original manual backup row");
+    down(manual_row);
+    let restore_hint = look::studio::saves_help(state().as_ref().unwrap()).unwrap();
+    assert!(restore_hint.contains("Press Enter/A to queue restore for next start."), "{restore_hint}");
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    assert_eq!(look::studio::saves_armed(state().as_ref().unwrap()), Some(manual_row));
+    assert_eq!(
+        state().as_ref().unwrap().menu.note.as_deref(),
+        Some("Press Enter/A again to queue restore for next start, or Esc/B to cancel")
+    );
+    let queue_restore_help = look::studio::saves_help(state().as_ref().unwrap()).unwrap();
+    assert!(queue_restore_help.contains("Confirm queue restore of Manual backup"), "{queue_restore_help}");
+    assert!(queue_restore_help.replace(' ', "").contains(&manual.id), "{queue_restore_help}");
+    assert!(queue_restore_help.contains("current saves and storage for profile Player 1 are replaced"), "{queue_restore_help}");
+    assert!(queue_restore_help.contains("pre-restore backup of current save data is created automatically first"), "{queue_restore_help}");
+    assert!(queue_restore_help.contains("Nothing is restored now."), "{queue_restore_help}");
+    assert!(!config.join("save-pending.txt").exists(), "arming must not queue the restore");
+    assert_eq!(std::fs::read(data.join("saves").join("save-slot-1.dat")).unwrap(), live_bytes);
+    assert_eq!(save_recovery::backups(&store).unwrap(), backups_before_queue);
+    let queue_restore_confirm = paint(2560, 1440);
+    if let Some(to) = &pictures {
+        png(&to.join("f10-queue-restore-confirm-1440p.png"), [2560, 1440], &queue_restore_confirm);
+    }
+    menu::set_value(state().as_mut().unwrap(), "menu_layout", Some("left"));
+    let queue_restore_confirm_720 = paint(1280, 720);
+    if let Some(to) = &pictures {
+        png(&to.join("f10-queue-restore-confirm-720p.png"), [1280, 720], &queue_restore_confirm_720);
+    }
+    menu::set_value(state().as_mut().unwrap(), "menu_layout", None);
+    paint(2560, 1440);
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    let queued_restore_note = state().as_ref().unwrap().menu.note.clone().unwrap();
+    assert!(queued_restore_note.starts_with("Restore queued for next start: Manual backup"), "{queued_restore_note}");
+    assert!(queued_restore_note.contains(&manual.id), "{queued_restore_note}");
+    assert!(queued_restore_note.contains("Player 1 (main)"), "{queued_restore_note}");
+    assert!(queued_restore_note.contains("pre-restore backup is made first"), "{queued_restore_note}");
+    assert_eq!(std::fs::read(&marker).unwrap(), marker_bytes);
+    assert_eq!(std::fs::read(data.join("saves").join("save-slot-1.dat")).unwrap(), live_bytes, "queuing must not restore");
+    assert_eq!(save_recovery::backups(&store).unwrap(), backups_before_queue, "queuing must not create backups");
+    let rows_restore_pending = look::studio::saves_rows(state().as_ref().unwrap()).unwrap();
+    assert_eq!(rows_restore_pending.len(), 13);
+    assert_eq!(rows_restore_pending[2].0, "Queued restore for Player 1 (main)");
+    assert_eq!(rows_restore_pending[2].1, "Cancel");
+    let pending_restore_help = look::studio::saves_help(state().as_ref().unwrap()).unwrap();
+    assert!(pending_restore_help.replace(' ', "").contains(&manual.id), "{pending_restore_help}");
+    assert!(pending_restore_help.contains("replaces the current saves and storage for profile Player 1"), "{pending_restore_help}");
+    let pending_restore_1440 = paint(2560, 1440);
+    if let Some(to) = &pictures {
+        png(&to.join("f10-pending-restore-row-1440p.png"), [2560, 1440], &pending_restore_1440);
+    }
+
+    // Pending request whose target profile was deleted: re-entering F10 re-reads profiles and
+    // keeps the row visible and cancellable ("profile missing").
+    assert!(profiles::remove(&data, "p2").unwrap());
+    let removed = save_pending::queue_restore(&config, "p2", &manual.id).unwrap();
+    home_then_saves();
+    let rows_missing = look::studio::saves_rows(state().as_ref().unwrap()).unwrap();
+    assert_eq!(rows_missing[2].0, "Queued restore for p2 (profile missing)");
+    assert_eq!(rows_missing[2].1, "Cancel");
+    down(2);
+    let missing_help = look::studio::saves_help(state().as_ref().unwrap()).unwrap();
+    assert!(missing_help.contains("The target profile no longer exists."), "{missing_help}");
+    assert!(missing_help.contains("Saves and backups are not changed."), "{missing_help}");
+    let missing_1440 = paint(2560, 1440);
+    if let Some(to) = &pictures {
+        png(&to.join("f10-pending-missing-profile-1440p.png"), [2560, 1440], &missing_1440);
+    }
+    menu::set_value(state().as_mut().unwrap(), "menu_layout", Some("left"));
+    let missing_720 = paint(1280, 720);
+    if let Some(to) = &pictures {
+        png(&to.join("f10-pending-missing-profile-720p.png"), [1280, 720], &missing_720);
+    }
+    menu::set_value(state().as_mut().unwrap(), "menu_layout", None);
+    paint(2560, 1440);
+    // Pending row is selected; cancel it; marker and saves stay untouched.
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    assert_eq!(look::studio::saves_armed(state().as_ref().unwrap()), Some(2));
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some("Queued request cancelled"));
+    assert_eq!(save_pending::read_pending(&config), PendingRead::Missing);
+    assert!(!config.join("save-pending.txt").exists());
+    assert_eq!(std::fs::read(&marker).unwrap(), marker_bytes);
+    assert_eq!(std::fs::read(data.join("saves").join("save-slot-1.dat")).unwrap(), live_bytes);
+    assert_eq!(save_recovery::backups(&store).unwrap(), backups_before_queue);
+    let _ = removed;
 
     menu::set_value(state().as_mut().unwrap(), "menu_layout", None);
     assert!(!press(TOGGLE) && !menu_open());

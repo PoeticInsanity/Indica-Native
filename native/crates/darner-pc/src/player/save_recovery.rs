@@ -375,8 +375,14 @@ fn validate_relative(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether `id` is a valid backup id (`save_recovery::validate_id`'s rule, shared with the
+/// pending-request file validation).
+pub(crate) fn valid_backup_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 160 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 fn validate_id(id: &str) -> Result<()> {
-    if id.is_empty() || id.len() > 160 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    if !valid_backup_id(id) {
         return Err(RecoveryError::InvalidBackupId(id.to_owned()));
     }
     Ok(())
@@ -1679,10 +1685,10 @@ pub fn restore_profile(shared_data: &Path, profile_id: &str, backup_id: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::TEST_ROOT_LOCK;
     use std::sync::atomic::AtomicU64;
 
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    static SESSION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     struct RootEnv {
         previous: Option<std::ffi::OsString>,
@@ -2043,7 +2049,7 @@ mod tests {
 
     #[test]
     fn session_start_and_end_wire_boundaries_and_release_guard() {
-        let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _serial = TEST_ROOT_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let t = Temp::new("session");
         put(&t.path(&slot_text("0")), b"one");
         let first = match session_start(&t.data, &t.data) {
@@ -2088,7 +2094,7 @@ mod tests {
 
     #[test]
     fn player_begins_refuses_live_and_malformed_markers_without_applying_pending_import() {
-        let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _serial = TEST_ROOT_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let env_root = Temp::new("begins-env-markers");
         let _env = RootEnv::set(&env_root.root.join("isolated-root"));
         let game = env_root.root.join("game");
@@ -2122,7 +2128,7 @@ mod tests {
 
     #[test]
     fn player_begins_refuses_corrupt_journal_and_preserves_unresolved_state() {
-        let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _serial = TEST_ROOT_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let env_root = Temp::new("begins-env-corrupt");
         let _env = RootEnv::set(&env_root.root.join("isolated-root"));
         let game = env_root.root.join("game");
@@ -2202,7 +2208,7 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
-        let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _serial = TEST_ROOT_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let env_root = Temp::new("begins-env-rollback");
         let _env = RootEnv::set(&env_root.root.join("isolated-root"));
         let game = env_root.root.join("game");
@@ -2259,7 +2265,7 @@ mod tests {
 
     #[test]
     fn optional_prelaunch_snapshot_failure_is_nonfatal_and_guard_releases_on_session_end() {
-        let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _serial = TEST_ROOT_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let env_root = Temp::new("begins-env-optional");
         let _env = RootEnv::set(&env_root.root.join("isolated-root"));
         let game = env_root.root.join("game");

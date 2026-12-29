@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::panels::f1::base::core::i18n;
 use crate::player::profiles;
+use crate::player::save_pending::{self, PendingAction, PendingRead, PendingRequest};
 use crate::player::save_recovery::{self, BackupInfo, BackupKind, ProfileSave};
 
 const STATE_DIR: &str = ".save-recovery";
@@ -68,10 +69,26 @@ pub(super) fn guard_active(shared_data: &Path, profile_folder: &Path) -> bool {
     present(shared_data) || (profile_folder != shared_data && present(profile_folder))
 }
 
+/// The isolated root config folder that holds the queued save-management request. Production
+/// resolves the one Indica root's `config` folder; tests keep it inside the synthetic root so no
+/// personal folder is ever read or written.
+fn pending_config(data: Option<&Path>) -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        return data.map(|dir| dir.join(".test-config"));
+    }
+    #[cfg(not(test))]
+    {
+        let _ = data;
+        darner_core::paths::Roots::resolve().ok().map(|roots| roots.config_dir())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SaveRow {
     Profile,
     Guard,
+    Pending,
     Refresh,
     Create,
     Backup(usize),
@@ -84,9 +101,11 @@ pub(super) enum SaveRow {
 #[derive(Default)]
 pub(super) struct SaveUi {
     pub(super) data: Option<PathBuf>,
+    pub(super) config: Option<PathBuf>,
     pub(super) profiles: Vec<ProfileSave>,
     pub(super) profile_at: usize,
     pub(super) backups: Vec<BackupInfo>,
+    pub(super) pending: PendingRead,
     pub(super) list_error: Option<String>,
     pub(super) guard_active: bool,
     pub(super) last_result: Option<String>,
@@ -97,10 +116,12 @@ impl SaveUi {
     /// backups, and session-guard state from disk.
     pub(super) fn open(&mut self, data: Option<PathBuf>) {
         self.data = data;
+        self.config = pending_config(self.data.as_deref());
         self.last_result = None;
         self.profile_at = 0;
         self.profiles.clear();
         self.backups.clear();
+        self.pending = PendingRead::Missing;
         self.list_error = None;
         self.guard_active = false;
         let Some(data) = self.data.clone() else { return };
@@ -110,11 +131,36 @@ impl SaveUi {
             .and_then(|id| self.profiles.iter().position(|entry| entry.profile.id == id))
             .unwrap_or(0)
             .min(self.profiles.len().saturating_sub(1));
+        self.reload_pending();
         self.reload_backups();
     }
 
     pub(super) fn selected(&self) -> Option<&ProfileSave> {
         self.profiles.get(self.profile_at)
+    }
+
+    pub(super) fn has_pending(&self) -> bool {
+        !matches!(self.pending, PendingRead::Missing)
+    }
+
+    fn reload_pending(&mut self) {
+        self.pending = match (&self.data, &self.config) {
+            (Some(_), Some(config)) => save_pending::read_pending(config),
+            _ => PendingRead::Missing,
+        };
+    }
+
+    fn profile_display(&self, profile_id: &str) -> (String, bool) {
+        match self.profiles.iter().find(|entry| entry.profile.id == profile_id) {
+            Some(entry) => (tf("save.profile_value", &[&entry.profile.name, &entry.profile.id]), true),
+            None => (tf("save.pending.profile_missing", &[&profile_id]), false),
+        }
+    }
+
+    fn selected_profile_display(&self) -> String {
+        self.selected()
+            .map(|entry| tf("save.profile_value", &[&entry.profile.name, &entry.profile.id]))
+            .unwrap_or_else(|| t("save.unknown").to_owned())
     }
 
     fn reload_backups(&mut self) {
@@ -130,8 +176,18 @@ impl SaveUi {
         }
     }
 
-    /// Re-read the store and guard state without changing selection or data.
+    /// Re-read the profile list, backup store, guard state and queued request without changing
+    /// the selected profile when it still exists.
     pub(super) fn refresh(&mut self) {
+        let selected_id = self.selected().map(|entry| entry.profile.id.clone());
+        if let Some(data) = self.data.clone() {
+            self.profiles = save_recovery::profile_saves(&data);
+            self.profile_at = selected_id
+                .and_then(|id| self.profiles.iter().position(|entry| entry.profile.id == id))
+                .unwrap_or(0)
+                .min(self.profiles.len().saturating_sub(1));
+        }
+        self.reload_pending();
         self.reload_backups();
     }
 
@@ -220,10 +276,94 @@ impl SaveUi {
         save_recovery::restore_profile(data, &entry.profile.id, &backup.id).map_err(|error| error.to_string())
     }
 
-    /// Row layout for the page. Backup rows follow the verified list exactly as returned by
-    /// `save_recovery::backups` (newest first).
+    // (Kept so direct backend refusal remains covered; the UI queues while the guard is active.)
+
+    /// Queue a manual backup for the selected profile for the next launch. Never writes a
+    /// backup now; refuses to replace an existing queued request.
+    pub(super) fn queue_backup(&mut self) -> String {
+        let message = if self.has_pending() {
+            t("save.pending.exists").to_owned()
+        } else {
+            let outcome = match (&self.config, &self.data, self.selected()) {
+                (Some(config), Some(_), Some(entry)) => save_pending::queue_backup(config, &entry.profile.id).map(|_| entry.profile.id.clone()),
+                _ => Err(t("save.error.no_data").to_owned()),
+            };
+            match outcome {
+                Ok(profile_id) => {
+                    self.reload_pending();
+                    let display = self
+                        .profiles
+                        .iter()
+                        .find(|entry| entry.profile.id == profile_id)
+                        .map(|entry| tf("save.profile_value", &[&entry.profile.name, &entry.profile.id]))
+                        .unwrap_or(profile_id);
+                    tf("save.queue_backup.ok", &[&display])
+                }
+                Err(error) => tf("save.queue_backup.failed", &[&error]),
+            }
+        };
+        self.last_result = Some(message.clone());
+        message
+    }
+
+    /// Queue a restore of backup `index` of the selected profile for the next launch. Never
+    /// restores now; refuses to replace an existing queued request.
+    pub(super) fn queue_restore(&mut self, index: usize) -> String {
+        let message = if self.has_pending() {
+            t("save.pending.exists").to_owned()
+        } else {
+            let outcome = match (&self.config, &self.data, self.selected(), self.backups.get(index)) {
+                (Some(config), Some(_), Some(entry), Some(backup)) => {
+                    save_pending::queue_restore(config, &entry.profile.id, &backup.id).map(|_| (entry.profile.id.clone(), backup.kind, backup.id.clone()))
+                }
+                _ => Err(t("save.error.no_data").to_owned()),
+            };
+            match outcome {
+                Ok((profile_id, kind, backup_id)) => {
+                    self.reload_pending();
+                    let display = self
+                        .profiles
+                        .iter()
+                        .find(|entry| entry.profile.id == profile_id)
+                        .map(|entry| tf("save.profile_value", &[&entry.profile.name, &entry.profile.id]))
+                        .unwrap_or(profile_id);
+                    tf("save.queue_restore.ok", &[&kind_label(kind), &backup_id, &display])
+                }
+                Err(error) => tf("save.queue_restore.failed", &[&error]),
+            }
+        };
+        self.last_result = Some(message.clone());
+        message
+    }
+
+    /// Cancel the queued request (whatever profile it names, including a deleted or renamed
+    /// one). Removes only the pending request file; saves and backups are untouched.
+    pub(super) fn cancel_pending(&mut self) -> String {
+        let outcome = match (&self.config, &self.data) {
+            (Some(config), Some(_)) => save_pending::clear_pending(config),
+            _ => Err(t("save.error.no_data").to_owned()),
+        };
+        let message = match outcome {
+            Ok(_) => {
+                self.reload_pending();
+                t("save.pending.cancelled").to_owned()
+            }
+            Err(error) => tf("save.pending.cancel_failed", &[&error]),
+        };
+        self.last_result = Some(message.clone());
+        message
+    }
+
+    /// Row layout for the page. A pending request row is present whenever ANY queued request
+    /// file exists (valid or invalid, for any profile). Backup rows follow the verified list
+    /// exactly as returned by `save_recovery::backups` (newest first).
     pub(super) fn rows(&self) -> Vec<SaveRow> {
-        let mut rows = vec![SaveRow::Profile, SaveRow::Guard, SaveRow::Refresh, SaveRow::Create];
+        let mut rows = vec![SaveRow::Profile, SaveRow::Guard];
+        if self.has_pending() {
+            rows.push(SaveRow::Pending);
+        }
+        rows.push(SaveRow::Refresh);
+        rows.push(SaveRow::Create);
         if self.data.is_none() || self.list_error.is_some() {
             rows.push(SaveRow::StoreError);
         } else if self.backups.is_empty() {
@@ -252,13 +392,28 @@ impl SaveUi {
                     if self.data.is_none() {
                         t("save.guard.unknown").to_owned()
                     } else if self.guard_active {
-                        t("save.guard.active").to_owned()
+                        t("save.guard.active_queued").to_owned()
                     } else {
                         t("save.guard.inactive").to_owned()
                     },
                 ),
+                SaveRow::Pending => match &self.pending {
+                    PendingRead::Valid(request) => {
+                        let (profile, _) = self.profile_display(&request.profile_id);
+                        let label = match request.action {
+                            PendingAction::Backup => tf("save.pending.label_backup", &[&profile]),
+                            PendingAction::Restore => tf("save.pending.label_restore", &[&profile]),
+                        };
+                        (label, t("save.pending.value").to_owned())
+                    }
+                    PendingRead::Invalid(_) => (t("save.row.pending").to_owned(), t("save.pending.value").to_owned()),
+                    PendingRead::Missing => (t("save.row.pending").to_owned(), String::new()),
+                },
                 SaveRow::Refresh => (t("save.row.refresh").to_owned(), t("save.refresh_value").to_owned()),
-                SaveRow::Create => (t("save.row.create").to_owned(), t("save.create_value").to_owned()),
+                SaveRow::Create => (
+                    t("save.row.create").to_owned(),
+                    if self.guard_active { t("save.queue_backup_value").to_owned() } else { t("save.create_value").to_owned() },
+                ),
                 SaveRow::Backup(i) => match self.backups.get(i) {
                     Some(info) => (kind_label(info.kind), format_summary(info)),
                     None => (t("save.unknown").to_owned(), String::new()),
@@ -284,6 +439,37 @@ impl SaveUi {
             .collect()
     }
 
+    fn pending_help(&self, request: &PendingRequest, armed: bool) -> String {
+        let (profile, exists) = self.profile_display(&request.profile_id);
+        let queued = format_timestamp(request.created_unix_ns);
+        let mut detail = match request.action {
+            PendingAction::Backup => tf("save.pending.help_backup", &[&profile, &queued]),
+            PendingAction::Restore => tf(
+                "save.pending.help_restore",
+                &[&request.backup_id.clone().unwrap_or_default(), &profile, &queued],
+            ),
+        };
+        if !exists {
+            detail.push_str("\n\n");
+            detail.push_str(t("save.pending.missing_warning"));
+        }
+        if armed {
+            tf("save.pending.confirm_cancel", &[&detail])
+        } else {
+            detail.push_str("\n\n");
+            detail.push_str(t("save.pending.cancel_hint"));
+            detail
+        }
+    }
+
+    fn invalid_pending_detail(&self) -> String {
+        let reason = match &self.pending {
+            PendingRead::Invalid(error) => error.clone(),
+            _ => String::new(),
+        };
+        tf("save.pending.invalid", &[&reason])
+    }
+
     /// Help text for `row`. When `armed` is true for a backup row, this is the explicit
     /// restore confirmation explanation (replace warning, automatic pre-restore backup, and
     /// an active-session warning when applicable).
@@ -295,30 +481,52 @@ impl SaveUi {
     fn help_text(&self, row: SaveRow, armed: bool) -> String {
         match row {
             SaveRow::Profile => t("save.profile_help").to_owned(),
-            SaveRow::Guard => t("save.guard_help").to_owned(),
+            SaveRow::Guard => {
+                if self.guard_active {
+                    t("save.guard_help_queued").to_owned()
+                } else {
+                    t("save.guard_help").to_owned()
+                }
+            }
+            SaveRow::Pending => match &self.pending {
+                PendingRead::Valid(request) => self.pending_help(request, armed),
+                PendingRead::Invalid(_) => {
+                    let detail = self.invalid_pending_detail();
+                    if armed {
+                        tf("save.pending.confirm_cancel", &[&detail])
+                    } else {
+                        tf("save.pending.invalid_help", &[&detail])
+                    }
+                }
+                PendingRead::Missing => t("save.unknown").to_owned(),
+            },
             SaveRow::Refresh => t("save.refresh_help").to_owned(),
             SaveRow::Create => {
                 if self.guard_active {
-                    format!("{}\n\n{}", t("save.create_help"), t("save.guard_warning"))
+                    if armed {
+                        let profile = self.selected_profile_display();
+                        tf("save.confirm_queue_backup", &[&profile])
+                    } else {
+                        t("save.create_help_queued").to_owned()
+                    }
                 } else {
                     t("save.create_help").to_owned()
                 }
             }
             SaveRow::Backup(i) => match self.backups.get(i) {
+                Some(info) if armed && self.guard_active => {
+                    let profile = self
+                        .selected()
+                        .map(|entry| entry.profile.name.clone())
+                        .unwrap_or_else(|| t("save.unknown").to_owned());
+                    tf("save.confirm_queue_restore", &[&kind_label(info.kind), &info.id, &profile])
+                }
                 Some(info) if armed => {
                     let profile = self
                         .selected()
                         .map(|entry| entry.profile.name.clone())
                         .unwrap_or_else(|| t("save.unknown").to_owned());
-                    let mut text = tf(
-                        "save.confirm_restore",
-                        &[&kind_label(info.kind), &info.id, &profile],
-                    );
-                    if self.guard_active {
-                        text.push_str("\n\n");
-                        text.push_str(t("save.guard_warning"));
-                    }
-                    text
+                    tf("save.confirm_restore", &[&kind_label(info.kind), &info.id, &profile])
                 }
                 Some(info) => {
                     let text = tf(
@@ -335,7 +543,7 @@ impl SaveUi {
                     let mut text = text.replace("\n\n", " — ").replace('\n', " · ");
                     if self.guard_active {
                         text.push_str(" — ");
-                        text.push_str(t("save.guard_warning"));
+                        text.push_str(t("save.queue_restore_hint"));
                     }
                     text
                 }
@@ -796,13 +1004,20 @@ mod tests {
         ui.open(Some(root.clone()));
         assert!(ui.guard_active);
         let entries = english(|| ui.entries());
-        assert_eq!(entries[1].1, "Active — backup and restore will be refused during this game session");
-        assert!(english(|| ui.help(SaveRow::Backup(0), false)).contains("Session guard is active:"));
+        assert_eq!(entries[1].1, "Active — backup and restore are queued for the next start");
+        assert!(english(|| ui.help(SaveRow::Backup(0), false)).contains("Press Enter/A to queue restore for next start."));
         let confirm = english(|| ui.help(SaveRow::Backup(0), true));
-        assert!(confirm.contains("Confirm restore of Manual backup"));
-        assert!(confirm.contains("Restoring replaces the current saves and storage"));
-        assert!(confirm.contains("pre-restore backup"));
-        assert!(confirm.contains("Session guard is active:"));
+        assert!(confirm.contains("Confirm queue restore of Manual backup"), "{confirm}");
+        assert!(confirm.contains("current saves and storage for profile Player 1 are replaced"), "{confirm}");
+        assert!(confirm.contains("pre-restore backup"), "{confirm}");
+        assert!(confirm.contains("queue restore for next start"), "{confirm}");
+        assert!(confirm.contains("Press Enter/A again to queue restore for next start, or Esc/B to cancel"), "{confirm}");
+        let create_help = english(|| ui.help(SaveRow::Create, false));
+        assert!(create_help.contains("queues a backup for the next start"), "{create_help}");
+        assert!(create_help.contains("not unsaved in-memory state"), "{create_help}");
+        let create_confirm = english(|| ui.help(SaveRow::Create, true));
+        assert!(create_confirm.contains("Confirm queue backup for next start for profile Player 1"), "{create_confirm}");
+        assert!(create_confirm.contains("not unsaved in-memory state"), "{create_confirm}");
 
         let message = english(|| ui.restore_selected(0));
         assert!(message.starts_with("Restore failed:"), "{message}");
@@ -846,6 +1061,7 @@ mod tests {
         assert_eq!(entries[4].1, "Use Create manual backup to make the first one");
         assert_eq!(english(|| ui.help(SaveRow::Empty, false)), "No verified backups exist for this profile yet. Create a manual backup to make the first one.");
         assert!(!root.join("save-backups").exists());
+        assert!(!ui.has_pending());
 
         // Corrupt store: existing API error shown verbatim; corrupt directory is not deleted.
         let broken = root.join("save-backups").join("broken");
@@ -871,6 +1087,149 @@ mod tests {
         let entries = english(|| missing.entries());
         assert_eq!(entries[4].1, "Profile data folder is not available yet.");
         assert!(english(|| missing.help(SaveRow::StoreError, false)).contains("Profile data folder is not available yet."));
+        fixture::cleanup(&root);
+    }
+
+    #[test]
+    fn guard_active_queues_backup_and_restore_with_pending_row_and_cancel() {
+        let root = fixture::temp_root("queue");
+        fixture::seed_saves(&root, "original");
+        let backup = fixture::make_backup(&root, BackupKind::Manual);
+        fs::write(root.join("saves").join("save-slot-1.dat"), b"live-changed").unwrap();
+        let marker = fixture::write_marker(&root, "pid=888888\ntoken=queue-test\n");
+        let marker_bytes = fs::read(&marker).unwrap();
+        let backups_before = save_recovery::backups(&root.join("save-backups")).unwrap();
+        let mut ui = SaveUi::default();
+        ui.open(Some(root.clone()));
+        assert!(ui.guard_active);
+        let entries = english(|| ui.entries());
+        assert_eq!(entries[2].0, "Refresh backup list");
+        assert_eq!(entries[3].1, "Queue backup for next start");
+        assert_eq!(entries.len(), 7, "no pending row before queuing");
+
+        // Queue backup: on-disk wording, no backup written, marker untouched, pending row visible.
+        let message = english(|| ui.queue_backup());
+        assert!(message.starts_with("Backup queued for next start for Player 1 (main):"), "{message}");
+        assert!(message.contains("captures on-disk save state at the next launch, not unsaved in-memory state"), "{message}");
+        assert!(matches!(ui.pending, PendingRead::Valid(_)));
+        assert_eq!(ui.pending, save_pending::read_pending(&root.join(".test-config")));
+        assert!(root.join(".test-config").join("save-pending.txt").is_file());
+        assert_eq!(save_recovery::backups(&root.join("save-backups")).unwrap(), backups_before, "queuing writes no backup");
+        assert_eq!(fs::read(root.join("saves").join("save-slot-1.dat")).unwrap(), b"live-changed");
+        assert_eq!(fs::read(&marker).unwrap(), marker_bytes);
+        let rows = ui.rows();
+        assert_eq!(rows[2], SaveRow::Pending);
+        assert_eq!(rows.len(), 8);
+        let entries = english(|| ui.entries());
+        assert_eq!(entries[2].0, "Queued backup for Player 1 (main)");
+        assert_eq!(entries[2].1, "Cancel");
+        let help = english(|| ui.help(SaveRow::Pending, false));
+        assert!(help.contains("Queued backup for Player 1 (main)"), "{help}");
+        assert!(help.contains("not unsaved in-memory state"), "{help}");
+        assert!(help.contains("Press Enter/A to cancel this queued request."), "{help}");
+        let armed = english(|| ui.help(SaveRow::Pending, true));
+        assert!(armed.contains("Confirm cancel of queued request?"), "{armed}");
+        assert!(armed.contains("Saves and backups are not changed."), "{armed}");
+        // A second queued request is refused while one is pending.
+        let refused = english(|| ui.queue_backup());
+        assert!(refused.contains("A queued request already exists"), "{refused}");
+        let refused_restore = english(|| ui.queue_restore(0));
+        assert!(refused_restore.contains("A queued request already exists"), "{refused_restore}");
+        // Cancel clears only the pending file; marker and data stay untouched.
+        let cancelled = english(|| ui.cancel_pending());
+        assert_eq!(cancelled, "Queued request cancelled");
+        assert!(!ui.has_pending());
+        assert!(!root.join(".test-config").join("save-pending.txt").exists());
+        assert_eq!(fs::read(&marker).unwrap(), marker_bytes);
+        assert_eq!(save_recovery::backups(&root.join("save-backups")).unwrap(), backups_before);
+
+        // Queue restore: explicit replace/pre-restore warning, nothing restored now.
+        ui.refresh();
+        let message = english(|| ui.queue_restore(0));
+        assert!(message.starts_with("Restore queued for next start: Manual backup"), "{message}");
+        assert!(message.contains(&backup.id), "{message}");
+        assert!(message.contains("pre-restore backup is made first"), "{message}");
+        let rows = ui.rows();
+        assert_eq!(rows[2], SaveRow::Pending);
+        let entries = english(|| ui.entries());
+        assert_eq!(entries[2].0, "Queued restore for Player 1 (main)");
+        let help = english(|| ui.help(SaveRow::Pending, false));
+        assert!(help.replace(' ', "").contains(&backup.id), "{help}");
+        assert!(help.contains("before the game session starts, the backup is restored"), "{help}");
+        assert!(help.contains("replaces the current saves and storage for profile Player 1"), "{help}");
+        assert!(help.contains("pre-restore backup of current save data is created automatically first"), "{help}");
+        assert_eq!(fs::read(root.join("saves").join("save-slot-1.dat")).unwrap(), b"live-changed", "queuing does not restore");
+        assert_eq!(save_recovery::backups(&root.join("save-backups")).unwrap(), backups_before);
+        assert_eq!(fs::read(&marker).unwrap(), marker_bytes);
+        assert_eq!(english(|| ui.cancel_pending()), "Queued request cancelled");
+        fixture::cleanup(&root);
+    }
+
+    #[test]
+    fn pending_row_is_visible_and_cancellable_for_a_deleted_or_invalid_target() {
+        // Target profile deleted after the request was queued: row still visible and cancellable.
+        let root = fixture::temp_root("pending-missing");
+        fixture::seed_saves(&root, "main");
+        let second = profiles::add(&root).unwrap().unwrap();
+        let p2 = profiles::folder(&root, &second.id);
+        fixture::seed_saves(&p2, "p2");
+        let backup = fixture::make_backup(&p2, BackupKind::Manual);
+        let config = root.join(".test-config");
+        let request = save_pending::queue_restore(&config, &second.id, &backup.id).unwrap();
+        assert!(profiles::remove(&root, &second.id).unwrap());
+        let mut ui = SaveUi::default();
+        ui.open(Some(root.clone()));
+        assert_eq!(ui.pending, PendingRead::Valid(request));
+        assert!(ui.rows().contains(&SaveRow::Pending), "pending row must remain visible when target profile is gone");
+        let entries = english(|| ui.entries());
+        assert_eq!(entries[2].0, "Queued restore for p2 (profile missing)");
+        assert_eq!(entries[2].1, "Cancel");
+        let help = english(|| ui.help(SaveRow::Pending, false));
+        assert!(help.contains("The target profile no longer exists."), "{help}");
+        assert!(help.contains("Saves and backups are not changed."), "{help}");
+        assert_eq!(english(|| ui.cancel_pending()), "Queued request cancelled");
+        assert!(!ui.has_pending());
+        assert!(!ui.rows().contains(&SaveRow::Pending));
+        assert!(!config.join("save-pending.txt").exists());
+
+        // Corrupt/invalid pending file: row visible with Cancel; help reports the real reason.
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("save-pending.txt"), b"not a pending request").unwrap();
+        ui.open(Some(root.clone()));
+        assert!(matches!(ui.pending, PendingRead::Invalid(_)));
+        assert_eq!(ui.rows()[2], SaveRow::Pending);
+        let entries = english(|| ui.entries());
+        assert_eq!(entries[2], ("Pending request".to_owned(), "Cancel".to_owned()));
+        let help = english(|| ui.help(SaveRow::Pending, false));
+        assert!(help.contains("could not be read safely"), "{help}");
+        let armed = english(|| ui.help(SaveRow::Pending, true));
+        assert!(armed.contains("Confirm cancel of queued request?"), "{armed}");
+        assert_eq!(english(|| ui.cancel_pending()), "Queued request cancelled");
+        assert!(!config.join("save-pending.txt").exists());
+        assert!(!ui.has_pending());
+
+        // Refresh re-reads the pending file from disk.
+        let _ = save_pending::queue_backup(&config, "main").unwrap();
+        ui.refresh();
+        assert!(ui.has_pending());
+        assert!(ui.rows().contains(&SaveRow::Pending));
+        fixture::cleanup(&root);
+    }
+
+    #[test]
+    fn queued_request_for_main_can_be_removed_after_profile_rename() {
+        let root = fixture::temp_root("pending-rename");
+        fixture::seed_saves(&root, "main");
+        let config = root.join(".test-config");
+        let _ = save_pending::queue_backup(&config, "main").unwrap();
+        assert!(profiles::rename(&root, "main", "Renamed").unwrap());
+        let mut ui = SaveUi::default();
+        ui.open(Some(root.clone()));
+        let entries = english(|| ui.entries());
+        assert_eq!(entries[2].0, "Queued backup for Renamed (main)");
+        assert_eq!(entries[2].1, "Cancel");
+        assert_eq!(english(|| ui.cancel_pending()), "Queued request cancelled");
+        assert!(!ui.has_pending());
         fixture::cleanup(&root);
     }
 
@@ -926,6 +1285,62 @@ mod tests {
         "save.outcome.failed",
         "save.refreshed",
         "save.error.no_data",
+        "save.row.pending",
+        "save.pending.value",
+        "save.pending.label_backup",
+        "save.pending.label_restore",
+        "save.pending.profile_missing",
+        "save.pending.help_backup",
+        "save.pending.help_restore",
+        "save.pending.missing_warning",
+        "save.pending.cancel_hint",
+        "save.pending.cancel_footer",
+        "save.pending.confirm_cancel",
+        "save.pending.cancelled",
+        "save.pending.cancel_failed",
+        "save.pending.invalid",
+        "save.pending.invalid_help",
+        "save.pending.exists",
+        "save.guard.active_queued",
+        "save.guard.help_queued",
+        "save.queue_backup_value",
+        "save.create_help_queued",
+        "save.confirm_queue_backup",
+        "save.queue_backup_footer",
+        "save.queue_backup.ok",
+        "save.queue_backup.failed",
+        "save.queue_restore_hint",
+        "save.confirm_queue_restore",
+        "save.queue_restore_footer",
+        "save.queue_restore.ok",
+        "save.queue_restore.failed",
+        "save.launch.title_pending",
+        "save.launch.title_applied",
+        "save.launch.title_mismatch",
+        "save.launch.title_failed",
+        "save.launch.about_pending",
+        "save.launch.about_applied",
+        "save.launch.about_mismatch",
+        "save.launch.about_failed",
+        "save.launch.status_pending",
+        "save.launch.status_applied",
+        "save.launch.status_mismatch",
+        "save.launch.status_failed",
+        "save.launch.action_backup",
+        "save.launch.action_restore",
+        "save.launch.backup_note",
+        "save.launch.restore_note",
+        "save.launch.mismatch_detail",
+        "save.launch.failure_detail",
+        "save.launch.invalid_detail",
+        "save.launch.failed_help",
+        "save.launch.continue",
+        "save.launch.discard_continue",
+        "save.launch.retry",
+        "save.launch.quit",
+        "save.launch.discard_failed",
+        "save.launch.child_failed",
+        "save.launch.fallback_choices",
     ];
 
     fn placeholder_set(text: &str) -> std::collections::BTreeSet<String> {
