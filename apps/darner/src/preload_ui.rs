@@ -26,7 +26,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use darner_core::i18n::{format as tr_format, text as tr};
-use crate::preload_draw::{self, Part, Scene, Script};
+use crate::first_run::{FirstRunModel, PresetId};
+use crate::preload_draw::{self, OptionsPart, Part, Scene, Script};
 
 /// What the window's title bar says: `Indica` only. The work shown lives in the body.
 pub(crate) fn window_title() -> String {
@@ -875,6 +876,78 @@ pub(crate) enum FirstRunOutcome {
     NoWindow,
 }
 
+/// What activating a first-run option did to the model, with no window or disk involved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OptionAction {
+    /// The model may have changed; repaint.
+    Changed,
+    /// Play chosen; the window closes and the choices are applied.
+    Play,
+    /// Quit chosen; nothing is applied.
+    Quit,
+    /// Nothing to do.
+    None,
+}
+
+/// Applies a click, or Return/Space on the focused control, to the first-run model.
+/// A preset tile always selects that named preset (idempotent): clicking it again,
+/// or confirming the tile Left/Right left focused, never deselects it back to Custom.
+pub(crate) fn activate_option(model: &mut FirstRunModel, part: OptionsPart) -> OptionAction {
+    match part {
+        OptionsPart::Preset(i) => match PresetId::ALL.get(i).copied() {
+            Some(preset) => {
+                model.set_preset(Some(preset));
+                OptionAction::Changed
+            }
+            None => OptionAction::None,
+        },
+        OptionsPart::Raw => {
+            model.toggle_raw();
+            OptionAction::Changed
+        }
+        OptionsPart::Shortcut => {
+            model.toggle_shortcut();
+            OptionAction::Changed
+        }
+        OptionsPart::Play => OptionAction::Play,
+        OptionsPart::Quit => OptionAction::Quit,
+        OptionsPart::None => OptionAction::None,
+    }
+}
+
+/// The controls Tab visits in the first-run window, in visual order.
+const FOCUS_ORDER: [OptionsPart; 8] = [
+    OptionsPart::Preset(0),
+    OptionsPart::Preset(1),
+    OptionsPart::Preset(2),
+    OptionsPart::Preset(3),
+    OptionsPart::Raw,
+    OptionsPart::Shortcut,
+    OptionsPart::Play,
+    OptionsPart::Quit,
+];
+
+/// Tab moves focus to the next control (wrapping); from nothing, to the first preset.
+pub(crate) fn focus_after_tab(current: OptionsPart) -> OptionsPart {
+    match FOCUS_ORDER.iter().position(|&part| part == current) {
+        Some(pos) => FOCUS_ORDER[(pos + 1) % FOCUS_ORDER.len()],
+        None => FOCUS_ORDER[0],
+    }
+}
+
+/// Left/Right on a focused preset tile wraps through the four presets and selects
+/// the newly focused named preset. `None` when focus is not on a preset tile.
+pub(crate) fn arrow_preset(model: &mut FirstRunModel, current: OptionsPart, left: bool) -> Option<OptionsPart> {
+    let OptionsPart::Preset(i) = current else { return None };
+    let count = PresetId::ALL.len();
+    if i >= count {
+        return None;
+    }
+    let next = if left { (i + count - 1) % count } else { (i + 1) % count };
+    model.set_preset(Some(PresetId::ALL[next]));
+    Some(OptionsPart::Preset(next))
+}
+
 /// Builds the display scene for the first-run options from the live model and
 /// the active locale. Shared by the window and the offline preview fixtures.
 pub(crate) fn options_scene(model: &crate::first_run::FirstRunModel) -> crate::preload_draw::OptionsScene {
@@ -932,7 +1005,7 @@ mod first_run_window {
     use super::{
         FirstRunOutcome, options_scene, window_title,
     };
-    use crate::first_run::{FirstRunModel, PresetId};
+    use crate::first_run::FirstRunModel;
     use crate::preload_draw::{self, DARK, HEIGHT, LIGHT, OptionsPart, Theme, WIDTH};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -1048,55 +1121,27 @@ mod first_run_window {
     }
 
     fn activate(hwnd: HWND, part: OptionsPart) -> bool {
-        match part {
-            OptionsPart::Preset(i) => {
-                if let Some(preset) = PresetId::ALL.get(i).copied() {
-                    with_model(|model| {
-                        if model.preset == Some(preset) {
-                            model.set_preset(None);
-                        } else {
-                            model.set_preset(Some(preset));
-                        }
-                    });
-                }
-                // SAFETY: our window; null rect invalidates the whole client area.
-                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
-                false
-            }
-            OptionsPart::Raw => {
-                with_model(|model| {
-                    model.toggle_raw();
-                });
-                // SAFETY: as above.
-                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
-                false
-            }
-            OptionsPart::Shortcut => {
-                with_model(|model| model.toggle_shortcut());
-                // SAFETY: as above.
-                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
-                false
-            }
-            OptionsPart::Play => {
+        let action = with_model(|model| super::activate_option(model, part));
+        match (action, part) {
+            (_, OptionsPart::Play) => {
                 FINISHED.store(1, Ordering::Relaxed);
                 // SAFETY: our window; WM_DESTROY ends the loop.
                 unsafe { DestroyWindow(hwnd) };
                 true
             }
-            OptionsPart::Quit => {
+            (_, OptionsPart::Quit) => {
                 FINISHED.store(2, Ordering::Relaxed);
                 // SAFETY: as above.
                 unsafe { DestroyWindow(hwnd) };
                 true
             }
-            OptionsPart::None => false,
+            (Some(super::OptionAction::Changed), _) => {
+                // SAFETY: our window; null rect invalidates the whole client area.
+                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+                false
+            }
+            _ => false,
         }
-    }
-
-    fn tab_order() -> Vec<u8> {
-        let mut order: Vec<u8> = (1..=4).collect();
-        order.extend([5, 6, 7, 8]);
-        order
     }
 
     unsafe extern "system" fn proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1157,26 +1202,15 @@ mod first_run_window {
                     let key = wparam as usize;
                     match key {
                         VK_TAB => {
-                            let order = tab_order();
-                            let current = FOCUS.load(Ordering::Relaxed);
-                            let next = match order.iter().position(|&c| c == current) {
-                                Some(pos) => order[(pos + 1) % order.len()],
-                                None => order[0],
-                            };
-                            FOCUS.store(next, Ordering::Relaxed);
+                            let next = super::focus_after_tab(current_focus());
+                            FOCUS.store(encode(next), Ordering::Relaxed);
                             InvalidateRect(hwnd, std::ptr::null(), 0);
                             0
                         }
                         VK_LEFT | VK_RIGHT => {
-                            let current = current_focus();
-                            let preset = match current {
-                                OptionsPart::Preset(i) => Some(i),
-                                _ => None,
-                            };
-                            if let Some(i) = preset {
-                                let next = if key == VK_LEFT { (i + 3) % 4 } else { (i + 1) % 4 };
-                                FOCUS.store(encode(OptionsPart::Preset(next)), Ordering::Relaxed);
-                                with_model(|model| model.set_preset(Some(PresetId::ALL[next])));
+                            let left = key == VK_LEFT;
+                            if let Some(Some(next)) = with_model(|model| super::arrow_preset(model, current_focus(), left)) {
+                                FOCUS.store(encode(next), Ordering::Relaxed);
                                 InvalidateRect(hwnd, std::ptr::null(), 0);
                             }
                             0
@@ -1545,6 +1579,172 @@ mod tests {
         assert_eq!(log.lines().count(), 4);
         assert_eq!(log.matches("INFO darner: hello").count(), 1);
         assert_eq!(log.matches("Error: creating C:/cache/shaders").count(), 1);
+    }
+
+    /// Realistic existing Alpha 2 style settings: picture and untested keys,
+    /// comments, CRLF, BOM, unknown keys and an unrelated section.
+    const ALPHA2_SETTINGS: &str = concat!(
+        "\u{feff}; Alpha 2 user settings\r\n",
+        "[picture]\r\n",
+        "resolution = 3840x2160 ; chosen earlier\r\n",
+        "upscaler = off\r\n",
+        "upscaler_mode = native\r\n",
+        "upscaler_sharpening = 0.3\r\n",
+        "frame_generation = off\r\n",
+        "frame_generator = fsr\r\n",
+        "reflex = off\r\n",
+        "ray_tracing = off\r\n",
+        "ray_reconstruction = off\r\n",
+        "rr_raw = off\r\n",
+        "display_mode = windowed\r\n",
+        "frame_rate = 30\r\n",
+        "motion_blur = on\r\n",
+        "unknown_picture_key = keep\r\n",
+        "\r\n",
+        "[untested]\r\n",
+        "async_compute_enabled = off\r\n",
+        "bvh_quality = low\r\n",
+        "unknown_untested_key = keep\r\n",
+        "\r\n",
+        "[controller]\r\n",
+        "bind_a = x\r\n",
+    );
+
+    fn model_with_alpha2() -> FirstRunModel {
+        FirstRunModel::new(Some(ALPHA2_SETTINGS), &|_| None)
+    }
+
+    #[test]
+    fn default_alpha2_model_has_nothing_selected_and_plans_no_change() {
+        let model = model_with_alpha2();
+        assert_eq!(model.preset, None);
+        assert_eq!(model.derived(), None, "existing settings are Custom until a preset is chosen");
+        assert!(!model.raw_shown(), "existing rr_raw = off");
+        assert!(model.plan().settings.is_empty() && model.plan().menu.is_empty());
+        assert_eq!(options_scene(&model).selected, None);
+    }
+
+    #[test]
+    fn activating_a_preset_tile_is_idempotent_for_all_four_presets() {
+        for (index, preset) in PresetId::ALL.into_iter().enumerate() {
+            let mut model = model_with_alpha2();
+            let part = OptionsPart::Preset(index);
+            for attempt in 1..=3 {
+                assert_eq!(activate_option(&mut model, part), OptionAction::Changed);
+                assert_eq!(model.preset, Some(preset), "{preset:?} attempt {attempt}");
+                assert_eq!(model.derived(), Some(preset), "{preset:?} attempt {attempt}");
+                assert_eq!(options_scene(&model).selected, Some(index), "{preset:?} attempt {attempt}");
+            }
+            let plan = model.plan();
+            assert!(!plan.settings.is_empty() && !plan.menu.is_empty(), "{preset:?} keeps its plan");
+        }
+    }
+
+    #[test]
+    fn repeated_activation_after_raw_override_reselects_the_named_preset() {
+        let mut model = model_with_alpha2();
+        let ultra = OptionsPart::Preset(3);
+        assert_eq!(activate_option(&mut model, ultra), OptionAction::Changed);
+        assert!(model.raw_shown(), "Ultra's own raw reflections are on");
+        // Raw is changed by hand: derived state is Custom, the tile is unselected,
+        // but the chosen preset's other values still apply.
+        assert_eq!(activate_option(&mut model, OptionsPart::Raw), OptionAction::Changed);
+        assert_eq!(model.derived(), None);
+        assert_eq!(options_scene(&model).selected, None);
+        assert!(!model.raw_shown());
+        assert_eq!(model.plan().settings.get("upscaler").map(String::as_str), Some("dlss"));
+        assert_eq!(model.plan().settings.get("rr_raw").map(String::as_str), Some("off"));
+        // Activating the Ultra tile again re-selects the named preset (never clears it).
+        for _ in 0..2 {
+            assert_eq!(activate_option(&mut model, ultra), OptionAction::Changed);
+            assert_eq!(model.derived(), Some(PresetId::Ultra));
+            assert_eq!(options_scene(&model).selected, Some(3));
+            assert!(model.raw_shown());
+            assert_eq!(model.plan().settings.get("rr_raw").map(String::as_str), Some("on"));
+        }
+    }
+
+    #[test]
+    fn click_then_enter_or_space_keeps_ultra_selected() {
+        let mut model = model_with_alpha2();
+        // Click Ultra: the tile is activated and receives keyboard focus.
+        assert_eq!(activate_option(&mut model, OptionsPart::Preset(3)), OptionAction::Changed);
+        let focus = OptionsPart::Preset(3);
+        // Return/Space on the focused tile activates it again: still Ultra.
+        for _ in 0..2 {
+            assert_eq!(activate_option(&mut model, focus), OptionAction::Changed);
+            assert_eq!(model.derived(), Some(PresetId::Ultra));
+            assert_eq!(options_scene(&model).selected, Some(3));
+        }
+        // A second click on the same tile is also idempotent.
+        assert_eq!(activate_option(&mut model, OptionsPart::Preset(3)), OptionAction::Changed);
+        assert_eq!(model.derived(), Some(PresetId::Ultra));
+        assert_eq!(model.plan().settings.get("upscaler").map(String::as_str), Some("dlss"));
+        assert_eq!(model.plan().settings.get("ray_reconstruction").map(String::as_str), Some("on"));
+        assert_eq!(model.plan().settings.get("rr_raw").map(String::as_str), Some("on"));
+    }
+
+    #[test]
+    fn tab_to_ultra_and_arrow_then_enter_or_space_keeps_ultra_selected() {
+        let mut model = model_with_alpha2();
+        let mut focus = OptionsPart::None;
+        // Tab from nothing reaches the four tiles in visual order: 0,1,2,3.
+        for expected in 0..4 {
+            focus = focus_after_tab(focus);
+            assert_eq!(focus, OptionsPart::Preset(expected));
+        }
+        // Enter selects the focused Ultra tile.
+        assert_eq!(activate_option(&mut model, focus), OptionAction::Changed);
+        assert_eq!(model.derived(), Some(PresetId::Ultra));
+        // Return/Space again on the same tile keeps Ultra.
+        assert_eq!(activate_option(&mut model, focus), OptionAction::Changed);
+        assert_eq!(model.derived(), Some(PresetId::Ultra));
+        // Left steps focus and selection together to PS5 Pro; Right returns to Ultra.
+        focus = arrow_preset(&mut model, focus, true).unwrap();
+        assert_eq!((focus, model.derived()), (OptionsPart::Preset(2), Some(PresetId::Ps5Pro)));
+        focus = arrow_preset(&mut model, focus, false).unwrap();
+        assert_eq!((focus, model.derived()), (OptionsPart::Preset(3), Some(PresetId::Ultra)));
+        // Return/Space after the arrow selected Ultra: still Ultra, not Custom.
+        for _ in 0..2 {
+            assert_eq!(activate_option(&mut model, focus), OptionAction::Changed);
+            assert_eq!(model.derived(), Some(PresetId::Ultra));
+            assert_eq!(options_scene(&model).selected, Some(3));
+        }
+        // Arrows wrap through all four presets in both directions.
+        assert_eq!(arrow_preset(&mut model, OptionsPart::Preset(3), false), Some(OptionsPart::Preset(0)));
+        assert_eq!(model.derived(), Some(PresetId::SeriesS));
+        assert_eq!(arrow_preset(&mut model, OptionsPart::Preset(0), true), Some(OptionsPart::Preset(3)));
+        assert_eq!(model.derived(), Some(PresetId::Ultra));
+        // Arrows on a non-preset control do nothing and change no selection.
+        let before = model.clone();
+        assert_eq!(arrow_preset(&mut model, OptionsPart::Raw, false), None);
+        assert_eq!(model, before);
+        // Tab continues past the tiles through Raw, Shortcut, Play, Quit and wraps.
+        let mut tail = OptionsPart::Preset(3);
+        for expected in [OptionsPart::Raw, OptionsPart::Shortcut, OptionsPart::Play, OptionsPart::Quit, OptionsPart::Preset(0)] {
+            tail = focus_after_tab(tail);
+            assert_eq!(tail, expected);
+        }
+    }
+
+    #[test]
+    fn quit_and_play_report_the_action_without_toggling_or_clearing_the_model() {
+        let mut model = model_with_alpha2();
+        assert_eq!(activate_option(&mut model, OptionsPart::Preset(3)), OptionAction::Changed);
+        let chosen = model.clone();
+        assert_eq!(activate_option(&mut model, OptionsPart::Play), OptionAction::Play);
+        assert_eq!(model, chosen, "Play does not change the selections");
+        assert_eq!(activate_option(&mut model, OptionsPart::Quit), OptionAction::Quit);
+        assert_eq!(model, chosen, "Quit does not change the selections");
+        // Out-of-range tile indices are ignored.
+        let mut untouched = model_with_alpha2();
+        let before = untouched.clone();
+        assert_eq!(activate_option(&mut untouched, OptionsPart::Preset(4)), OptionAction::None);
+        assert_eq!(untouched, before);
+        // Shortcut is still an independent opt-in toggle.
+        assert_eq!(activate_option(&mut model, OptionsPart::Shortcut), OptionAction::Changed);
+        assert!(model.shortcut);
+        assert_eq!(model.derived(), Some(PresetId::Ultra));
     }
 }
 
