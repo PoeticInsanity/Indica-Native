@@ -144,15 +144,18 @@ impl Notices {
     }
 }
 
+const UNLOCK_MARGIN: f32 = 1.0;
+const UNLOCK_ICON_W: f32 = 1.45;
+const UNLOCK_ICON_GAP: f32 = 0.55;
+const UNLOCK_ICON_H: f32 = 1.64;
+
 /// Indica Purple Haze unlock toast: compact bottom-center two-line layout, dark `IND_SURFACE`
-/// ground, violet accent bar/heading, small original simple trophy glyph, name + Gamerscore.
+/// ground, violet accent bar/heading, both lines at the original left inset, and the small
+/// original simple trophy glyph on the right, vertically centered with balanced padding.
 /// Used only by notice style Achievement; all other notices keep the existing shared page.
 fn unlock_page(notice: &Notice) -> Page {
-    const MARGIN: f32 = 1.0;
-    const ICON_W: f32 = 1.45;
-    const ICON_GAP: f32 = 0.55;
     let letters = notice.text.chars().count().max(notice.head.chars().count()) as f32;
-    let wide = (0.62 * letters + 2.0 * MARGIN + ICON_W + ICON_GAP).clamp(18.0, 46.0);
+    let wide = (0.62 * letters + 2.0 * UNLOCK_MARGIN + UNLOCK_ICON_W + UNLOCK_ICON_GAP).clamp(18.0, 46.0);
     let mut p = Page::wide(wide);
     p.more(0.5);
     let head_y = p.more(1.4);
@@ -160,10 +163,11 @@ fn unlock_page(notice: &Notice) -> Page {
     p.more(0.5);
     p.fill([0.0, 0.0], [wide, p.size[1]], IND_SURFACE);
     p.fill([0.0, 0.0], [0.22, p.size[1]], IND_ACCENT_HOVER);
-    let icon_y = (p.size[1] - 1.64) * 0.5;
-    p.marks.push(Mark::Trophy { at: [MARGIN + 0.05, icon_y], size: [ICON_W, 1.64], colour: IND_ACCENT_HOVER });
-    let text_x = MARGIN + ICON_W + ICON_GAP;
-    let room = wide - text_x - MARGIN;
+    let icon_x = wide - UNLOCK_MARGIN - UNLOCK_ICON_W;
+    let icon_y = (p.size[1] - UNLOCK_ICON_H) * 0.5;
+    p.marks.push(Mark::Trophy { at: [icon_x, icon_y], size: [UNLOCK_ICON_W, UNLOCK_ICON_H], colour: IND_ACCENT_HOVER });
+    let text_x = UNLOCK_MARGIN;
+    let room = icon_x - UNLOCK_ICON_GAP - text_x;
     if !notice.head.is_empty() {
         p.words([text_x, head_y], [room, 1.4], &*notice.head, How::of(IND_BRASS).em(0.85).bold());
     }
@@ -224,11 +228,22 @@ mod tests {
 
         assert!(up.marks.iter().any(|m| matches!(m, Mark::Box { colour, .. } if *colour == IND_SURFACE)), "dark Purple Haze ground");
         assert!(up.marks.iter().any(|m| matches!(m, Mark::Box { colour, .. } if *colour == IND_ACCENT_HOVER)), "violet accent bar");
-        assert!(up.marks.iter().any(|m| matches!(m, Mark::Trophy { colour, .. } if *colour == IND_ACCENT_HOVER)), "small trophy glyph");
+        let trophy = up.marks.iter().find_map(|m| if let Mark::Trophy { at, size, colour } = m { Some((*at, *size, *colour)) } else { None }).expect("small trophy glyph");
+        assert_eq!(trophy.2, IND_ACCENT_HOVER);
         let ink: Vec<Colour> = up.marks.iter().filter_map(|m| if let Mark::Words { how, .. } = m { Some(how.colour) } else { None }).collect();
         assert_eq!(ink, vec![IND_BRASS, IND_INK], "violet heading + clear name/Gamerscore ink");
-        assert_eq!(up.text(), ["Achievement unlocked", "Like paradise · 5 G"]);
-        assert!(!up.text().iter().any(|t| t == &"INDICA" || t == &"Indica"), "no logo/extra labels");
+        let texts = up.text();
+        assert_eq!(texts, ["Achievement unlocked", "Like paradise · 5 G"]);
+        assert!(!texts.iter().any(|t| t == &"INDICA" || t == &"Indica"), "no logo/extra labels");
+        // Both lines keep the original left inset; trophy sits at right, vertically centered with
+        // balanced padding and a reserved gutter so neither line can overlap it.
+        let words: Vec<([f32; 2], [f32; 2])> = up.marks.iter().filter_map(|m| if let Mark::Words { at, size, .. } = m { Some((*at, *size)) } else { None }).collect();
+        assert_eq!(words.len(), 2);
+        assert!(words.iter().all(|(at, _)| (*at)[0] == UNLOCK_MARGIN), "both lines at original left inset");
+        let (tat, tsz, _) = trophy;
+        assert!((tat[0] + tsz[0] - (up.size[0] - UNLOCK_MARGIN)).abs() < 0.001, "balanced right padding");
+        assert!((tat[1] + tsz[1] * 0.5 - up.size[1] * 0.5).abs() < 0.001, "trophy vertically centered");
+        assert!(words.iter().all(|(at, sz)| (at[0] + sz[0]) <= tat[0] - UNLOCK_ICON_GAP + 0.001), "reserved icon gutter; no overlap");
     }
 
     #[test]
