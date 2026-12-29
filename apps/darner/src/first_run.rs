@@ -1396,6 +1396,227 @@ mod tests {
         }
     }
 
+    /// Realistic existing Alpha 2 style settings: preset keys with existing
+    /// values, keys outside the reset list, unknown keys, comments, CRLF, BOM
+    /// and an unrelated section. None of it is Ultra yet.
+    const ALPHA2_STYLE_SETTINGS: &str = concat!(
+        "\u{feff}; Alpha 2 user settings\r\n",
+        "[picture]\r\n",
+        "resolution = 3840x2160 ; chosen earlier\r\n",
+        "upscaler = off\r\n",
+        "upscaler_mode = native\r\n",
+        "upscaler_sharpening = 0.3\r\n",
+        "frame_generation = off\r\n",
+        "frame_generator = fsr\r\n",
+        "reflex = off\r\n",
+        "ray_tracing = off\r\n",
+        "ray_reconstruction = off\r\n",
+        "rr_raw = off\r\n",
+        "display_mode = windowed\r\n",
+        "frame_rate = 30\r\n",
+        "motion_blur = on\r\n",
+        "motion_blur_limit = 0.5\r\n",
+        "motion_blur_scale = 1\r\n",
+        "texture_detail = full\r\n",
+        "draw_distance = 100%\r\n",
+        "crowd_density = 100%\r\n",
+        "traffic_density = 100%\r\n",
+        "mystery_picture_key = keep\r\n",
+        "\r\n",
+        "[untested]\r\n",
+        "async_compute_enabled = off\r\n",
+        "bvh_quality = low\r\n",
+        "texture_quality = low\r\n",
+        "unknown_untested_key = keep\r\n",
+        "\r\n",
+        "[controller]\r\n",
+        "bind_a = x\r\n",
+        "bind_b = y\r\n",
+    );
+
+    const ALPHA2_STYLE_MENU: &str = "language = en\nconsole = series-x\naniso = 8\nultrawide = enabled\nunknown_menu_key = keep\n";
+
+    /// The section a key appears in within `text` (last occurrence, as INI).
+    fn section_in(text: &str, key: &str) -> Option<String> {
+        let mut section = None;
+        let mut found = None;
+        for line in text.trim_start_matches('\u{feff}').lines() {
+            let t = line.trim();
+            if t.starts_with('[') && t.ends_with(']') {
+                section = Some(t[1..t.len() - 1].to_owned());
+            } else if let Some((k, _)) = split_entry(t) {
+                if k == key {
+                    found = section.clone();
+                }
+            }
+        }
+        found
+    }
+
+    /// The values each preset must write over the existing Alpha 2 settings.
+    fn expected_explicit(preset: PresetId) -> Vec<(&'static str, &'static str)> {
+        match preset {
+            SeriesS => vec![
+                ("upscaler", "off"),
+                ("upscaler_mode", "quality"),
+                ("upscaler_sharpening", "off"),
+                ("frame_generation", "off"),
+                ("ray_tracing", "default"),
+                ("ray_reconstruction", "default"),
+                ("rr_raw", "default"),
+                ("texture_detail", "full"),
+                ("draw_distance", "100%"),
+                ("crowd_density", "100%"),
+                ("traffic_density", "100%"),
+            ],
+            SeriesX => {
+                let mut v = expected_explicit(SeriesS);
+                v.push(("frame_rate", "default"));
+                v
+            }
+            Ps5Pro => vec![
+                ("upscaler", "default"),
+                ("upscaler_mode", "native"),
+                ("dlss_preset", "default"),
+                ("upscaler_sharpening", "off"),
+                ("frame_generation", "2x"),
+                ("frame_generator", "default"),
+                ("reflex", "on"),
+                ("ray_tracing", "default"),
+                ("ray_reconstruction", "default"),
+                ("rr_raw", "default"),
+                ("texture_detail", "full"),
+                ("draw_distance", "100%"),
+                ("crowd_density", "100%"),
+                ("traffic_density", "100%"),
+                ("frame_rate", "60"),
+                ("resolution", "2560x1440"),
+                ("global_illumination_quality", "high"),
+                ("bvh_quality", "ultra"),
+                ("rt_lod_light_shadows", "on"),
+                ("rt_dynamic_shadows", "on"),
+                ("reflection_quality", "high"),
+                ("mirror_quality", "high"),
+                ("shadow_alpha_shadow_quality", "high"),
+                ("directional_shadow_quality", "high"),
+                ("local_shadow_quality", "high"),
+                ("shadow_soft_shadows", "high"),
+                ("directional_screen_space_shadow_quality", "2"),
+                ("motion_blur", "default"),
+                ("motion_blur_limit", "default"),
+                ("motion_blur_scale", "1.5"),
+                ("texture_streaming_quality", "high"),
+                ("people_texture_limit", "ultra"),
+                ("people_props_texture_limit", "ultra"),
+                ("weapon_texture_limit", "high"),
+                ("texture_upgrades_a_frame", "20"),
+            ],
+            Ultra => vec![
+                ("upscaler", "dlss"),
+                ("upscaler_mode", "quality"),
+                ("ray_reconstruction", "on"),
+                ("rr_raw", "on"),
+                ("frame_generation", "2x"),
+                ("frame_generator", "default"),
+                ("reflex", "boost"),
+                ("ray_tracing", "hardware"),
+                ("texture_detail", "full"),
+                ("draw_distance", "100%"),
+                ("crowd_density", "100%"),
+                ("traffic_density", "100%"),
+                ("display_mode", "borderless"),
+                ("resolution", "2560x1440"),
+                ("frame_rate", "60"),
+                ("async_compute_enabled", "on"),
+                ("bvh_quality", "high"),
+                ("desired_fps", "60"),
+                ("directional_shadow_quality", "ultra"),
+                ("global_illumination_quality", "ultra"),
+                ("graphics_quality_preset", "3"),
+                ("grass_lod", "4"),
+                ("hair_gpu_memory_budget", "ultra"),
+                ("lighting_quality", "medium"),
+                ("local_shadow_quality", "ultra"),
+                ("map_msaa", "on"),
+                ("people_texture_limit", "ultra"),
+                ("people_props_texture_limit", "ultra"),
+                ("pom_quality", "ultra"),
+                ("reflection_quality", "medium"),
+                ("rt_directional_shadows", "medium"),
+                ("rt_dynamic_shadows", "on"),
+                ("rt_local_shadows", "medium"),
+                ("rt_lod_light_shadows", "on"),
+                ("shadow_alpha_shadow_quality", "high"),
+                ("shadow_long_shadows", "on"),
+                ("shadow_soft_shadows", "medium"),
+                ("sharpen_intensity", "2"),
+                ("ssro_sample_count", "8"),
+                ("subsurface_scatter_quality", "high"),
+                ("texture_quality", "ultra"),
+                ("texture_streaming_quality", "medium"),
+                ("timecycle_quality", "high"),
+                ("transfer_queues_enabled", "on"),
+                ("vehicle_texture_limit", "high"),
+                ("volumetrics_lighting_quality", "ultra"),
+                ("volumetrics_quality", "ultra"),
+                ("volumetrics_raymarch_resolution_unclamped", "on"),
+                ("water_lighting_quality", "medium"),
+                ("water_quality", "ultra"),
+                ("water_reflection_ssr", "on"),
+            ],
+        }
+    }
+
+    /// Values outside a preset's plan that must survive from the existing file.
+    fn expected_preserved(preset: PresetId) -> Vec<(&'static str, &'static str)> {
+        let mut common = vec![("mystery_picture_key", "keep"), ("unknown_untested_key", "keep"), ("bind_a", "x"), ("bind_b", "y")];
+        match preset {
+            SeriesS => {
+                common.extend([
+                    ("resolution", "3840x2160"),
+                    ("display_mode", "windowed"),
+                    ("frame_rate", "30"),
+                    ("reflex", "off"),
+                    ("motion_blur", "on"),
+                    ("motion_blur_limit", "0.5"),
+                    ("motion_blur_scale", "1"),
+                ]);
+            }
+            SeriesX => {
+                common.extend([
+                    ("resolution", "3840x2160"),
+                    ("display_mode", "windowed"),
+                    ("reflex", "off"),
+                    ("motion_blur", "on"),
+                    ("motion_blur_limit", "0.5"),
+                    ("motion_blur_scale", "1"),
+                ]);
+            }
+            Ps5Pro => {
+                common.extend([("display_mode", "windowed")]);
+            }
+            Ultra => {
+                common.extend([
+                    ("motion_blur", "on"),
+                    ("motion_blur_limit", "0.5"),
+                    ("motion_blur_scale", "1"),
+                ]);
+            }
+        }
+        common
+    }
+
+    fn part_files(dir: &Path) -> usize {
+        std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
     #[test]
     fn apply_default_play_preserves_configs_and_only_marks_complete() {
         let f = fixture(
@@ -1466,6 +1687,246 @@ mod tests {
         assert!(text2.contains("rr_raw = off"));
         let _ = std::fs::remove_dir_all(&f.dir);
         let _ = std::fs::remove_dir_all(&f2.dir);
+    }
+
+    #[test]
+    fn every_preset_persists_over_realistic_alpha2_settings_and_preserves_the_rest() {
+        for preset in PresetId::ALL {
+            let f = fixture(
+                &format!("apply-{}-alpha2", preset.legacy_id()),
+                Some(ALPHA2_STYLE_SETTINGS),
+                Some(ALPHA2_STYLE_MENU),
+            );
+            let mut model = FirstRunModel::new(Some(ALPHA2_STYLE_SETTINGS), &env_none);
+            model.set_preset(Some(preset));
+            let plan = model.plan();
+            let report = apply_choices(&model, &f.settings, &f.menu, &env_none, &f.roots, &ctx(&f, "Sample Title")).unwrap();
+            assert!(report.settings_changed, "{preset:?}: settings.ini written");
+            assert!(report.menu_changed, "{preset:?}: menu_style.ini written");
+            assert!(report.warnings.is_empty(), "{preset:?}: {:?}", report.warnings);
+            assert_eq!(report.shortcut, None, "{preset:?}: shortcut stays opt-in");
+            assert!(is_complete(&f.roots), "{preset:?}: marker written");
+            assert!(needs_prompt(&f.roots) == false);
+
+            let settings = std::fs::read_to_string(&f.settings).unwrap();
+            let menu = std::fs::read_to_string(&f.menu).unwrap();
+            assert!(settings.starts_with('\u{feff}'), "{preset:?}: BOM preserved");
+            assert!(settings.contains("\r\n") && !settings.replace("\r\n", "").contains('\n'), "{preset:?}: CRLF preserved");
+            assert!(settings.contains("; Alpha 2 user settings\r\n"), "{preset:?}: comment preserved");
+            assert!(settings.contains("resolution = ") && settings.contains(" ; chosen earlier\r\n"), "{preset:?}: inline comment preserved");
+
+            // Every planned settings change is readable through the same reader native uses,
+            // sits in the section F10 writes, and has its planned value.
+            for (key, value) in &plan.settings {
+                assert_eq!(darner_hle::settings::layer_value(&f.settings, key).as_deref(), Some(value.as_str()), "{preset:?} {key}");
+                assert_eq!(section_in(&settings, key).as_deref(), Some(section_of(key)), "{preset:?} {key} section: {settings}");
+            }
+            // Explicit fields of this preset are present in the file.
+            for (key, value) in expected_explicit(preset) {
+                assert_eq!(darner_hle::settings::layer_value(&f.settings, key).as_deref(), Some(value), "{preset:?} {key}");
+            }
+            // Non-reset keys and unknown lines/sections survive unchanged.
+            for (key, value) in expected_preserved(preset) {
+                if let Some(written) = darner_hle::settings::layer_value(&f.settings, key) {
+                    assert_eq!(written.trim(), value, "{preset:?} preserved {key}");
+                } else {
+                    panic!("{preset:?}: preserved key {key} disappeared:\n{settings}");
+                }
+            }
+            // Reset keys not explicitly set by the preset return to default (or the preset's
+            // explicit value): these are the keys that reveal a wrong or absent preset.
+            let reset_expected = |key: &str| -> &str {
+                expected_explicit(preset).iter().find(|(k, _)| *k == key).map(|(_, v)| *v).unwrap_or("default")
+            };
+            for key in ["upscaler", "upscaler_mode", "frame_generation", "ray_tracing", "ray_reconstruction", "rr_raw", "texture_quality", "bvh_quality", "global_illumination_quality"] {
+                assert_eq!(darner_hle::settings::layer_value(&f.settings, key).as_deref(), Some(reset_expected(key)), "{preset:?} reset {key}");
+            }
+            assert_eq!(section_in(&settings, "bvh_quality").as_deref(), Some("untested"), "{preset:?}: untested key placement");
+            assert_eq!(section_in(&settings, "upscaler").as_deref(), Some("picture"), "{preset:?}: picture key placement");
+            assert!(settings.contains("bind_a = x\r\nbind_b = y\r\n"), "{preset:?}: unrelated section preserved:\n{settings}");
+
+            // Menu file: planned keys written/removed, unrelated lines preserved.
+            for (key, value) in &plan.menu {
+                match value {
+                    Some(v) => assert!(menu.lines().any(|l| l.trim() == format!("{key} = {v}")), "{preset:?} menu {key} = {v}: {menu}"),
+                    None => assert!(!menu.lines().any(|l| l.trim_start().starts_with(&format!("{key} ="))), "{preset:?} menu {key} removed: {menu}"),
+                }
+            }
+            let expected_console = match preset {
+                SeriesS => "series-s",
+                SeriesX | Ps5Pro => "series-x",
+                Ultra => "series-x", // unchanged from the existing file
+            };
+            assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some(expected_console), "{preset:?}");
+            assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso").as_deref(), if preset == Ultra { Some("16") } else { None }, "{preset:?}");
+            for preserved in ["language = en", "ultrawide = enabled", "unknown_menu_key = keep"] {
+                assert!(menu.lines().any(|l| l.trim() == preserved), "{preset:?}: missing preserved menu line {preserved}:\n{menu}");
+            }
+            // Raw opt-in read by the outer launcher/native prep: only Ultra turns it on.
+            assert_eq!(existing_raw_on(Some(&settings), &env_none), preset == Ultra, "{preset:?} raw opt-in");
+            assert_eq!(part_files(f.settings.parent().unwrap()), 0, "{preset:?}: no staging files left");
+            assert_eq!(std::fs::read_dir(&f.desktop).unwrap().count(), 0, "{preset:?}: no shortcut created");
+            let _ = std::fs::remove_dir_all(&f.dir);
+        }
+    }
+
+    #[test]
+    fn repeated_click_arrow_and_enter_activation_commits_ultra_once_and_is_idempotent() {
+        use crate::preload_draw::OptionsPart;
+        use crate::preload_ui::{activate_option, arrow_preset, focus_after_tab, OptionAction};
+
+        let f = fixture("apply-ultra-activated", Some(ALPHA2_STYLE_SETTINGS), Some(ALPHA2_STYLE_MENU));
+        let mut model = FirstRunModel::new(Some(ALPHA2_STYLE_SETTINGS), &env_none);
+
+        // Tab to the fourth tile (Ultra), press Enter, Enter again, click it again.
+        let mut focus = OptionsPart::None;
+        for _ in 0..4 {
+            focus = focus_after_tab(focus);
+        }
+        assert_eq!(focus, OptionsPart::Preset(3));
+        for _ in 0..2 {
+            assert_eq!(activate_option(&mut model, focus), OptionAction::Changed);
+            assert_eq!(model.derived(), Some(Ultra), "Enter on Ultra never deselects it");
+        }
+        assert_eq!(activate_option(&mut model, OptionsPart::Preset(3)), OptionAction::Changed);
+        assert_eq!(model.derived(), Some(Ultra), "second click never deselects Ultra");
+        // Left to PS5 Pro, Right back to Ultra, Enter/Space again.
+        focus = arrow_preset(&mut model, OptionsPart::Preset(3), true).unwrap();
+        assert_eq!((focus, model.derived()), (OptionsPart::Preset(2), Some(Ps5Pro)));
+        focus = arrow_preset(&mut model, focus, false).unwrap();
+        assert_eq!((focus, model.derived()), (OptionsPart::Preset(3), Some(Ultra)));
+        for _ in 0..2 {
+            assert_eq!(activate_option(&mut model, focus), OptionAction::Changed);
+            assert_eq!(model.derived(), Some(Ultra), "Enter/Space after arrow selection keeps Ultra");
+        }
+        assert_eq!(crate::preload_ui::options_scene(&model).selected, Some(3), "UI shows Ultra selected before Play");
+        assert_eq!(activate_option(&mut model, OptionsPart::Play), OptionAction::Play, "Play reports the apply outcome");
+
+        let report = apply_choices(&model, &f.settings, &f.menu, &env_none, &f.roots, &ctx(&f, "Sample Title")).unwrap();
+        assert!(report.settings_changed && report.menu_changed);
+        for (key, value) in [
+            ("upscaler", "dlss"),
+            ("upscaler_mode", "quality"),
+            ("ray_reconstruction", "on"),
+            ("rr_raw", "on"),
+            ("frame_generation", "2x"),
+            ("frame_generator", "default"),
+            ("reflex", "boost"),
+            ("ray_tracing", "hardware"),
+            ("display_mode", "borderless"),
+            ("resolution", "2560x1440"),
+            ("frame_rate", "60"),
+            ("texture_quality", "ultra"),
+            ("async_compute_enabled", "on"),
+        ] {
+            assert_eq!(darner_hle::settings::layer_value(&f.settings, key).as_deref(), Some(value), "Ultra {key}");
+        }
+        assert_eq!(darner_hle::settings::menu_value(&f.settings, "aniso").as_deref(), Some("16"));
+        assert_eq!(darner_hle::settings::menu_value(&f.settings, "console").as_deref(), Some("series-x"));
+        assert!(existing_raw_on(Some(&std::fs::read_to_string(&f.settings).unwrap()), &env_none));
+        assert!(is_complete(&f.roots));
+        assert_eq!(part_files(f.settings.parent().unwrap()), 0);
+        assert!(!f.dir.join("data/7952987A/settings.ini.new").exists());
+
+        // Applying the same unchanged choices again rewrites nothing (atomic commit is a no-op).
+        let s1 = std::fs::read(&f.settings).unwrap();
+        let m1 = std::fs::read(&f.menu).unwrap();
+        let report2 = apply_choices(&model, &f.settings, &f.menu, &env_none, &f.roots, &ctx(&f, "Sample Title")).unwrap();
+        assert!(!report2.settings_changed && !report2.menu_changed);
+        assert_eq!(std::fs::read(&f.settings).unwrap(), s1);
+        assert_eq!(std::fs::read(&f.menu).unwrap(), m1);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn commit_pair_publishes_both_files_and_rolls_back_the_first_on_second_failure() {
+        let f = fixture("commit-rollback", Some("[picture]\nupscaler = off\n"), Some("console = series-x\n"));
+        let original_settings = std::fs::read_to_string(&f.settings).unwrap();
+        let original_menu = std::fs::read_to_string(&f.menu).unwrap();
+        let new_settings = "[picture]\nupscaler = dlss\n";
+        let new_menu = "console = series-s\naniso = 16\n";
+        commit_pair(
+            (&f.settings, Some(&original_settings), Some(new_settings)),
+            (&f.menu, Some(&original_menu), Some(new_menu)),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), new_settings);
+        assert_eq!(std::fs::read_to_string(&f.menu).unwrap(), new_menu);
+        assert_eq!(part_files(f.settings.parent().unwrap()), 0, "published temp names are moved, none left");
+
+        // Make the second publish (menu) fail: a directory cannot be replaced by a file.
+        let blocked = f.dir.join("blocked-menu.ini");
+        std::fs::create_dir_all(&blocked).unwrap();
+        let before = std::fs::read_to_string(&f.settings).unwrap();
+        let err = commit_pair(
+            (&f.settings, Some(&before), Some("[picture]\nupscaler = off\n")),
+            (&blocked, Some("old menu"), Some("new menu")),
+        )
+        .unwrap_err();
+        assert!(err.contains("blocked-menu.ini"), "{err}");
+        assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), before, "first file rolled back to its previous bytes");
+        assert!(blocked.is_dir() && std::fs::read_dir(&blocked).unwrap().next().is_none(), "failed second target untouched");
+        assert_eq!(part_files(f.settings.parent().unwrap()), 0, "staging temp files cleaned after failure");
+        assert_eq!(part_files(&f.dir), 0, "no staging temp files in the parent");
+
+        // Neither changed: no write at all.
+        commit_pair((&f.settings, Some(new_settings), None), (&f.menu, Some(new_menu), None)).unwrap();
+        assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), new_settings);
+        assert_eq!(std::fs::read_to_string(&f.menu).unwrap(), new_menu);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn fit_resolution_to_monitor_is_distinct_from_ultra_and_keeps_persisted_ultra() {
+        if std::env::var_os("DARNER_RESOLUTION").is_some() {
+            return;
+        }
+        // Fresh default play (no preset, no existing config): nothing is written by first-run.
+        // A later monitor fit writes only the fitted resolution and its once-only marker.
+        let fresh = fixture("fit-default", None, None);
+        let model = FirstRunModel::new(None, &env_none);
+        let report = apply_choices(&model, &fresh.settings, &fresh.menu, &env_none, &fresh.roots, &ctx(&fresh, "Sample")).unwrap();
+        assert!(!report.settings_changed && !report.menu_changed);
+        assert!(!fresh.settings.exists() && !fresh.menu.exists());
+        darner_hle::settings::fit_resolution_to_monitor(&fresh.settings, false, Some((2560, 1440)));
+        let text = std::fs::read_to_string(&fresh.settings).unwrap();
+        assert!(text.contains("resolution = 2560x1440"), "{text}");
+        assert!(!text.contains("upscaler = dlss") && !text.contains("ray_reconstruction = on") && !text.contains("frame_generation = 2x"), "monitor fit must not look like Ultra: {text}");
+        assert_eq!(darner_hle::settings::menu_value(&fresh.settings, "resolution_fitted").as_deref(), Some("1"));
+        let fitted_settings = std::fs::read(&fresh.settings).unwrap();
+        let fitted_menu = std::fs::read(&fresh.menu).unwrap();
+        darner_hle::settings::fit_resolution_to_monitor(&fresh.settings, false, Some((1920, 1080)));
+        assert_eq!(std::fs::read(&fresh.settings).unwrap(), fitted_settings, "fit runs once");
+        assert_eq!(std::fs::read(&fresh.menu).unwrap(), fitted_menu, "fit runs once");
+
+        // Persisted Ultra already chose 2560x1440: the fit keeps it and every Ultra key/menu value.
+        let ultra = fixture("fit-ultra", Some(ALPHA2_STYLE_SETTINGS), Some(ALPHA2_STYLE_MENU));
+        let mut model = FirstRunModel::new(Some(ALPHA2_STYLE_SETTINGS), &env_none);
+        model.set_preset(Some(Ultra));
+        apply_choices(&model, &ultra.settings, &ultra.menu, &env_none, &ultra.roots, &ctx(&ultra, "Sample")).unwrap();
+        darner_hle::settings::fit_resolution_to_monitor(&ultra.settings, false, Some((2560, 1440)));
+        for (key, value) in [("resolution", "2560x1440"), ("upscaler", "dlss"), ("ray_reconstruction", "on"), ("rr_raw", "on"), ("frame_generation", "2x")] {
+            assert_eq!(darner_hle::settings::layer_value(&ultra.settings, key).as_deref(), Some(value), "Ultra {key} after fit");
+        }
+        assert_eq!(darner_hle::settings::menu_value(&ultra.settings, "aniso").as_deref(), Some("16"));
+        assert_eq!(darner_hle::settings::menu_value(&ultra.settings, "console").as_deref(), Some("series-x"));
+        assert_eq!(darner_hle::settings::menu_value(&ultra.settings, "resolution_fitted").as_deref(), Some("1"));
+
+        // Existing explicit 4K Alpha 2 settings with no preset: the explicit resolution is kept.
+        let existing = fixture("fit-existing", Some(ALPHA2_STYLE_SETTINGS), Some(ALPHA2_STYLE_MENU));
+        darner_hle::settings::fit_resolution_to_monitor(&existing.settings, false, Some((2560, 1440)));
+        assert_eq!(darner_hle::settings::layer_value(&existing.settings, "resolution").as_deref(), Some("3840x2160"));
+        assert_eq!(darner_hle::settings::menu_value(&existing.settings, "aniso").as_deref(), Some("8"));
+        assert_eq!(darner_hle::settings::menu_value(&existing.settings, "unknown_menu_key").as_deref(), Some("keep"));
+        assert_eq!(darner_hle::settings::menu_value(&existing.settings, "resolution_fitted").as_deref(), Some("1"));
+
+        // Series S skips the fit entirely.
+        let series_s = fixture("fit-series-s", None, None);
+        darner_hle::settings::fit_resolution_to_monitor(&series_s.settings, true, Some((2560, 1440)));
+        assert!(!series_s.settings.exists() && !series_s.menu.exists());
+        for f in [fresh, ultra, existing, series_s] {
+            let _ = std::fs::remove_dir_all(&f.dir);
+        }
     }
 
     #[test]

@@ -3,6 +3,151 @@ use super::*;
 /// Serializes tests that drive the global F10 menu state and painted overlay.
 pub(super) static MENU_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Restores a process environment variable when the test ends (even on panic).
+struct EnvVarGuard(&'static str, Option<std::ffi::OsString>);
+
+impl EnvVarGuard {
+    fn take(name: &'static str) -> Self {
+        EnvVarGuard(name, std::env::var_os(name))
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        // SAFETY: tests that touch process env hold MENU_STATE_LOCK.
+        unsafe {
+            match &self.1 {
+                Some(value) => std::env::set_var(self.0, value),
+                None => std::env::remove_var(self.0),
+            }
+        }
+    }
+}
+
+/// Native reread + F10 readback after first-run selected Ultra: the exact
+/// `settings.ini` / `menu_style.ini` layout `first_run::apply_choices` writes
+/// over realistic existing settings is loaded by the native settings reader
+/// and the F10 menu, read without changing the files, and read again on a
+/// restart. F10's Raw pick still writes only `rr_raw`, never RR.
+#[test]
+fn first_run_ultra_settings_read_back_through_native_and_f10_and_survive_restart() {
+    let _menu_guard = MENU_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _console_guard = EnvVarGuard::take("DARNER_CONSOLE");
+    // SAFETY: held under MENU_STATE_LOCK for the test.
+    unsafe { std::env::remove_var("DARNER_CONSOLE") };
+    let folder = std::env::temp_dir().join(format!("indica-f10-firstrun-ultra-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    // What `first_run::apply_choices` writes for Ultra over existing settings:
+    // reset + explicit keys in [picture], forwarded/untested keys in [untested],
+    // and menu_style.ini with aniso = 16 while the existing console stays.
+    let settings_text = concat!(
+        "[picture]\n",
+        "upscaler = dlss\n",
+        "upscaler_mode = quality\n",
+        "upscaler_sharpening = default\n",
+        "frame_generation = 2x\n",
+        "frame_generator = default\n",
+        "dlss_preset = default\n",
+        "ray_tracing = hardware\n",
+        "ray_reconstruction = on\n",
+        "rr_raw = on\n",
+        "reflex = boost\n",
+        "display_mode = borderless\n",
+        "resolution = 2560x1440\n",
+        "frame_rate = 60\n",
+        "texture_detail = full\n",
+        "draw_distance = 100%\n",
+        "crowd_density = 100%\n",
+        "traffic_density = 100%\n",
+        "motion_blur = on\n",
+        "motion_blur_limit = 0.5\n",
+        "motion_blur_scale = 1\n",
+        "\n[untested]\n",
+        "async_compute_enabled = on\n",
+        "bvh_quality = high\n",
+        "desired_fps = 60\n",
+        "global_illumination_quality = ultra\n",
+        "graphics_quality_preset = 3\n",
+        "lighting_quality = medium\n",
+        "texture_quality = ultra\n",
+        "texture_streaming_quality = medium\n",
+        "water_quality = ultra\n",
+    );
+    let menu_text = "language = en\nconsole = series-s\naniso = 16\nultrawide = enabled\n";
+    let file = folder.join("settings.ini");
+    let menu_file = folder.join("menu_style.ini");
+    std::fs::write(&file, settings_text).unwrap();
+    std::fs::write(&menu_file, menu_text).unwrap();
+    let settings_bytes = std::fs::read(&file).unwrap();
+    let menu_bytes = std::fs::read(&menu_file).unwrap();
+
+    let read_back = || {
+        // Native start path: settings::load then panels/f10 load, both from disk.
+        crate::settings::load(file.clone());
+        load(file.clone());
+        let guard = state();
+        let s = guard.as_ref().expect("F10 state loaded");
+        let opt = |key: &str| s.opts.iter().find(|o| o.def.key == key).unwrap_or_else(|| panic!("missing setting {key}"));
+        let chosen = |key: &str| opt(key).wanted.map(|i| opt(key).def.choices[i].text);
+        assert_eq!(chosen("upscaler"), Some("dlss"));
+        assert_eq!(chosen("upscaler_mode"), Some("quality"));
+        assert_eq!(chosen("frame_generation"), Some("2x"));
+        // `frame_generator = default` is the layer default: DLSS.
+        assert_eq!(opt("frame_generator").wanted, None);
+        assert_eq!(opt("frame_generator").display_text(None).to_lowercase(), "default (dlss)");
+        assert_eq!(chosen("reflex"), Some("boost"));
+        assert_eq!(chosen("resolution"), Some("2560x1440"));
+        assert_eq!(opt("resolution").display_text(opt("resolution").wanted), "2560x1440");
+        assert_eq!(chosen("frame_rate"), Some("60"));
+        assert_eq!(chosen("texture_detail"), Some("full"));
+        assert_eq!(chosen("async_compute_enabled"), Some("on"));
+        assert_eq!(chosen("bvh_quality"), Some("high"));
+        assert_eq!(chosen("global_illumination_quality"), Some("ultra"));
+        assert_eq!(chosen("graphics_quality_preset"), Some("3"));
+        assert_eq!(chosen("lighting_quality"), Some("medium"));
+        assert_eq!(chosen("texture_quality"), Some("ultra"));
+        assert_eq!(chosen("texture_streaming_quality"), Some("medium"));
+        assert_eq!(chosen("water_quality"), Some("ultra"));
+        // F10's start rows (not in the settings-page table) read the same settings.ini values.
+        let row = |key: &str| extra::current(s, extra::start(key).expect("start row"));
+        let row_value = |key: &str| {
+            let i = extra::start(key).unwrap();
+            extra::STARTS[i].values[row(key)].0
+        };
+        assert_eq!(row_value("ray_reconstruction"), "1");
+        assert_eq!(row_value("rr_raw"), "1");
+        assert_eq!(row_value("ray_tracing"), "hardware");
+        assert_eq!(row_value("display_mode"), "borderless");
+        assert_eq!(row_value("aniso"), "16");
+        // menu_style.ini values survive the Ultra write.
+        assert_eq!(menu::value(s, "console").as_deref(), Some("series-s"));
+        assert!(menu::series_s(s));
+        assert_eq!(menu::value(s, "aniso").as_deref(), Some("16"));
+        assert_eq!(menu::value(s, "language").as_deref(), Some("en"));
+        assert_eq!(menu::value(s, "ultrawide").as_deref(), Some("enabled"));
+    };
+
+    read_back();
+    assert_eq!(std::fs::read(&file).unwrap(), settings_bytes, "native/F10 readback must not rewrite settings.ini");
+    assert_eq!(std::fs::read(&menu_file).unwrap(), menu_bytes, "native/F10 readback must not rewrite menu_style.ini");
+    // Restart: the next start reads the same Ultra rows from disk again.
+    read_back();
+
+    // F10 Raw pick remains an independent opt-in: turning Raw off writes only rr_raw and keeps RR on.
+    crate::settings::load(file.clone());
+    load(file.clone());
+    let raw = extra::start("rr_raw").unwrap();
+    extra::pick(state().as_mut().unwrap(), raw, 0);
+    let kept = std::fs::read_to_string(&file).unwrap();
+    assert!(kept.contains("rr_raw = off") && kept.contains("ray_reconstruction = on"), "{kept}");
+    assert_eq!(extra::current(state().as_ref().unwrap(), raw), 0);
+    extra::pick(state().as_mut().unwrap(), raw, 1);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("rr_raw = on"));
+    assert_eq!(extra::current(state().as_ref().unwrap(), raw), 1);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// One picture as a PNG file, over a grey that stands for the game.
 fn png(path: &Path, output: [u32; 2], pane: &crate::panels::Pane) {
     let [w, h] = output;
