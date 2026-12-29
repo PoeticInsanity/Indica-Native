@@ -11,7 +11,8 @@ const BY: &str = "DARNER_NATIVE_RAW_BY";
 /// It takes some seconds. The game does not wait for ever for something it can do without.
 const PATIENCE: Duration = Duration::from_secs(90);
 
-/// Has `pack` made if the player wants raw reflections and it isn't there.
+/// Has `pack` made if the player explicitly wants raw reflections and it isn't there. Ray Reconstruction is a separate choice: the pack is prepared
+/// from the Raw opt-in alone, and the draw path decides whether raw forms or the stock programs run.
 pub(in crate::render) fn if_wanted(pack: &Path) {
     if !super::raw_wanted() || pack.is_file() {
         return;

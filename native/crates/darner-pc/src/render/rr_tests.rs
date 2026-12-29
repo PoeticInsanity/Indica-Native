@@ -549,6 +549,26 @@ fn the_menu_says_what_becomes_of_raw_reflections() {
 }
 
 #[test]
+fn raw_reflections_are_an_independent_opt_in_and_fall_back_to_stock() {
+    // Preparing the raw pack follows the explicit Raw opt-in alone; RR neither enables nor blocks it.
+    assert!(!raw_wanted_from(false) && raw_wanted_from(true));
+    // Draw-time matrix: Raw off / RR off / filters not off all stay stock; raw runs only when Raw and RR are both active.
+    for (raw_on, rr_on, unfiltered, expected) in [
+        (false, false, false, false),
+        (false, true, true, false),
+        (true, false, true, false),
+        (true, true, false, false),
+        (true, true, true, true),
+    ] {
+        assert_eq!(raw_serves(raw_on, rr_on, unfiltered), expected, "raw={raw_on} rr={rr_on} unfiltered={unfiltered}");
+    }
+    // RR on / Raw off is stock Ray Reconstruction; Raw on / RR on is raw; Raw on / RR off reports honest fallback.
+    assert_eq!(raw_said(false, true, false), "Raw reflections are off");
+    assert_eq!(raw_said(true, true, true), "Raw reflections: on");
+    assert!(raw_said(true, true, false).contains("Ray Reconstruction does not make the pictures"));
+}
+
+#[test]
 fn water_has_guides_of_its_own() {
     let Some(gpu) = Gpu::get() else { return };
     let all = Textures::new(&gpu.device).unwrap();

@@ -1235,6 +1235,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn raw_reflections_and_ray_reconstruction_are_read_independently() {
+        let mut all = opts("[picture]\nray_reconstruction = on\nrr_raw = on\n");
+        assert_eq!((opt(&mut all, "ray_reconstruction").value(), opt(&mut all, "rr_raw").value()), (Some(1.0), Some(1.0)));
+        let mut rr_only = opts("[picture]\nray_reconstruction = on\nrr_raw = off\n");
+        assert_eq!((opt(&mut rr_only, "ray_reconstruction").value(), opt(&mut rr_only, "rr_raw").value()), (Some(1.0), Some(0.0)));
+        let mut raw_only = opts("[picture]\nray_reconstruction = off\nrr_raw = on\n");
+        assert_eq!((opt(&mut raw_only, "ray_reconstruction").value(), opt(&mut raw_only, "rr_raw").value()), (Some(0.0), Some(1.0)));
+        let mut raw_file_only = opts("[picture]\nrr_raw = on\n");
+        assert_eq!((opt(&mut raw_file_only, "ray_reconstruction").value(), opt(&mut raw_file_only, "rr_raw").value()), (None, Some(1.0)));
+        assert_eq!(meant(setting("rr_raw"), "on"), Some(1.0));
+        assert_eq!(meant(setting("ray_reconstruction"), "off"), Some(0.0));
+    }
+
     /// Else a card that has such memory by NVIDIA's driver alone is refused where the pipelines are made, and every one is made in the game.
     #[test]
     fn who_only_compiles_hears_of_the_cards_memory_and_writes_nothing() {

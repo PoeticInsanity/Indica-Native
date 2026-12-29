@@ -2,7 +2,7 @@
 //!
 //! The choices are applied before any settings-dependent preparation runs:
 //! the four Indica presets (Series S, Series X, PS5 Pro, Ultra), an independent
-//! Raw reflections choice with the Ray Reconstruction dependency, and the
+//! Raw reflections choice (separate from Ray Reconstruction), and the
 //! opt-in direct Desktop shortcut. Existing settings are preserved unless a
 //! choice is made; `settings.ini` / `menu_style.ini` are the same files the
 //! Native F10 menu reads and writes. A marker under the isolated root's config
@@ -471,13 +471,13 @@ fn setting_value(text: &str, key: &str) -> Option<String> {
     found
 }
 
-/// Effective Raw reflections state of existing config: RR and raw both on,
-/// with explicit environment variables taking precedence as in `wants_raw`.
+/// Existing explicit Raw reflections opt-in: the raw setting/environment only,
+/// with `DARNER_RR_RAW` taking precedence as in `wants_raw`. Ray Reconstruction
+/// is a separate option and is never implied by this state.
 pub(crate) fn existing_raw_on(settings_text: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> bool {
     let text = settings_text.unwrap_or("");
-    let rr = env_switch(env, "DARNER_RR").or_else(|| setting_value(text, "ray_reconstruction").as_deref().and_then(parse_switch));
     let raw = env_switch(env, "DARNER_RR_RAW").or_else(|| setting_value(text, "rr_raw").as_deref().and_then(parse_switch));
-    rr == Some(true) && raw == Some(true)
+    raw == Some(true)
 }
 
 /// The first-run choices, as edited in the prep window and then applied.
@@ -568,21 +568,13 @@ impl FirstRunModel {
             out.unsupported.extend_from_slice(unsupported_fields(preset));
         }
         if self.raw_overridden && self.raw_lock.editable() {
-            if self.raw_choice {
-                out.settings.insert("ray_reconstruction".into(), "on".into());
-                out.settings.insert("rr_raw".into(), "on".into());
-            } else {
-                // Raw off leaves Ray Reconstruction as it is: a preset that set RR on
-                // (Ultra) keeps it on; other presets' RR reset is dropped so the
-                // existing RR setting is untouched.
-                if !self.preset.is_some_and(|p| p.raw_on()) {
-                    out.settings.remove("ray_reconstruction");
-                }
-                out.settings.insert("rr_raw".into(), "off".into());
-            }
+            // Raw reflections are their own opt-in: changing Raw writes only
+            // `rr_raw` and never enables or disables Ray Reconstruction.
+            out.settings.insert("rr_raw".into(), if self.raw_choice { "on" } else { "off" }.into());
         } else if let Some(preset) = self.preset {
             // A preset's own RR/raw values, unless the user changed raw after
-            // picking it (handled above).
+            // picking it (handled above). Ultra explicitly sets both in the
+            // legacy contract; other presets reset both through rest:default.
             if preset.raw_on() {
                 match &self.raw_lock {
                     RawLock::RrOff(var) => {
@@ -1081,6 +1073,12 @@ mod tests {
         let plan = model.plan();
         assert!(plan.settings.is_empty() && plan.menu.is_empty());
         assert!(!plan.shortcut);
+        // Explicit Raw opt-in is preserved even while Ray Reconstruction is off.
+        let raw_only = FirstRunModel::new(Some("[picture]\nray_reconstruction = off\nrr_raw = on\n"), &env_none);
+        assert!(raw_only.raw_shown());
+        assert!(raw_only.plan().settings.is_empty(), "opening the first-run screen writes nothing");
+        let rr_only = FirstRunModel::new(Some("[picture]\nray_reconstruction = on\nrr_raw = off\n"), &env_none);
+        assert!(!rr_only.raw_shown(), "RR on/Raw off does not check Raw");
     }
 
     #[test]
@@ -1259,7 +1257,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_off_alone_leaves_ray_reconstruction_as_it_is() {
+    fn raw_toggle_writes_only_rr_raw_and_never_changes_ray_reconstruction() {
         let existing = "[picture]\nray_reconstruction = on\nrr_raw = on\n";
         let mut model = FirstRunModel::new(Some(existing), &env_none);
         assert!(model.raw_shown());
@@ -1268,29 +1266,29 @@ mod tests {
         let plan = model.plan();
         assert_eq!(plan.settings.len(), 1);
         assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("off"));
-        assert!(!plan.settings.contains_key("ray_reconstruction"));
-        // Raw on enables both RR and raw; default no change writes nothing.
+        assert!(!plan.settings.contains_key("ray_reconstruction"), "raw off leaves RR untouched");
+        // Raw on writes only its own opt-in, even when RR is off; RR is never auto-enabled.
         assert!(model.toggle_raw());
         let plan = model.plan();
-        assert_eq!(plan.settings.get("ray_reconstruction").map(String::as_str), Some("on"));
+        assert_eq!(plan.settings.len(), 1);
         assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("on"));
-        assert!(model.plan().settings.len() == 2);
+        assert!(!plan.settings.contains_key("ray_reconstruction"));
         let untouched = FirstRunModel::new(Some("[picture]\nray_reconstruction = off\nrr_raw = off\n"), &env_none);
         assert!(untouched.plan().settings.is_empty());
     }
 
     #[test]
-    fn raw_off_after_a_non_raw_preset_does_not_reset_ray_reconstruction() {
+    fn raw_toggle_after_a_non_raw_preset_leaves_the_presets_ray_reconstruction_alone() {
         let mut model = FirstRunModel::new(Some("[picture]\nray_reconstruction = on\nrr_raw = off\n"), &env_none);
         model.set_preset(Some(SeriesS));
         assert!(!model.raw_shown());
         assert!(model.toggle_raw()); // raw on override after preset
         let plan = model.plan();
-        assert_eq!(plan.settings.get("ray_reconstruction").map(String::as_str), Some("on"));
+        assert_eq!(plan.settings.get("ray_reconstruction").map(String::as_str), Some("default"), "Series S preset reset stands; raw does not enable RR");
         assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("on"));
-        assert!(model.toggle_raw()); // raw off override: RR must stay as preset left it (SeriesS reset default) -> removed
+        assert!(model.toggle_raw()); // raw off override leaves the preset's RR reset untouched
         let plan = model.plan();
-        assert!(!plan.settings.contains_key("ray_reconstruction"));
+        assert_eq!(plan.settings.get("ray_reconstruction").map(String::as_str), Some("default"));
         assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("off"));
     }
 
@@ -1471,7 +1469,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_on_alone_writes_both_keys_and_raw_off_alone_leaves_rr() {
+    fn raw_on_alone_writes_only_rr_raw_and_raw_off_alone_leaves_rr() {
         let f = fixture("raw-on", Some("[picture]\nray_reconstruction = off\nrr_raw = off\n"), None);
         let mut model = FirstRunModel::new(Some("[picture]\nray_reconstruction = off\nrr_raw = off\n"), &env_none);
         assert!(model.toggle_raw());
@@ -1479,7 +1477,8 @@ mod tests {
         assert!(report.settings_changed);
         assert!(!report.menu_changed, "raw settings live in settings.ini only");
         let text = std::fs::read_to_string(&f.settings).unwrap();
-        assert!(text.contains("ray_reconstruction = on") && text.contains("rr_raw = on"));
+        assert!(text.contains("ray_reconstruction = off"), "Raw on does not auto-enable RR: {text}");
+        assert!(text.contains("rr_raw = on"), "{text}");
         let f2 = fixture("raw-off", Some("[picture]\nray_reconstruction = on\nrr_raw = on\n"), None);
         let mut model = FirstRunModel::new(Some("[picture]\nray_reconstruction = on\nrr_raw = on\n"), &env_none);
         assert!(model.toggle_raw());
@@ -1493,7 +1492,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_fixed_off_blocks_enabling_rr_and_accepts_rr_fixed_on() {
+    fn raw_fixed_off_blocks_preset_raw_and_accepts_rr_fixed_on() {
         let rr_off = env_of(&[("DARNER_RR", "0")]);
         let f = fixture("rr-locked", None, None);
         let mut model = FirstRunModel::new(None, &rr_off);

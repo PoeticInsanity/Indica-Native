@@ -642,11 +642,12 @@ fn make(game: &Path, folder: &Path, build: &str, job: &prepare::Job) -> Result<b
     }
 }
 
-/// Whether the native program will take the raw forms of the programs behind the reflections: Ray Reconstruction and raw reflections are both on, by the
-/// environment or in the settings. (Its menu keeps them there.)
+/// Whether the program will make the raw forms of the programs behind the reflections: raw reflections are explicitly on by the environment or in the
+/// settings (`rr_raw`, `DARNER_RR_RAW`). Ray Reconstruction is a separate choice and is not enabled or required here; the renderer uses the raw forms
+/// only while Ray Reconstruction itself is making the picture, and otherwise falls back to the usual programs.
 fn wants_raw(settings: Option<&Path>, asked: impl Fn(&str) -> Option<String>) -> bool {
-    let kept = |key: &str| settings.and_then(|s| darner_hle::settings::layer_value(s, key));
-    [("ray_reconstruction", "DARNER_RR"), ("rr_raw", "DARNER_RR_RAW")].iter().all(|(key, var)| is_on(asked(var).as_deref(), kept(key).as_deref()))
+    let kept = settings.and_then(|s| darner_hle::settings::layer_value(s, "rr_raw"));
+    is_on(asked("DARNER_RR_RAW").as_deref(), kept.as_deref())
 }
 
 /// How the native program has the raw forms made if it finds them missing (`render/rr/made.rs` there): this program, the game's and what they are made
@@ -838,21 +839,28 @@ mod tests {
         assert!(!cvv(Some("0"), Some("on")));
     }
 
-    /// Where the menu keeps them, and not where earlier versions did.
+    /// Raw reflections are their own explicit opt-in: Ray Reconstruction neither enables nor blocks their preparation.
     #[test]
-    fn raw_reflections_are_wanted_as_the_native_menu_keeps_them() {
+    fn raw_reflections_are_wanted_by_explicit_raw_opt_in_only() {
         let at = Scratch::new("wants-raw");
         let settings = at.0.join("settings.ini");
         let wants = |text: &str, set: &'static [(&str, &str)]| {
             std::fs::write(&settings, text).unwrap();
             wants_raw(Some(&settings), |var| set.iter().find(|(name, _)| *name == var).map(|(_, value)| (*value).to_owned()))
         };
+        // RR on / Raw off stays RR-only (stock reflection path, no raw pack).
+        assert!(!wants("[picture]\nray_reconstruction = on\nrr_raw = off\n", &[]));
+        // Raw on / RR off still honours the explicit Raw opt-in (pack prepared; renderer falls back stock without RR).
+        assert!(wants("ray_reconstruction = off\nrr_raw = on\n", &[]));
+        // Raw on / RR on prepares raw forms for the active Ray Reconstruction path.
         assert!(wants("[picture]\nray_reconstruction = on\nrr_raw = on\n", &[]));
-        assert!(!wants("ray_reconstruction = on\nrr_raw = off\n", &[]) && !wants("ray_reconstruction = off\nrr_raw = on\n", &[]));
-        assert!(!wants("ray_reconstruction = default\nrr_raw = on\n", &[]) && !wants("rr_raw = on\n", &[]));
-        assert!(wants("rr_raw = on\n", &[("DARNER_RR", "1")]) && !wants("ray_reconstruction = on\nrr_raw = on\n", &[("DARNER_RR_RAW", "0")]));
+        assert!(wants("rr_raw = on\n", &[("DARNER_RR_RAW", "1")]));
+        assert!(!wants("rr_raw = on\n", &[("DARNER_RR_RAW", "0")]));
+        // The environment overrides the file; absent settings and defaults are off.
+        assert!(wants("rr_raw = off\n", &[("DARNER_RR_RAW", "1")]));
+        assert!(!wants("rr_raw = default\n", &[]) && !wants("", &[]) && !wants_raw(None, |_| None));
         std::fs::write(settings.with_file_name("menu_style.ini"), "ray_reconstruction = 1\nrr_raw = 1\n").unwrap();
-        assert!(!wants("", &[]) && !wants_raw(None, |_| None));
+        assert!(!wants("", &[]), "menu_style alone does not turn on explicit Raw opt-in");
     }
 
     #[test]
