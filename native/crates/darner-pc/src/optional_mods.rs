@@ -12,11 +12,14 @@
 //! The store lives only under `Roots::mods_dir()/optional/<plugin>` (never the
 //! legacy Indica/Darner folders, game folder or network). `DARNER_NO_MODS=1`
 //! is an absolute short-circuit. No optional plugin is scanned automatically.
-//! Startup (`panels::load`) resolves the persisted trainer choice through
-//! [`apply_production_preference`] (recovery + gate + active-trainer apply) and
-//! F10 changes apply through [`apply_menu_preference`]. With production
-//! Kerosene unverified, Kerosene remains explicitly unavailable with a Native
-//! fallback, Native activates Native, and Off activates Off (both trainers inert).
+//! Startup (`start.rs`, before `mods_are_in`/input detection) resolves the
+//! persisted trainer choice through the selective approved-mod route: recovery
+//! + gate + active-trainer apply, and only a verified package's pinned
+//! loadable files reach [`mods::load_verified_folders`]. `panels::load` only
+//! reads menu preferences and never loads a plugin a second time. F10 changes
+//! apply through [`apply_menu_preference`]. With production Kerosene
+//! unverified, Kerosene remains explicitly unavailable with a Native fallback,
+//! Native activates Native, and Off activates Off (both trainers inert).
 //! F4 has no native FPS toggle/fallback: it routes only to an active verified
 //! Kerosene configured with F4 (default), once per press; zero plugin reads/loads happen.
 //!
@@ -34,11 +37,13 @@
 //! uses the production allowlist and stays closed while Kerosene is
 //! unverified. Neither entry point loads a plugin or changes the allowlist;
 //! the credits/NOTICE gate and live compatibility proof remain blockers before
-//! any verified enablement. The optional loader route now uses the
-//! handle-locked verified helper in `mods` (restrictive-sharing handle held
-//! across restricted `LoadLibraryExW` plus post-load module path/file identity
-//! checks); parent-directory rename/ACL residuals, Authenticode, the multi-file
-//! Kerosene/ViceHook host chain and live load verification remain future gates.
+//! any verified enablement. The managed loader reuses the existing
+//! `mods.rs` folder/host delegation (`load_folders`/`ASI_HOSTS`, ViceHook)
+//! and the handle-locked verified helper per pinned file: a verified host
+//! delegates adjacent `.asi` files (`LeftToHost`), while host failure fails
+//! closed with no standalone ASI fallback. Parent-directory rename/ACL
+//! residuals, Authenticode, the multi-file Kerosene/ViceHook host chain and
+//! live load verification remain future gates.
 //!
 //! Package formats: legacy `indica-optional-plugin-v1` stays accepted with its
 //! original flat single-component filenames and 1..=16 file cap. The additive
@@ -413,6 +418,21 @@ pub fn trainer_preference_from_menu_style(text: &str) -> TrainerPreference {
 /// without writing and with no plugin/manifest read.
 pub fn trainer_preference_from_settings_file(settings: &Path) -> TrainerPreference {
     menu_style_text(settings).map(|text| trainer_preference_from_menu_style(&text)).unwrap_or(TrainerPreference::Kerosene)
+}
+
+/// Startup opt-in is explicit: only a persisted `trainer_choice = kerosene`
+/// enables the approved Kerosene load. Missing, unknown or any other value
+/// defaults to Native (Off stays Off), so no plugin auto-enables.
+fn explicit_startup_preference_from_settings_file(settings: &Path) -> TrainerPreference {
+    match menu_style_text(settings)
+        .and_then(|text| menu_style_value(&text, "trainer_choice"))
+        .map(|value| value.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("kerosene") => TrainerPreference::Kerosene,
+        Some("off") => TrainerPreference::Off,
+        _ => TrainerPreference::Native,
+    }
 }
 
 /// Load the preserved menu-key preference into runtime state (read-only on disk).
@@ -1162,6 +1182,37 @@ pub fn plugin_dir(roots: &Roots, plugin_id: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+fn package_parent(name: &str) -> &str {
+    name.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+fn package_file_name(name: &str) -> &str {
+    name.rsplit_once('/').map_or(name, |(_, file)| file)
+}
+
+/// Files from one verified package that the managed route may hand to the
+/// existing folder loader: the pinned entry, any pinned host ([`ASI_HOSTS`])
+/// and any pinned adjacent `.asi` in the entry's folder. Non-loadable package
+/// assets and nested data stay untouched. Every returned pin was already
+/// checked against the allowlist and manifest by the caller.
+fn managed_loadable_pins<'a>(entry: &str, pins: &'a [PluginFilePin]) -> Vec<&'a PluginFilePin> {
+    let entry_parent = package_parent(entry);
+    pins.iter()
+        .filter(|pin| {
+            if pin.name == entry {
+                return true;
+            }
+            if package_parent(&pin.name) != entry_parent {
+                return false;
+            }
+            let name = package_file_name(&pin.name);
+            let lower = name.to_ascii_lowercase();
+            crate::mods::ASI_HOSTS.contains(&lower.as_str())
+                || Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("asi"))
+        })
+        .collect()
+}
+
 /// Testable, offline-safe installer context. A production caller must pass the
 /// real production allowlist and `DARNER_NO_MODS` state; synthetic verified
 /// entries are test seams only, exactly like [`evaluate_and_maybe_load`].
@@ -1513,20 +1564,83 @@ pub fn evaluate_and_maybe_load(
     if entry_bytes.len() as u64 != entry_pin.size || sha256_hex(&entry_bytes) != entry_pin.sha256 {
         return unavailable("allowlisted entry changed before load (pin mismatch)");
     }
-    let request = PluginLoadRequest {
-        containment_root: roots.root().to_path_buf(),
-        entry_path: entry_path.clone(),
-        file_name: entry_file_name.to_owned(),
-        size: entry_pin.size,
-        sha256: entry_pin.sha256.clone(),
+    // Hand only this verified package's pinned entry, pinned host and pinned
+    // adjacent ASIs to the existing folder/host loader. Non-loadable package
+    // assets and nested data are never passed to a loader, and no unverified
+    // folder is scanned.
+    let selected = managed_loadable_pins(&entry.entry, &entry.files);
+    let mut load_paths = Vec::with_capacity(selected.len());
+    let mut requests = BTreeMap::new();
+    for pin in selected {
+        let path = dir.join(&pin.name);
+        if !path.starts_with(&dir) || !path.starts_with(&optional_base) {
+            return unavailable("plugin library path escapes the isolated optional store");
+        }
+        let file_name = if pin.name == entry.entry { entry_file_name } else { package_file_name(&pin.name) };
+        load_paths.push(path.clone());
+        requests.insert(
+            path.clone(),
+            PluginLoadRequest {
+                containment_root: roots.root().to_path_buf(),
+                entry_path: path,
+                file_name: file_name.to_owned(),
+                size: pin.size,
+                sha256: pin.sha256.clone(),
+            },
+        );
+    }
+    let mut loader_error: Option<String> = None;
+    let load_events = {
+        let mut load = |path: &Path| -> Result<(), u32> {
+            let Some(request) = requests.get(path) else {
+                if loader_error.is_none() {
+                    loader_error = Some("unverified plugin path reached loader".to_owned());
+                }
+                return Err(1);
+            };
+            match loader.load(request) {
+                Ok(()) => Ok(()),
+                Err(why) => {
+                    if loader_error.is_none() {
+                        loader_error = Some(why);
+                    }
+                    Err(1)
+                }
+            }
+        };
+        crate::mods::load_verified_folders(vec![load_paths.clone()], &mut load)
     };
-    match loader.load(&request) {
-        Ok(()) => GateOutcome::Loaded {
-            plugin_id: entry.id.clone(),
-            version: entry.version.clone(),
-            entry: entry_path,
-        },
-        Err(why) => unavailable(&format!("verified plugin loader rejected entry: {why}")),
+    let mut handled = 0usize;
+    let mut failed: Option<(PathBuf, u32)> = None;
+    for event in &load_events {
+        match event {
+            crate::mods::ModEvent::Loaded(path) => {
+                handled += 1;
+                tracing::info!(path = %path.display(), "mods: verified optional library loaded");
+            }
+            crate::mods::ModEvent::LeftToHost { asi, host } => {
+                handled += 1;
+                tracing::info!(asi = %asi.display(), host = %host.display(), "mods: verified optional ASI left to its host");
+            }
+            crate::mods::ModEvent::Failed(path, code) => {
+                tracing::warn!(path = %path.display(), error = code, "mods: verified optional library did not load");
+                if failed.is_none() {
+                    failed = Some((path.clone(), *code));
+                }
+            }
+        }
+    }
+    if let Some((_, code)) = failed {
+        let why = loader_error.unwrap_or_else(|| format!("Windows error {code}"));
+        return unavailable(&format!("verified plugin loader rejected entry: {why}"));
+    }
+    if handled != load_paths.len() {
+        return unavailable("verified plugin loader rejected entry: not every verified library was handled");
+    }
+    GateOutcome::Loaded {
+        plugin_id: entry.id.clone(),
+        version: entry.version.clone(),
+        entry: entry_path,
     }
 }
 
@@ -1648,6 +1762,62 @@ pub fn apply_production_preference(roots: &Roots, preference: TrainerPreference)
     }
     let outcome = evaluate_production(roots, preference);
     finish_preference_apply(preference, outcome)
+}
+
+/// Selective startup boundary called from `start.rs` in the upstream mod-load
+/// slot, before `mods_are_in`/input detection. Reads only the persisted trainer
+/// preference (menu state), then runs the same fail-closed gate/recovery/loader
+/// exactly once. `DARNER_NO_MODS` is checked before any optional-store access.
+pub fn apply_startup_settings(settings: &Path) -> Option<(GateOutcome, TrainerRuntime)> {
+    let no_mods = production_no_mods();
+    let allowlist = production_allowlist();
+    let mut io = FsIo;
+    let mut loader = ProductionLoader;
+    let mut recovery = FsRecovery;
+    apply_startup_settings_with(
+        settings,
+        crate::title::BUILD,
+        &allowlist,
+        no_mods,
+        &mut io,
+        &mut loader,
+        &mut recovery,
+    )
+}
+
+/// Injectable startup-settings seam for synthetic tests (temp roots/fake IO
+/// and loader only). Production calls [`apply_startup_settings`].
+pub(crate) fn apply_startup_settings_with(
+    settings: &Path,
+    current_build: &str,
+    allowlist: &[AllowlistEntry],
+    no_mods: bool,
+    io: &mut dyn PluginIo,
+    loader: &mut dyn PluginLoader,
+    recovery: &mut dyn StartupRecovery,
+) -> Option<(GateOutcome, TrainerRuntime)> {
+    let Some(roots) = roots_from_settings(settings) else {
+        tracing::warn!("optional mods: settings path is outside an isolated root; keeping fail-closed Native trainer");
+        return None;
+    };
+    let preference = explicit_startup_preference_from_settings_file(settings);
+    Some(apply_preference_with(
+        &roots,
+        preference,
+        current_build,
+        allowlist,
+        no_mods,
+        io,
+        loader,
+        recovery,
+    ))
+}
+
+/// Panel startup only loads menu preferences/display state. The one verified
+/// mod load already ran at the selective startup slot; panels never invoke the
+/// gate, recovery or loader again.
+pub(crate) fn apply_panel_preferences(settings: &Path) {
+    load_menu_preferences(settings);
 }
 
 /// Pure menu-boundary resolution honoring DARNER_NO_MODS and keeping a future
@@ -2409,6 +2579,9 @@ mod tests {
         assert_eq!(roots_from_settings(&benchmark_settings), Some(roots.clone()), "benchmark root must resolve to <root>, not <root>/data");
         assert_eq!(roots_from_settings(&roots.data_dir().join(crate::title::BUILD).join("settings.ini")), None, "64-hex BUILD dir is not the title-ID data folder");
         assert_eq!(trainer_preference_from_settings_file(&settings), TrainerPreference::Off);
+        let (startup_out, startup_runtime) = apply_startup_settings(&settings).expect("isolated settings resolve");
+        assert!(matches!(startup_out, GateOutcome::NotRequested { preference: TrainerPreference::Off }), "{startup_out:?}");
+        assert_eq!(startup_runtime.active, ActiveTrainer::Off);
         // Fixture present under the isolated root must still never load in production.
         let files: &[(&str, &[u8])] = &[("plugin.asi", b"unverified-fixture")];
         let m = synthetic_manifest(KEROSENE_ID, files, "plugin.asi");
@@ -2498,6 +2671,157 @@ mod tests {
         assert_eq!(recoveries.len(), 1, "verified gate must call recovery once");
         assert!(!reads.is_empty());
         assert_eq!(calls.len(), 1);
+        set_active_trainer(ActiveTrainer::Native);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn managed_route_loads_verified_host_once_and_delegates_adjacent_verified_asi() {
+        let (base, roots) = temp_root("managed-host");
+        let files: &[(&str, &[u8])] = &[
+            ("ViceHook.dll", b"host-bytes"),
+            ("Kerosene.asi", b"plugin-bytes"),
+            ("helper.bin", b"data-not-a-plugin"),
+            ("Kerosene/settings.ini", b"nested-data"),
+        ];
+        let m = synthetic_manifest_v2(KEROSENE_ID, files, "ViceHook.dll");
+        write_package(&roots, &m, files);
+        let allow = vec![allowlist_for(&m)];
+        let selected: Vec<String> = managed_loadable_pins(&m.entry, &m.files).into_iter().map(|pin| pin.name.clone()).collect();
+        assert!(selected.contains(&"ViceHook.dll".to_owned()));
+        assert!(selected.contains(&"Kerosene.asi".to_owned()));
+        assert_eq!(selected.len(), 2, "non-loadable assets and nested data stay out of the loader: {selected:?}");
+
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut loader = RecordingLoader { calls: calls.clone(), fail: false };
+        let mut io = FsIo;
+        let out = evaluate_and_maybe_load(&roots, TrainerPreference::Kerosene, BUILD, &allow, false, &mut io, &mut loader);
+        assert!(matches!(out, GateOutcome::Loaded { .. }), "{out:?}");
+        let dir = plugin_dir(&roots, KEROSENE_ID).unwrap();
+        assert_eq!(
+            *calls.borrow(),
+            vec![dir.join("ViceHook.dll")],
+            "host loads once; the verified adjacent ASI is delegated to the host, not loaded standalone"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn managed_route_host_failure_fails_closed_without_asi_fallback() {
+        let (base, roots) = temp_root("managed-host-fail");
+        let files: &[(&str, &[u8])] = &[("ViceHook.dll", b"host"), ("Kerosene.asi", b"plugin")];
+        let m = synthetic_manifest_v2(KEROSENE_ID, files, "ViceHook.dll");
+        write_package(&roots, &m, files);
+        let allow = vec![allowlist_for(&m)];
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut loader = RecordingLoader { calls: calls.clone(), fail: true };
+        let mut io = FsIo;
+        let out = evaluate_and_maybe_load(&roots, TrainerPreference::Kerosene, BUILD, &allow, false, &mut io, &mut loader);
+        assert!(
+            matches!(&out, GateOutcome::Unavailable { reason } if reason.contains("verified plugin loader rejected entry")),
+            "{out:?}"
+        );
+        let dir = plugin_dir(&roots, KEROSENE_ID).unwrap();
+        assert_eq!(
+            *calls.borrow(),
+            vec![dir.join("ViceHook.dll")],
+            "host failure must fail closed with zero standalone ASI loader attempts"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn startup_settings_route_requires_explicit_kerosene_opt_in() {
+        let _guard = TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_active_trainer(ActiveTrainer::Native);
+        let (base, roots) = temp_root("startup-explicit");
+        let id = format!("{:08X}", crate::title::ID);
+        let settings = roots.data_dir().join(&id).join("settings.ini");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let files: &[(&str, &[u8])] = &[("ViceHook.dll", b"host"), ("Kerosene.asi", b"plugin")];
+        let m = synthetic_manifest_v2(KEROSENE_ID, files, "ViceHook.dll");
+        write_package(&roots, &m, files);
+        let allow = vec![allowlist_for(&m)];
+        // Missing trainer_choice and unknown values must not auto-enable even
+        // with a verified allowlist/package in place.
+        for content in [None, Some("trainer_choice = unknown\n"), Some("trainer_choice = native\n")] {
+            if let Some(content) = content {
+                fs::write(settings.parent().unwrap().join("menu_style.ini"), content).unwrap();
+            } else {
+                let _ = fs::remove_file(settings.parent().unwrap().join("menu_style.ini"));
+            }
+            let reads = Rc::new(RefCell::new(Vec::new()));
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let recoveries = Rc::new(RefCell::new(Vec::new()));
+            let mut io = RecordingIo { inner: FsIo, reads: reads.clone() };
+            let mut loader = RecordingLoader { calls: calls.clone(), fail: false };
+            let mut recovery = RecordingRecovery { calls: recoveries.clone() };
+            let (out, runtime) =
+                apply_startup_settings_with(&settings, BUILD, &allow, false, &mut io, &mut loader, &mut recovery).expect("isolated root resolves");
+            assert!(matches!(out, GateOutcome::NotRequested { preference: TrainerPreference::Native }), "{content:?}: {out:?}");
+            assert_eq!(runtime.active, ActiveTrainer::Native);
+            assert!(reads.borrow().is_empty() && calls.borrow().is_empty() && recoveries.borrow().is_empty());
+        }
+        set_active_trainer(ActiveTrainer::Native);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn startup_settings_route_loads_once_and_panels_never_reload_or_reset_it() {
+        let _guard = TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_active_trainer(ActiveTrainer::Native);
+        let (base, roots) = temp_root("startup-managed");
+        let id = format!("{:08X}", crate::title::ID);
+        let settings = roots.data_dir().join(&id).join("settings.ini");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        fs::write(settings.parent().unwrap().join("menu_style.ini"), "trainer_choice = kerosene\n").unwrap();
+        let files: &[(&str, &[u8])] = &[("ViceHook.dll", b"host"), ("Kerosene.asi", b"plugin"), ("Kerosene/settings.ini", b"data")];
+        let m = synthetic_manifest_v2(KEROSENE_ID, files, "ViceHook.dll");
+        write_package(&roots, &m, files);
+        let allow = vec![allowlist_for(&m)];
+
+        let reads = Rc::new(RefCell::new(Vec::new()));
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let recoveries = Rc::new(RefCell::new(Vec::new()));
+        let mut io = RecordingIo { inner: FsIo, reads: reads.clone() };
+        let mut loader = RecordingLoader { calls: calls.clone(), fail: false };
+        let mut recovery = RecordingRecovery { calls: recoveries.clone() };
+        let (out, runtime) =
+            apply_startup_settings_with(&settings, BUILD, &allow, false, &mut io, &mut loader, &mut recovery).expect("isolated root resolves");
+        assert!(matches!(out, GateOutcome::Loaded { .. }), "{out:?}");
+        assert_eq!(runtime.active, ActiveTrainer::Kerosene);
+        assert_eq!(active_trainer(), ActiveTrainer::Kerosene);
+        let host = plugin_dir(&roots, KEROSENE_ID).unwrap().join("ViceHook.dll");
+        assert_eq!(*calls.borrow(), vec![host.clone()], "startup route loads host once and delegates ASI");
+        assert_eq!(recoveries.borrow().len(), 1);
+        assert!(reads.borrow().iter().all(|p| p.starts_with(optional_root(&roots))));
+        let reads_after_startup = reads.borrow().len();
+        let store_after_startup = snapshot_tree(&optional_root(&roots));
+
+        // The late panel preference path only reads menu_style.ini: it must not
+        // call the gate/recovery/loader again, read the optional store, or reset
+        // the startup-loaded active trainer.
+        apply_panel_preferences(&settings);
+        assert_eq!(*calls.borrow(), vec![host]);
+        assert_eq!(reads.borrow().len(), reads_after_startup, "panel path performed plugin-store reads");
+        assert_eq!(recoveries.borrow().len(), 1, "panel path ran store recovery again");
+        assert_eq!(snapshot_tree(&optional_root(&roots)), store_after_startup, "panel path mutated the store");
+        assert_eq!(active_trainer(), ActiveTrainer::Kerosene);
+
+        // Explicit DARNER_NO_MODS opt-out wins before any optional-store read,
+        // recovery call or loader call, even with a verified allowlist/package.
+        let no_reads = Rc::new(RefCell::new(Vec::new()));
+        let no_calls = Rc::new(RefCell::new(Vec::new()));
+        let no_recoveries = Rc::new(RefCell::new(Vec::new()));
+        let mut io = RecordingIo { inner: FsIo, reads: no_reads.clone() };
+        let mut loader = RecordingLoader { calls: no_calls.clone(), fail: false };
+        let mut recovery = RecordingRecovery { calls: no_recoveries.clone() };
+        let (out, runtime) =
+            apply_startup_settings_with(&settings, BUILD, &allow, true, &mut io, &mut loader, &mut recovery).expect("isolated root resolves");
+        assert!(matches!(out, GateOutcome::Disabled { .. }), "{out:?}");
+        assert_eq!(runtime.active, ActiveTrainer::Native);
+        assert!(no_reads.borrow().is_empty() && no_calls.borrow().is_empty() && no_recoveries.borrow().is_empty());
+
         set_active_trainer(ActiveTrainer::Native);
         let _ = fs::remove_dir_all(&base);
     }

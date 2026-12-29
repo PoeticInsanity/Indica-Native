@@ -352,7 +352,7 @@ and for the RTX 20 and 30 `mods.rs`, which loads the other maker's file only whe
 | Row | Setting key | Native program |
 | --- | --- | --- |
 | WHAT LIMITS FPS (F2) | menu `what_limits_fps` | works (`rows::set`, at once): `DARNER_WHAT_LIMITS_FPS`, F2, `panels/limits.rs` |
-| FPS AT THE TOP (F4) | menu `fps_line` | works |
+| FPS AT THE TOP | menu `fps_line` | works as the start-up FPS-line setting; **F4** is reserved for an active verified Kerosene trainer and has no native FPS-line toggle/fallback |
 | FPS AND STATS POSITION | menu `panel_corner` | works for the F9 panel (`panel_side`, two corners); nat-f3 for F3 |
 | Start-up advice | menu `advisor` | works (`rows::set`, next start): `DARNER_ADVISOR=0` for none. Memory below its rated speed, and the driver's small room for shaders |
 

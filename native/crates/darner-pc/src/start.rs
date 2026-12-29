@@ -178,8 +178,11 @@ fn set_up() -> Result<Option<usize>, String> {
     if !system::program::shows_the_original(&own.info) {
         tracing::warn!("mods: the program shows its own size or sections, not the original's: mods that look for those do nothing");
     }
-    // Automatic mods/plugin loading is disabled in N2 (root-local mods are
-    // N6-gated). No loader runs before the game starts.
+    // Selective approved-mod startup route (the upstream mods::load_mods
+    // slot): only a verified, explicitly opted-in managed package can load
+    // here, before the program copy and before input ownership detection.
+    // Automatic legacy folder/proxy scanning remains disabled.
+    let _ = crate::optional_mods::apply_startup_settings(&at.data.join("settings.ini"));
     let image = darner_loader::own_program(own.info, at.game.join(title::PROGRAM)).map_err(said)?;
     let base = image.base();
     // SAFETY: the program of this build, and nothing of it has run.
@@ -297,5 +300,23 @@ mod tests {
         }
         assert_eq!(said(Outer(inner)), "making the folder: the disk is full");
         assert_eq!(said("plain"), "plain");
+    }
+
+    #[test]
+    fn approved_mod_startup_slot_precedes_input_detection_and_panel_loading() {
+        let source = include_str!("start.rs");
+        let slot = source.find("crate::optional_mods::apply_startup_settings(").expect("startup mod slot");
+        let own_program = source.find("darner_loader::own_program(").expect("program copy");
+        let detect = source.find("darner_input::mods_are_in(base)").expect("input detection");
+        let panels = source.find("panels::load(").expect("panel preferences");
+        let input = source.find("darner_input::install(base, host)").expect("input install");
+        assert!(
+            slot < own_program && own_program < detect && detect < panels && panels < input,
+            "startup mod slot ({slot}) must run before program copy ({own_program}), mods_are_in ({detect}), panel prefs ({panels}) and input install ({input})"
+        );
+        let panel_source = include_str!("panels/mod.rs");
+        assert!(panel_source.contains("apply_panel_preferences"));
+        assert!(!panel_source.contains("apply_production_preference"), "late panel path must not load or reapply the route");
+        assert!(!panel_source.contains("apply_startup_settings"), "startup route belongs only in start.rs");
     }
 }
