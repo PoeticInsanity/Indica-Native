@@ -29,8 +29,9 @@ pub enum Done {
 static SHARED: OnceLock<PathBuf> = OnceLock::new();
 
 /// At the start, once nobody else plays: settles who does, puts a save in place that waits for it, and says where the profile's `saves` and `storage`
-/// are. `data`: the player's folder, `game`: the one with the game's files.
-pub(crate) fn begins(data: &Path, game: &Path) -> PathBuf {
+/// are. `data`: the player's folder, `game`: the one with the game's files. Fails closed on a
+/// critical save-recovery guard or journal failure before applying any pending import.
+pub(crate) fn begins(data: &Path, game: &Path) -> Result<PathBuf, String> {
     let _ = SHARED.set(data.to_owned());
     let mut all = profiles::load(data);
     let listed = all.len();
@@ -46,13 +47,19 @@ pub(crate) fn begins(data: &Path, game: &Path) -> PathBuf {
         tracing::info!("profile {} of {} plays ({}), with its saves in {}", plays.id, listed, plays.name, own.display());
     }
     profiles::set_active(data, plays);
-    if let Err(error) = save_recovery::session_start(data, &own) {
-        tracing::warn!("save recovery: session start backup/guard could not start: {error}");
+    match save_recovery::session_start(data, &own) {
+        save_recovery::SessionStart::Ready(_) => {}
+        save_recovery::SessionStart::SnapshotWarning(error) => {
+            tracing::warn!("save recovery: guard active; optional pre-launch snapshot skipped: {error}");
+        }
+        save_recovery::SessionStart::Critical(error) => {
+            return Err(format!("save recovery refused to start: {error}"));
+        }
     }
     if let Some(said) = save_share::start(&own, game) {
         tracing::info!("{said}");
     }
-    own
+    Ok(own)
 }
 
 // ---- Profiles ----------------------------------------------------------------------------------------------------------------------------

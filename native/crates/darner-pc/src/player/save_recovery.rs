@@ -897,6 +897,9 @@ pub fn create_backup(data_dir: &Path, backups_dir: &Path, kind: BackupKind) -> R
         Ok(meta) if is_symlink(&meta) || !meta.is_dir() => return Err(RecoveryError::Corrupt(format!("{} is not a data folder", data_dir.display()))),
         Ok(_) => {}
     }
+    if fs::symlink_metadata(journal_path(data_dir)).is_ok() {
+        return Err(RecoveryError::JournalInvalid("an unresolved save-recovery journal is present; recover or repair it before backing up".into()));
+    }
     match fs::symlink_metadata(backups_dir) {
         Ok(meta) if is_symlink(&meta) || !meta.is_dir() => return Err(RecoveryError::Corrupt(format!("{} is not a backup directory", backups_dir.display()))),
         _ => {}
@@ -1068,40 +1071,39 @@ impl ActiveMarker {
         for dir in dirs {
             let state = state_dir(&dir);
             let marker = state.join(ACTIVE);
-            match fs::symlink_metadata(&marker) {
-                Ok(meta) => {
-                    if meta.is_file() && !is_symlink(&meta) {
-                        match read_marker_pid(&marker) {
-                            Some(pid) if !process_alive(pid) => {
-                                let _ = fs::remove_file(&marker);
-                            }
-                            _ => {
-                                for (path, _) in &markers {
-                                    let _ = fs::remove_file(path);
+            let acquired = (|| -> Result<()> {
+                match fs::symlink_metadata(&marker) {
+                    Ok(meta) => {
+                        if meta.is_file() && !is_symlink(&meta) {
+                            match read_marker_pid(&marker) {
+                                Some(pid) if !process_alive(pid) => {
+                                    fs::remove_file(&marker)?;
                                 }
-                                return Err(RecoveryError::SessionActive);
+                                _ => return Err(RecoveryError::SessionActive),
                             }
+                        } else {
+                            return Err(RecoveryError::SessionActive);
                         }
-                    } else {
-                        for (path, _) in &markers {
-                            let _ = fs::remove_file(path);
-                        }
-                        return Err(RecoveryError::SessionActive);
                     }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    for (path, _) in &markers {
-                        let _ = fs::remove_file(path);
-                    }
+                fs::create_dir_all(&state)?;
+                let text = format!("pid={}\ntoken={token}\n", std::process::id());
+                let mut file = OpenOptions::new().write(true).create_new(true).open(&marker)?;
+                if let Err(error) = file.write_all(text.as_bytes()).and_then(|()| file.sync_all()) {
+                    drop(file);
+                    let _ = fs::remove_file(&marker);
                     return Err(error.into());
                 }
+                Ok(())
+            })();
+            if let Err(error) = acquired {
+                for (path, _) in &markers {
+                    let _ = fs::remove_file(path);
+                }
+                return Err(error);
             }
-            fs::create_dir_all(&state)?;
-            let text = format!("pid={}\ntoken={token}\n", std::process::id());
-            let mut file = OpenOptions::new().write(true).create_new(true).open(&marker)?;
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
             markers.push((marker, token.clone()));
         }
         Ok(Self { markers })
@@ -1288,9 +1290,9 @@ fn rollback_apply(data_dir: &Path, apply_dir: &Path, journal: &Journal) -> Resul
     Ok(())
 }
 
-/// Recover an interrupted restore at the next start: roll back an `applying` journal, commit
-/// cleanup of an `applied` journal, and remove stale apply/staging directories.
-pub fn recover_interrupted(data_dir: &Path, backups_dir: &Path) -> Result<RecoveryOutcome> {
+/// Journal / stale apply-dir recovery only. Kept separate from optional backup-staging cleanup
+/// so a pre-launch backup-store problem cannot mask unresolved journal recovery.
+fn recover_journal(data_dir: &Path) -> Result<RecoveryOutcome> {
     let state = state_dir(data_dir);
     let some_journal = read_journal(data_dir)?;
     let mut outcome = RecoveryOutcome::Clean;
@@ -1335,8 +1337,19 @@ pub fn recover_interrupted(data_dir: &Path, backups_dir: &Path) -> Result<Recove
                 }
             }
         }
-        let _ = fs::remove_file(state.join("journal.tmp"));
+        match fs::remove_file(state.join("journal.tmp")) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
     }
+    Ok(outcome)
+}
+
+/// Recover an interrupted restore at the next start: roll back an `applying` journal, commit
+/// cleanup of an `applied` journal, remove stale apply/staging directories.
+pub fn recover_interrupted(data_dir: &Path, backups_dir: &Path) -> Result<RecoveryOutcome> {
+    let outcome = recover_journal(data_dir)?;
     cleanup_stale_staging(backups_dir)?;
     Ok(outcome)
 }
@@ -1546,28 +1559,59 @@ struct Session {
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
+/// Outcome of [`session_start`]: a critical guard/journal failure must stop startup; an optional
+/// snapshot warning keeps the acquired guard/session active and lets startup continue.
+#[derive(Debug)]
+pub(crate) enum SessionStart {
+    Ready(Option<BackupInfo>),
+    SnapshotWarning(RecoveryError),
+    Critical(RecoveryError),
+}
+
 /// Called at pre-launch after profile selection and before the title runs: acquire the active
-/// guard, recover any interrupted restore, clean stale staging and write the pre-launch automatic
-/// backup when there is save data. The guard is kept for the session even if the backup fails, so
-/// restores remain refused while the title runs; errors are returned to the caller.
-pub(crate) fn session_start(shared_data: &Path, profile_data: &Path) -> Result<Option<BackupInfo>> {
-    let guard = ActiveMarker::acquire(shared_data, profile_data)?;
+/// guard, critically recover any interrupted restore/journal, then optionally clean backup staging
+/// and write the pre-launch automatic backup. Critical failures store no session and release only
+/// the marker acquired by this call (never an existing marker or unresolved journal/apply state);
+/// optional snapshot failures store the session with the guard held so restores remain refused
+/// while the title runs and post-exit backup is skipped cleanly.
+pub(crate) fn session_start(shared_data: &Path, profile_data: &Path) -> SessionStart {
+    let guard = match ActiveMarker::acquire(shared_data, profile_data) {
+        Ok(guard) => guard,
+        Err(error) => return SessionStart::Critical(error),
+    };
+    {
+        let slot = SESSION.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.is_some() {
+            drop(slot);
+            drop(guard);
+            return SessionStart::Critical(RecoveryError::Corrupt("a save-recovery session is already active".into()));
+        }
+    }
+    if let Err(error) = recover_journal(profile_data) {
+        // No session starts. Release only this call's marker; unresolved journal/apply state is
+        // preserved and keeps future starts/restores fail-closed until repaired.
+        drop(guard);
+        return SessionStart::Critical(error);
+    }
     let backups_dir = profile_data.join(BACKUP_DIR);
     let mut baseline = Vec::new();
-    let mut allow_post = false;
-    let result = (|| -> Result<Option<BackupInfo>> {
-        let _ = recover_interrupted(profile_data, &backups_dir)?;
+    let optional = (|| -> Result<Option<BackupInfo>> {
         cleanup_stale_staging(&backups_dir)?;
         baseline = scan_snapshot(profile_data)?;
-        allow_post = true;
         if baseline.is_empty() {
             return Ok(None);
         }
         Ok(Some(create_backup(profile_data, &backups_dir, BackupKind::Auto)?))
     })();
+    let (result, allow_post) = match optional {
+        Ok(backup) => (SessionStart::Ready(backup), true),
+        Err(error) => (SessionStart::SnapshotWarning(error), false),
+    };
     let mut slot = SESSION.lock().unwrap_or_else(|error| error.into_inner());
     if slot.is_some() {
-        return Err(RecoveryError::Corrupt("a save-recovery session is already active".into()));
+        drop(slot);
+        drop(guard);
+        return SessionStart::Critical(RecoveryError::Corrupt("a save-recovery session is already active".into()));
     }
     *slot = Some(Session { guard, profile_data: profile_data.to_path_buf(), backups_dir, baseline, allow_post });
     result
@@ -1638,6 +1682,32 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    static SESSION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct RootEnv {
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl RootEnv {
+        fn set(path: &Path) -> Self {
+            let previous = std::env::var_os("INDICA_ROOT");
+            // SAFETY: tests using INDICA_ROOT are serialized by SESSION_TEST_LOCK.
+            unsafe { std::env::set_var("INDICA_ROOT", path) };
+            Self { previous }
+        }
+    }
+
+    impl Drop for RootEnv {
+        fn drop(&mut self) {
+            // SAFETY: as above; tests are still serialized while this guard drops.
+            unsafe {
+                match &self.previous {
+                    Some(value) => std::env::set_var("INDICA_ROOT", value),
+                    None => std::env::remove_var("INDICA_ROOT"),
+                }
+            }
+        }
+    }
 
     struct Temp {
         root: PathBuf,
@@ -1973,9 +2043,13 @@ mod tests {
 
     #[test]
     fn session_start_and_end_wire_boundaries_and_release_guard() {
+        let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let t = Temp::new("session");
         put(&t.path(&slot_text("0")), b"one");
-        let first = session_start(&t.data, &t.data).unwrap().expect("pre-launch backup");
+        let first = match session_start(&t.data, &t.data) {
+            SessionStart::Ready(Some(info)) => info,
+            other => panic!("expected ready pre-launch backup, got {other:?}"),
+        };
         assert_eq!(first.kind, BackupKind::Auto);
         let backups_dir = t.data.join(BACKUP_DIR);
         assert!(active_marker(&t.data).exists());
@@ -1988,26 +2062,226 @@ mod tests {
         assert_eq!(backups(&backups_dir).unwrap().iter().filter(|b| b.kind == BackupKind::Auto).count(), 2);
 
         // No change: clean end writes no duplicate; abnormal end writes none and still releases guard.
-        assert!(session_start(&t.data, &t.data).unwrap().is_some());
+        assert!(matches!(session_start(&t.data, &t.data), SessionStart::Ready(Some(_))));
         assert!(session_end(true).unwrap().unwrap().is_none());
         assert!(!active_marker(&t.data).exists());
         assert_eq!(backups(&backups_dir).unwrap().iter().filter(|b| b.kind == BackupKind::Auto).count(), 3);
-        assert!(session_start(&t.data, &t.data).unwrap().is_some());
+        assert!(matches!(session_start(&t.data, &t.data), SessionStart::Ready(Some(_))));
         put(&t.path(&slot_text("0")), b"three");
         assert!(session_end(false).unwrap().unwrap().is_none());
         assert!(!active_marker(&t.data).exists());
         // Pre-launch backups happened on both later starts, the abnormal end added none.
         assert_eq!(backups(&backups_dir).unwrap().iter().filter(|b| b.kind == BackupKind::Auto).count(), 4);
 
-        // A backup failure at pre-launch keeps the active guard until the session ends.
+        // An optional pre-launch backup failure is a snapshot warning, not a critical refusal:
+        // the guard stays active until the session ends and post-exit backup is skipped cleanly.
         let bad = Temp::new("session-failure");
         put(&bad.path(&slot_text("0")), b"progress");
         fs::create_dir_all(bad.data.join(BACKUP_DIR).join("partial")).unwrap();
-        assert!(session_start(&bad.data, &bad.data).is_err());
-        assert!(active_marker(&bad.data).exists(), "guard stays active after a pre-launch backup error");
+        let bad_start = session_start(&bad.data, &bad.data);
+        assert!(matches!(bad_start, SessionStart::SnapshotWarning(_)), "{bad_start:?}");
+        assert!(active_marker(&bad.data).exists(), "guard stays active after a pre-launch backup warning");
         assert!(matches!(restore_snapshot(&bad.data, &bad.data.join(BACKUP_DIR), "manual-not-there"), Err(RecoveryError::SessionActive)));
         assert!(session_end(false).unwrap().unwrap().is_none());
         assert!(!active_marker(&bad.data).exists());
+    }
+
+    #[test]
+    fn player_begins_refuses_live_and_malformed_markers_without_applying_pending_import() {
+        let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let env_root = Temp::new("begins-env-markers");
+        let _env = RootEnv::set(&env_root.root.join("isolated-root"));
+        let game = env_root.root.join("game");
+        for (name, marker) in [
+            ("live", format!("pid={}\ntoken=live\n", std::process::id()).into_bytes()),
+            ("malformed", b"not a marker".to_vec()),
+        ] {
+            let t = Temp::new(&format!("begins-marker-{name}"));
+            put(&t.path(&slot_text("0")), b"live progress");
+            put(&t.path("import-pending/saves/pending-slot"), b"pending import sentinel");
+            fs::create_dir_all(state_dir(&t.data)).unwrap();
+            fs::write(active_marker(&t.data), &marker).unwrap();
+
+            let error = crate::player::begins(&t.data, &game).expect_err("marker must refuse start");
+            assert!(error.contains("save recovery refused to start"), "{error}");
+            assert_eq!(fs::read(active_marker(&t.data)).unwrap(), marker, "existing marker preserved");
+            assert_eq!(read(&t.path(&slot_text("0"))), b"live progress");
+            assert_eq!(read(&t.path("import-pending/saves/pending-slot")), b"pending import sentinel", "pending import untouched on critical refusal");
+            assert!(session_end(false).is_none(), "no partial session stored on marker refusal");
+
+            // Repair the marker and pending import; the next start must be clean (no guard/session leak).
+            fs::remove_file(active_marker(&t.data)).unwrap();
+            fs::remove_dir_all(t.path("import-pending")).unwrap();
+            let own = crate::player::begins(&t.data, &game).expect("clean start after marker repair");
+            assert_eq!(own, t.data);
+            assert!(active_marker(&t.data).exists());
+            assert!(matches!(session_end(false), Some(Ok(None))));
+            assert!(!active_marker(&t.data).exists());
+        }
+    }
+
+    #[test]
+    fn player_begins_refuses_corrupt_journal_and_preserves_unresolved_state() {
+        let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let env_root = Temp::new("begins-env-corrupt");
+        let _env = RootEnv::set(&env_root.root.join("isolated-root"));
+        let game = env_root.root.join("game");
+        let t = Temp::new("begins-corrupt-journal");
+        put(&t.path(&slot_text("0")), b"live progress");
+        put(&t.path("import-pending/saves/pending-slot"), b"pending import sentinel");
+        let state = state_dir(&t.data);
+        fs::create_dir_all(&state).unwrap();
+        let journal = state.join(JOURNAL);
+        let corrupt = b"phase=applying\nnot a valid journal\n";
+        fs::write(&journal, corrupt).unwrap();
+        let stale_apply = state.join("apply-stale-corrupt");
+        fs::create_dir_all(stale_apply.join("new/saves")).unwrap();
+        fs::write(stale_apply.join("marker"), b"apply sentinel").unwrap();
+
+        let error = crate::player::begins(&t.data, &game).expect_err("corrupt journal must refuse start");
+        assert!(error.contains("save recovery refused to start"), "{error}");
+        assert_eq!(fs::read(&journal).unwrap(), corrupt, "corrupt journal preserved");
+        assert_eq!(fs::read(stale_apply.join("marker")).unwrap(), b"apply sentinel", "apply state preserved");
+        assert_eq!(read(&t.path(&slot_text("0"))), b"live progress");
+        assert_eq!(read(&t.path("import-pending/saves/pending-slot")), b"pending import sentinel");
+        assert!(!active_marker(&t.data).exists(), "our acquired guard is released on critical recovery failure");
+        assert!(session_end(false).is_none());
+        assert!(matches!(create_backup(&t.data, &t.data.join(BACKUP_DIR), BackupKind::Manual), Err(RecoveryError::JournalInvalid(_))), "no backup while unresolved journal exists");
+
+        // A retry with the unresolved journal still fails closed and preserves it.
+        assert!(crate::player::begins(&t.data, &game).is_err());
+        assert_eq!(fs::read(&journal).unwrap(), corrupt);
+        assert!(stale_apply.join("marker").exists());
+        assert!(!active_marker(&t.data).exists());
+
+        // Repair the corrupt journal and remove pending import: next clean start cleans stale apply.
+        fs::remove_file(&journal).unwrap();
+        fs::remove_dir_all(t.path("import-pending")).unwrap();
+        let own = crate::player::begins(&t.data, &game).expect("clean start after journal repair");
+        assert_eq!(own, t.data);
+        assert!(!stale_apply.exists(), "stale apply directory cleaned at next start");
+        assert!(active_marker(&t.data).exists());
+        assert!(matches!(session_end(false), Some(Ok(None))));
+        assert!(!active_marker(&t.data).exists());
+
+        // Unresolved partial restore: a valid applying journal whose apply directory is missing.
+        let t2 = Temp::new("begins-missing-apply");
+        put(&t2.path(&slot_text("0")), b"live progress");
+        put(&t2.path("import-pending/saves/pending-slot"), b"pending import sentinel");
+        write_journal(
+            &t2.data,
+            &Journal {
+                phase: JournalPhase::Applying,
+                token: new_id(BackupKind::Manual),
+                backup_id: "manual-0123456789abcdef".into(),
+                parts: vec![StagedPart { name: "saves".into(), had: true }],
+            },
+        )
+        .unwrap();
+        let error = crate::player::begins(&t2.data, &game).expect_err("missing apply dir must refuse start");
+        assert!(error.contains("save recovery refused to start"), "{error}");
+        assert!(journal_path(&t2.data).exists(), "journal preserved for unresolved partial restore");
+        assert_eq!(read(&t2.path(&slot_text("0"))), b"live progress");
+        assert_eq!(read(&t2.path("import-pending/saves/pending-slot")), b"pending import sentinel");
+        assert!(!active_marker(&t2.data).exists(), "no guard leak on unresolved partial restore");
+        assert!(session_end(false).is_none());
+        assert!(crate::player::begins(&t2.data, &game).is_err());
+        assert!(journal_path(&t2.data).exists());
+        fs::remove_file(journal_path(&t2.data)).unwrap();
+        fs::remove_dir_all(t2.path("import-pending")).unwrap();
+        let own = crate::player::begins(&t2.data, &game).expect("clean start after unresolved journal repair");
+        assert_eq!(own, t2.data);
+        assert!(active_marker(&t2.data).exists());
+        assert!(matches!(session_end(false), Some(Ok(None))));
+        assert!(!active_marker(&t2.data).exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn player_begins_refuses_rollback_failure_journal_and_preserves_live_save_and_pending_import() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let env_root = Temp::new("begins-env-rollback");
+        let _env = RootEnv::set(&env_root.root.join("isolated-root"));
+        let game = env_root.root.join("game");
+        let t = Temp::new("begins-rollback-failure");
+        put(&t.path(&slot_text("0")), b"live progress");
+        put(&t.path("import-pending/saves/pending-slot"), b"pending import sentinel");
+        let token = new_id(BackupKind::Manual);
+        let state = state_dir(&t.data);
+        let apply = state.join(format!("{APPLY_PREFIX}{token}"));
+        fs::create_dir_all(apply.join("previous/saves")).unwrap();
+        fs::write(apply.join("previous/saves/slot"), b"previous copy").unwrap();
+        fs::create_dir_all(apply.join("new/saves")).unwrap();
+        fs::write(apply.join("new/saves/slot"), b"snapshot copy").unwrap();
+        write_journal(
+            &t.data,
+            &Journal {
+                phase: JournalPhase::Applying,
+                token: token.clone(),
+                backup_id: "manual-0123456789abcdef".into(),
+                parts: vec![StagedPart { name: "saves".into(), had: true }],
+            },
+        )
+        .unwrap();
+        let locked_slot = t.path(&slot_text("0"));
+        // Hold the live save file without delete sharing so rollback's remove_live_part fails.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(&locked_slot).unwrap();
+
+        let error = crate::player::begins(&t.data, &game).expect_err("rollback failure must refuse start");
+        assert!(error.contains("save recovery refused to start"), "{error}");
+        assert_eq!(read(&locked_slot), b"live progress", "live save untouched on rollback failure");
+        assert_eq!(read(&t.path("import-pending/saves/pending-slot")), b"pending import sentinel");
+        assert!(journal_path(&t.data).exists(), "journal preserved");
+        assert!(apply.join("previous/saves/slot").exists() && apply.join("new/saves/slot").exists(), "apply state preserved");
+        assert!(!active_marker(&t.data).exists(), "our acquired guard is released on critical recovery failure");
+        assert!(session_end(false).is_none());
+
+        // Still unresolved and critical on retry while the rollback obstacle remains; state stays intact.
+        assert!(crate::player::begins(&t.data, &game).is_err());
+        assert!(journal_path(&t.data).exists() && apply.exists());
+        assert_eq!(read(&locked_slot), b"live progress");
+        assert!(!active_marker(&t.data).exists());
+        drop(held);
+
+        // Once the obstacle is gone, the next start recovers the rollback journal and starts cleanly.
+        fs::remove_dir_all(t.path("import-pending")).unwrap();
+        let own = crate::player::begins(&t.data, &game).expect("clean start recovering rollback journal");
+        assert_eq!(own, t.data);
+        assert!(!journal_path(&t.data).exists() && !apply.exists(), "rollback journal/apply consumed by next start recovery");
+        assert_eq!(read(&t.path("saves/slot")), b"previous copy", "rollback restored previous save state");
+        assert!(active_marker(&t.data).exists());
+        assert!(matches!(session_end(false), Some(Ok(None))));
+        assert!(!active_marker(&t.data).exists());
+    }
+
+    #[test]
+    fn optional_prelaunch_snapshot_failure_is_nonfatal_and_guard_releases_on_session_end() {
+        let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let env_root = Temp::new("begins-env-optional");
+        let _env = RootEnv::set(&env_root.root.join("isolated-root"));
+        let game = env_root.root.join("game");
+        let t = Temp::new("begins-optional-failure");
+        put(&t.path(&slot_text("0")), b"progress");
+        let backups_path = t.data.join(BACKUP_DIR);
+        fs::write(&backups_path, b"blocked by a file").unwrap();
+        assert!(backups_path.is_file());
+
+        let own = crate::player::begins(&t.data, &game).expect("optional pre-launch backup failure is non-fatal");
+        assert_eq!(own, t.data);
+        assert!(active_marker(&t.data).exists(), "guard remains active after snapshot warning");
+        assert_eq!(read(&t.path(&slot_text("0"))), b"progress");
+        assert_eq!(fs::read(&backups_path).unwrap(), b"blocked by a file");
+        assert!(matches!(restore_snapshot(&t.data, &backups_path, "manual-x"), Err(RecoveryError::SessionActive)));
+
+        put(&t.path(&slot_text("0")), b"changed");
+        let ended = session_end(true).expect("session stored on snapshot warning");
+        assert!(matches!(ended, Ok(None)), "post-exit backup skipped cleanly: {ended:?}");
+        assert!(!active_marker(&t.data).exists(), "session_end releases guard");
+        assert_eq!(read(&t.path(&slot_text("0"))), b"changed");
+        assert_eq!(fs::read(&backups_path).unwrap(), b"blocked by a file");
     }
 
     #[test]
