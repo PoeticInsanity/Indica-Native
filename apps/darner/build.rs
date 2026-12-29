@@ -104,6 +104,13 @@ fn main() {
     if std::env::var("DARNER_PROFILE_TRAIN").as_deref() == Ok("1") {
         println!("cargo:rustc-cfg=darner_profile_train");
     }
+    println!("cargo:rustc-check-cfg=cfg(darner_private_preview)");
+    println!("cargo:rerun-if-env-changed=INDICA_PRIVATE_PREVIEW");
+    println!("cargo:rerun-if-env-changed=DARNER_PREVIEW_PAYLOAD_DIR");
+    if std::env::var("INDICA_PRIVATE_PREVIEW").as_deref() == Ok("1") {
+        println!("cargo:rustc-cfg=darner_private_preview");
+        bundle_preview_payload();
+    }
     println!("cargo:rerun-if-changed=build.rs");
     source_commit();
     bundle_d3d12();
@@ -230,4 +237,79 @@ fn bundle_native() {
     }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("bundled_native.rs");
     std::fs::write(&out, text).expect("writing bundled_native.rs");
+}
+
+
+/// Private-preview-only payload: `DARNER_PREVIEW_PAYLOAD_DIR` (required with
+/// `INDICA_PRIVATE_PREVIEW=1`) holds the exact pinned package tree (including
+/// `manifest.txt`). Every regular file is deflated with the same `pack` helper
+/// and carried in the executable; the preview installer materializes them under
+/// the existing optional-plugin store without overwriting anything.
+fn bundle_preview_payload() {
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let meta = std::fs::symlink_metadata(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            if meta.file_type().is_symlink() || is_reparse(&meta) {
+                panic!("preview payload contains a reparse point: {}", path.display());
+            }
+            if meta.is_dir() {
+                println!("cargo:rerun-if-changed={}", path.display());
+                walk(&path, base, out);
+            } else if meta.is_file() {
+                let rel = path.strip_prefix(base).unwrap().components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+                if rel.is_empty() || rel.contains('\\') || rel.contains(':') {
+                    panic!("preview payload has an unsafe relative path: {}", path.display());
+                }
+                println!("cargo:rerun-if-changed={}", path.display());
+                out.push((rel, path));
+            } else {
+                panic!("preview payload entry is not a regular file or directory: {}", path.display());
+            }
+        }
+    }
+    let dir = PathBuf::from(
+        std::env::var_os("DARNER_PREVIEW_PAYLOAD_DIR")
+            .filter(|value| !value.is_empty())
+            .expect("DARNER_PREVIEW_PAYLOAD_DIR is required with INDICA_PRIVATE_PREVIEW=1"),
+    );
+    let dir = dir.canonicalize().unwrap_or_else(|e| panic!("DARNER_PREVIEW_PAYLOAD_DIR {}: {e}", dir.display()));
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut files = Vec::new();
+    walk(&dir, &dir, &mut files);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    if files.is_empty() {
+        panic!("DARNER_PREVIEW_PAYLOAD_DIR has no files: {}", dir.display());
+    }
+    let mut text = String::from("pub(super) const PARTS: &[Part] = &[\n");
+    for (index, (rel, path)) in files.iter().enumerate() {
+        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let hash = blake3::hash(&bytes).to_hex();
+        let packed = pack(path, &format!("preview-{index}.z"));
+        text.push_str(&format!(
+            "    Part {{ name: {:?}, hash: {:?}, packed: include_bytes!({:?}) }},\n",
+            rel,
+            hash.as_str(),
+            packed.to_string_lossy()
+        ));
+    }
+    text.push_str("];\n");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("bundled_preview.rs");
+    std::fs::write(&out, text).expect("writing bundled_preview.rs");
+}
+
+fn is_reparse(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }

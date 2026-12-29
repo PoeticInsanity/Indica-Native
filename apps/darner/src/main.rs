@@ -25,6 +25,8 @@ mod pipeline_list;
 mod pipeline_list_format;
 #[cfg(windows)]
 mod preload_draw;
+#[cfg(all(darner_private_preview, windows))]
+mod preview_mods;
 mod preload_ui;
 mod profile_pick;
 mod sdk_offer;

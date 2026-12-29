@@ -158,9 +158,23 @@ impl AllowlistEntry {
     }
 }
 
+#[cfg(indica_private_preview)]
+include!(concat!(env!("OUT_DIR"), "/preview_allowlist.rs"));
+
 /// Production allowlist: Kerosene stays unverified/unavailable offline.
+/// A private-preview build compiled with `INDICA_PRIVATE_PREVIEW=1` carries
+/// the compile-time test-pin entry generated from the embedded package
+/// manifest; public builds never set that marker and keep the unverified
+/// fail-closed entry unchanged.
 pub fn production_allowlist() -> Vec<AllowlistEntry> {
-    vec![AllowlistEntry::unverified(KEROSENE_ID, KEROSENE_VERSION)]
+    #[cfg(indica_private_preview)]
+    {
+        private_preview_allowlist()
+    }
+    #[cfg(not(indica_private_preview))]
+    {
+        vec![AllowlistEntry::unverified(KEROSENE_ID, KEROSENE_VERSION)]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -423,6 +437,7 @@ pub fn trainer_preference_from_settings_file(settings: &Path) -> TrainerPreferen
 /// Startup opt-in is explicit: only a persisted `trainer_choice = kerosene`
 /// enables the approved Kerosene load. Missing, unknown or any other value
 /// defaults to Native (Off stays Off), so no plugin auto-enables.
+#[cfg(not(indica_private_preview))]
 fn explicit_startup_preference_from_settings_file(settings: &Path) -> TrainerPreference {
     match menu_style_text(settings)
         .and_then(|text| menu_style_value(&text, "trainer_choice"))
@@ -432,6 +447,24 @@ fn explicit_startup_preference_from_settings_file(settings: &Path) -> TrainerPre
         Some("kerosene") => TrainerPreference::Kerosene,
         Some("off") => TrainerPreference::Off,
         _ => TrainerPreference::Native,
+    }
+}
+
+/// Private-preview startup default: the embedded pinned test package loads
+/// when no explicit choice exists (or it is Kerosene/unknown); explicit Off
+/// and Native remain exact choices and `DARNER_NO_MODS` is checked first by
+/// the gate. Public builds never compile this variant.
+#[cfg(indica_private_preview)]
+fn explicit_startup_preference_from_settings_file(settings: &Path) -> TrainerPreference {
+    match menu_style_text(settings)
+        .and_then(|text| menu_style_value(&text, "trainer_choice"))
+        .map(|value| value.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("off") => TrainerPreference::Off,
+        Some("native") => TrainerPreference::Native,
+        Some("kerosene") | None => TrainerPreference::Kerosene,
+        Some(_) => TrainerPreference::Kerosene,
     }
 }
 
@@ -4278,5 +4311,196 @@ mod tests {
         assert!(err.contains("not live-verified"), "{err}");
         assert_untouched("production nested install");
         let _ = fs::remove_dir_all(&base);
+    }
+}
+
+
+#[cfg(all(test, indica_private_preview))]
+mod private_preview_tests {
+    use super::*;
+
+    #[test]
+    fn private_preview_allowlist_is_verified_and_selects_host_and_adjacent_asis() {
+        let allowlist = production_allowlist();
+        assert_eq!(allowlist.len(), 1);
+        let entry = &allowlist[0];
+        assert!(entry.verified);
+        assert_eq!(entry.id, KEROSENE_ID);
+        assert_eq!(entry.version, KEROSENE_VERSION);
+        assert_eq!(entry.guest_build, crate::title::BUILD);
+        assert_eq!(entry.entry, "live/Kerosene.asi");
+        assert!(validate_allowlist_entry(entry).is_ok());
+        assert!(matches!(production_gate_for(KEROSENE_ID, crate::title::BUILD, &allowlist), KeroseneGate::Verified { .. }));
+        assert!(!matches!(production_gate_for(KEROSENE_ID, "0000000000000000", &allowlist), KeroseneGate::Verified { .. }));
+        assert!(matches!(
+            production_gate_with_opt_out(KEROSENE_ID, crate::title::BUILD, &allowlist, true),
+            KeroseneGate::Unavailable { .. }
+        ));
+        validate_managed_load_shape(&entry.entry, &entry.files).unwrap();
+        let selected: Vec<&str> = managed_loadable_pins(&entry.entry, &entry.files).into_iter().map(|pin| pin.name.as_str()).collect();
+        assert_eq!(selected, vec!["live/FairRaces.asi", "live/Kerosene.asi", "live/ViceHook.dll", "live/vi_radio.asi"]);
+        assert_eq!(entry.files.len(), 261);
+        for pin in &entry.files {
+            assert!(!pin.name.to_ascii_lowercase().contains("vicehookkelvaroq"), "obsolete Coroq adapter must not be pinned");
+            assert!(!pin.name.to_ascii_lowercase().contains("motels"), "Motels must not be pinned");
+            assert!(!pin.name.to_ascii_lowercase().contains("homestead"), "Homestead must not be pinned");
+            assert!(!pin.name.to_ascii_lowercase().contains("truekeys"), "no duplicate TrueKeys payload");
+            assert!(safe_relative_path(&pin.name), "unsafe pin {}", pin.name);
+        }
+    }
+
+    #[test]
+    fn private_preview_default_enabled_except_explicit_opt_outs() {
+        let base = std::env::temp_dir().join(format!("indica-preview-pref-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let settings = base.join("settings.ini");
+        assert_eq!(explicit_startup_preference_from_settings_file(&settings), TrainerPreference::Kerosene);
+        for (text, want) in [
+            ("trainer_choice = off\n", TrainerPreference::Off),
+            ("trainer_choice = native\n", TrainerPreference::Native),
+            ("trainer_choice = kerosene\n", TrainerPreference::Kerosene),
+            ("trainer_choice = unknown\n", TrainerPreference::Kerosene),
+            ("other = 1\n", TrainerPreference::Kerosene),
+        ] {
+            std::fs::write(base.join("menu_style.ini"), text).unwrap();
+            assert_eq!(explicit_startup_preference_from_settings_file(&settings), want, "{text:?}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    use std::io;
+
+    struct RecordingIo {
+        reads: usize,
+    }
+
+    impl PluginIo for RecordingIo {
+        fn read_limited(&mut self, _path: &Path, _max: u64) -> io::Result<Vec<u8>> {
+            self.reads += 1;
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "read blocked in zero-read assertion"))
+        }
+        fn is_file(&self, _path: &Path) -> bool {
+            false
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingLoader {
+        requests: Vec<PluginLoadRequest>,
+    }
+
+    impl PluginLoader for RecordingLoader {
+        fn load(&mut self, request: &PluginLoadRequest) -> Result<(), String> {
+            self.requests.push(request.clone());
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingRecovery {
+        calls: usize,
+    }
+
+    impl StartupRecovery for RecordingRecovery {
+        fn recover(&mut self, _roots: &Roots) -> Result<String, String> {
+            self.calls += 1;
+            Ok("ok".to_owned())
+        }
+    }
+
+    fn copy_tree(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let from = entry.path();
+            let to = dst.join(&name);
+            let meta = std::fs::symlink_metadata(&from).unwrap();
+            assert!(!metadata_is_reparse(&meta), "unexpected reparse point in test payload");
+            if meta.is_dir() {
+                copy_tree(&from, &to);
+            } else {
+                std::fs::copy(&from, &to).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires INDICA_PRIVATE_PREVIEW_TEST_PACKAGE pointing at the staged preview package"]
+    fn private_preview_real_payload_reaches_startup_route_and_fails_closed_on_tamper() {
+        let src = PathBuf::from(
+            std::env::var_os("INDICA_PRIVATE_PREVIEW_TEST_PACKAGE")
+                .expect("INDICA_PRIVATE_PREVIEW_TEST_PACKAGE must point at the staged package"),
+        );
+        let base = std::env::temp_dir().join(format!("indica-preview-route-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let roots = Roots::at(&base).unwrap();
+        let pkg = roots.mods_dir().join("optional").join("kerosene");
+        copy_tree(&src, &pkg);
+        let settings = roots.data_dir().join(format!("{:08X}", crate::title::ID)).join("settings.ini");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, b"").unwrap();
+
+        // Default preview startup (no menu_style): existing selective route loads
+        // only the verified ViceHook host; the three adjacent ASIs are delegated.
+        let mut io = FsIo;
+        let mut loader = RecordingLoader::default();
+        let mut recovery = RecordingRecovery::default();
+        let (out, runtime) =
+            apply_startup_settings_with(&settings, crate::title::BUILD, &production_allowlist(), false, &mut io, &mut loader, &mut recovery)
+                .unwrap();
+        assert!(matches!(out, GateOutcome::Loaded { .. }), "{out:?}");
+        assert_eq!(runtime.active, ActiveTrainer::Kerosene);
+        assert_eq!(loader.requests.len(), 1, "only the host may reach the library loader directly");
+        assert_eq!(loader.requests[0].file_name, "ViceHook.dll");
+        assert_eq!(recovery.calls, 1);
+
+        // Explicit Off and Native keep zero store reads, zero recovery and zero loader calls.
+        for (choice, expected) in [("off", ActiveTrainer::Off), ("native", ActiveTrainer::Native)] {
+            std::fs::write(settings.with_file_name("menu_style.ini"), format!("trainer_choice = {choice}\n")).unwrap();
+            let mut io = RecordingIo { reads: 0 };
+            let mut loader = RecordingLoader::default();
+            let mut recovery = RecordingRecovery::default();
+            let (out, runtime) =
+                apply_startup_settings_with(&settings, crate::title::BUILD, &production_allowlist(), false, &mut io, &mut loader, &mut recovery)
+                    .unwrap();
+            assert!(matches!(out, GateOutcome::NotRequested { .. }), "{choice}: {out:?}");
+            assert_eq!(runtime.active, expected);
+            assert_eq!(io.reads, 0);
+            assert_eq!(recovery.calls, 0);
+            assert!(loader.requests.is_empty());
+        }
+
+        // DARNER_NO_MODS wins before any store read/recovery/load.
+        std::fs::remove_file(settings.with_file_name("menu_style.ini")).unwrap();
+        let mut io = RecordingIo { reads: 0 };
+        let mut loader = RecordingLoader::default();
+        let mut recovery = RecordingRecovery::default();
+        let (out, runtime) =
+            apply_startup_settings_with(&settings, crate::title::BUILD, &production_allowlist(), true, &mut io, &mut loader, &mut recovery)
+                .unwrap();
+        assert!(matches!(out, GateOutcome::Disabled { .. }), "{out:?}");
+        assert_eq!(runtime.active, ActiveTrainer::Native);
+        assert_eq!(io.reads, 0);
+        assert_eq!(recovery.calls, 0);
+        assert!(loader.requests.is_empty());
+
+        // A tampered pinned file fails closed with zero loader calls.
+        let target = pkg.join("live/FairRaces.ini");
+        let mut bytes = std::fs::read(&target).unwrap();
+        bytes.push(b' ');
+        std::fs::write(&target, bytes).unwrap();
+        let mut io = FsIo;
+        let mut loader = RecordingLoader::default();
+        let mut recovery = RecordingRecovery::default();
+        let (out, runtime) =
+            apply_startup_settings_with(&settings, crate::title::BUILD, &production_allowlist(), false, &mut io, &mut loader, &mut recovery)
+                .unwrap();
+        assert!(matches!(out, GateOutcome::Unavailable { .. }), "{out:?}");
+        assert_eq!(runtime.active, ActiveTrainer::Native);
+        assert!(loader.requests.is_empty());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

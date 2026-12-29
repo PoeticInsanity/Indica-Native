@@ -252,10 +252,17 @@ fn usual() {
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(darner_profile_train)");
+    println!("cargo:rustc-check-cfg=cfg(indica_private_preview)");
     println!("cargo:rerun-if-env-changed=INDICA_PERSONAL_BUILD");
     println!("cargo:rerun-if-env-changed=DARNER_PROFILE_TRAIN");
+    println!("cargo:rerun-if-env-changed=INDICA_PRIVATE_PREVIEW");
+    println!("cargo:rerun-if-env-changed=INDICA_PRIVATE_PREVIEW_MANIFEST");
     if std::env::var("DARNER_PROFILE_TRAIN").as_deref() == Ok("1") {
         println!("cargo:rustc-cfg=darner_profile_train");
+    }
+    if std::env::var("INDICA_PRIVATE_PREVIEW").as_deref() == Ok("1") {
+        println!("cargo:rustc-cfg=indica_private_preview");
+        private_preview_allowlist();
     }
     println!("cargo:rerun-if-changed=build.rs");
     build_pictures::write();
@@ -329,4 +336,104 @@ fn main() {
     output.push_str("];\n");
     let out = std::env::var_os("OUT_DIR").unwrap();
     std::fs::write(Path::new(&out).join("locales.rs"), output).unwrap();
+}
+
+
+/// Private-preview-only compile-time allowlist generated from the exact
+/// embedded package manifest (`INDICA_PRIVATE_PREVIEW_MANIFEST`). Public builds
+/// never set `INDICA_PRIVATE_PREVIEW=1`, so their unverified production gate
+/// remains unchanged. This is a test-pin allowlist, not a live-compatibility
+/// claim; runtime verification still checks the manifest/tree/pins/hashes.
+fn private_preview_allowlist() {
+    let path = std::env::var_os("INDICA_PRIVATE_PREVIEW_MANIFEST")
+        .filter(|value| !value.is_empty())
+        .expect("INDICA_PRIVATE_PREVIEW_MANIFEST is required with INDICA_PRIVATE_PREVIEW=1");
+    let path = std::path::PathBuf::from(path);
+    println!("cargo:rerun-if-changed={}", path.display());
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut format = None;
+    let mut id = None;
+    let mut version = None;
+    let mut guest_build = None;
+    let mut proof = None;
+    let mut entry = None;
+    let mut files = Vec::new();
+    for (index, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .unwrap_or_else(|| panic!("{}:{}: expected key = value", path.display(), index + 1));
+        let (key, value) = (key.trim(), value.trim());
+        let once = |slot: &mut Option<String>, value: &str| {
+            assert!(slot.is_none() && !value.is_empty(), "{}:{}: duplicate/empty {key}", path.display(), index + 1);
+            *slot = Some(value.to_owned());
+        };
+        match key {
+            "format" => once(&mut format, value),
+            "id" => once(&mut id, value),
+            "version" => once(&mut version, value),
+            "guest_build" => once(&mut guest_build, value),
+            "proof" => once(&mut proof, value),
+            "entry" => once(&mut entry, value),
+            "file" => {
+                let parts: Vec<&str> = value.split('|').map(str::trim).collect();
+                assert!(parts.len() == 3, "{}:{}: bad file pin", path.display(), index + 1);
+                let size: u64 = parts[1]
+                    .parse()
+                    .unwrap_or_else(|_| panic!("{}:{}: bad file size", path.display(), index + 1));
+                let digest = parts[2].to_ascii_lowercase();
+                assert!(
+                    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                    "{}:{}: bad file SHA-256",
+                    path.display(),
+                    index + 1
+                );
+                files.push((parts[0].to_owned(), size, digest));
+            }
+            other => panic!("{}:{}: unknown manifest key {other}", path.display(), index + 1),
+        }
+    }
+    let format = format.expect("preview manifest format");
+    let id = id.expect("preview manifest id");
+    let version = version.expect("preview manifest version");
+    let guest_build = guest_build.expect("preview manifest guest_build");
+    let proof = proof.expect("preview manifest proof");
+    let entry = entry.expect("preview manifest entry");
+    assert_eq!(format, "indica-optional-plugin-v2", "preview manifest format");
+    assert_eq!(id, "kerosene", "preview manifest id");
+    assert_eq!(version, "0.14.1-alpha", "preview manifest version");
+    assert_eq!(
+        guest_build, "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93",
+        "preview manifest guest_build"
+    );
+    assert!(
+        proof.len() == 64 && proof.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "preview manifest proof must be lowercase 64-hex"
+    );
+    assert!(!files.is_empty(), "preview manifest has no file pins");
+    assert!(files.iter().any(|(name, _, _)| name == &entry), "preview manifest entry is not pinned");
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, _, _) in &files {
+        assert!(seen.insert(name.to_ascii_lowercase()), "duplicate preview file pin: {name}");
+    }
+    let mut output = String::from("fn private_preview_allowlist() -> Vec<AllowlistEntry> {\n    vec![AllowlistEntry::verified(\n");
+    let _ = writeln!(output, "        {:?},", id);
+    let _ = writeln!(output, "        {:?},", version);
+    let _ = writeln!(output, "        {:?},", guest_build);
+    let _ = writeln!(output, "        {:?},", proof);
+    let _ = writeln!(output, "        {:?},", entry);
+    output.push_str("        vec![\n");
+    for (name, size, sha256) in files {
+        let _ = writeln!(
+            output,
+            "            PluginFilePin {{ name: {:?}.to_owned(), size: {size}, sha256: {:?}.to_owned() }},",
+            name, sha256
+        );
+    }
+    output.push_str("        ],\n    )]\n}\n");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("preview_allowlist.rs");
+    std::fs::write(&out, output).expect("writing preview_allowlist.rs");
 }

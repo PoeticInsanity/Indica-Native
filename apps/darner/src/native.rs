@@ -140,6 +140,14 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
     if !crate::first_run::gate(game)? {
         return Ok(());
     }
+    #[cfg(darner_private_preview)]
+    {
+        let written = crate::preview_mods::install(crate::title::settings_file(game).as_deref())
+            .map_err(|why| anyhow::anyhow!("embedded private-preview optional-mod payload setup failed: {why}"))?;
+        if written > 0 {
+            println!("native         wrote {written} embedded private-preview optional-mod files");
+        }
+    }
     let card = card::ask(cvv)?;
     if let Some(why) = card::without_resizable_bar(&card, cvv) {
         println!("native         no Resizable BAR ({why}): what the processor writes goes to the card by copies, which is slower");
