@@ -596,4 +596,32 @@ mod tests {
         assert!(!folder.to_string_lossy().to_ascii_lowercase().contains("darner"));
         assert!(!folder.to_string_lossy().to_ascii_lowercase().contains("game"));
     }
+
+    #[test]
+    fn fresh_file_carries_n5_defaults_and_old_key_preferences_are_not_rewritten() {
+        for line in ["pressure_key = RAlt", "pressure_note = off", "walk_key = LAlt", "walk_scale = 0.4"] {
+            assert!(USUAL.lines().any(|l| l.trim() == line), "missing {line}");
+        }
+        assert!(!USUAL.lines().any(|l| l.trim() == "pressure_key = LAlt"), "fresh default pressure key is not LAlt");
+        assert!(!USUAL.lines().any(|l| l.trim() == "pressure_note = on"), "fresh default pressure note is off");
+        // An existing file with the old explicit pressure_key=LAlt and no walk_key stays as it is:
+        // no N5 migration rewrites user option lines; the controls config suppresses the colliding walk default.
+        let old: String = USUAL
+            .lines()
+            .filter(|line| !matches!(line.trim(), "walk_key = LAlt" | "walk_scale = 0.4"))
+            .map(|line| format!("{line}\n"))
+            .collect::<String>()
+            .replace("pressure_key = RAlt", "pressure_key = LAlt")
+            .replace("pressure_note = off", "pressure_note = on");
+        let option = |line: &str| old.lines().any(|l| l.trim() == line);
+        assert!(option("pressure_key = LAlt") && option("pressure_note = on"));
+        assert!(!option("walk_key = LAlt") && !option("walk_scale = 0.4"));
+        assert!(!option("pressure_key = RAlt") && !option("pressure_note = off"));
+        assert_eq!(boosting(&old), None);
+        assert_eq!(turning(&old), None);
+        assert_eq!(leaning(&old), None);
+        assert_eq!(answering(&old), None);
+        assert_eq!(playing(&old), None);
+        assert!(unlike(&old).is_some(), "existing preferences stay, only logged as differing from the fresh usual file");
+    }
 }

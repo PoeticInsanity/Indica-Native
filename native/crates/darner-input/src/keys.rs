@@ -443,6 +443,20 @@ mod tests {
     }
 
     #[test]
+    fn alt_keys_are_distinct_and_altgr_is_left_ctrl_plus_right_alt() {
+        let scan = |code: isize, extended: isize| code << 16 | extended << 24;
+        let lalt = key(0x12, scan(0x38, 0));
+        let ralt = key(0x12, scan(0x38, 1));
+        let lctrl = key(0x11, scan(0x1D, 0));
+        assert_eq!((lalt, ralt, lctrl), (0xA4, 0xA5, 0xA2));
+        // Left Alt and Right Alt remain separate inputs with no cross-triggering.
+        assert!(!keys(&[lalt]).has(ralt) && !keys(&[ralt]).has(lalt));
+        // AltGr's scan path is left Ctrl + right Alt; it never yields left Alt.
+        let altgr = keys(&[lctrl, ralt]);
+        assert!(altgr.has(0xA2) && altgr.has(0xA5) && !altgr.has(0xA4));
+    }
+
+    #[test]
     fn what_a_panel_was_told_does_not_reach_the_game_when_it_closes() {
         let mut kept = Kept::default();
         let (w, esc, both) = (keys(b"W"), keys(&[0x1B]), keys(&[b'W', 0x1B]));

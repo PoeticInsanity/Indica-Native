@@ -61,6 +61,7 @@ mod phone_navigation;
 mod tap_hold;
 #[cfg_attr(test, allow(dead_code))]
 mod vodka;
+mod walk;
 /// The native mouse look's call sites are redirected (camera.rs).
 #[cfg(not(test))]
 static LOOK_HOOKED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -619,6 +620,8 @@ mod game {
         log: Log,
         hashes: Vec<u32>,
         cfg: Config,
+        /// N5: action ids of the six on-foot movement actions for Left Alt walk scaling.
+        walk_ids: [Option<usize>; 6],
         cfg_stamp: Option<(u64, u64)>,
         /// truekeys-status.txt: its text, how many times the file was read, when it is next written.
         status: String,
@@ -792,8 +795,8 @@ mod game {
     const POOL_WATCH_MS: u64 = 120;
     const WM_SYSCOMMAND: u32 = 0x0112;
     const SC_KEYMENU: usize = 0xF100;
-    /// The pressure key is an Alt key (the window procedure keeps Alt from opening the system menu).
-    static PRESSURE_ALT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    /// The pressure or walk key is an Alt key (the window procedure keeps Alt from opening the system menu).
+    static ALT_USED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     static HOOKED_HWND: AtomicIsize = AtomicIsize::new(0);
     static OLD_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 
@@ -820,8 +823,8 @@ mod game {
             camera::on_main_window_raw_input(lparam);
         }
         // Alt let go on its own opens the window's system menu, which stops the game until Esc:
-        // not while Alt is the pressure key.
-        if msg == WM_SYSCOMMAND && wparam & 0xFFF0 == SC_KEYMENU && PRESSURE_ALT.load(Ordering::Relaxed) {
+        // not while Alt is a pressure or walk key.
+        if msg == WM_SYSCOMMAND && wparam & 0xFFF0 == SC_KEYMENU && ALT_USED.load(Ordering::Relaxed) {
             return 0;
         }
         if msg == host::os::WM_MOUSEWHEEL && !host::darner::held_out() {
@@ -999,14 +1002,23 @@ mod game {
                 self.log.line("CONFIG uses pad: targets but the pad hooks are not installed (another hook holds them?)");
             }
             let l = alloc::format!(
-                "CONFIG loaded: {} problem line(s); aim key {}; pressure key {} ({} pressure action(s)); {}",
+                "CONFIG loaded: {} problem line(s); aim key {}; pressure key {} ({} pressure action(s)); walk key {} x{:.2}; {}",
                 notes.len(),
                 cfg.aim_key.map(config::key_name).unwrap_or_else(|| String::from("none")),
                 cfg.pressure_key.map(config::key_name).unwrap_or_else(|| String::from("none")),
                 cfg.pressure_actions.len(),
+                cfg.walk_key_effective().map(config::key_name).unwrap_or_else(|| String::from("none")),
+                cfg.walk_scale,
                 cfg.summary()
             );
             self.log.line(&l);
+            if cfg.walk_key.is_some() && cfg.walk_key == cfg.pressure_key {
+                let l = alloc::format!(
+                    "CONFIG walk_key {} is also pressure_key: walk stays off until one of them changes",
+                    cfg.walk_key.map(config::key_name).unwrap_or_default()
+                );
+                self.log.line(&l);
+            }
             self.status_loads += 1;
             self.status = status_text(self.status_loads, &notes);
             self.write_status();
@@ -1015,8 +1027,11 @@ mod game {
             self.map_pan_keys = cfg.map_pan_keys();
             self.shop_prev_key = cfg.shop_prev_tab_key();
             self.atm_amount_keys = cfg.atm_amount_keys();
-            PRESSURE_ALT.store(matches!(cfg.pressure_key, Some(0x12 | 0xA4 | 0xA5)), Ordering::Relaxed);
+            let alt_used = |k: Option<u16>| k.is_some_and(crate::walk::is_alt);
+            ALT_USED.store(alt_used(cfg.pressure_key) || alt_used(cfg.walk_key_effective()), Ordering::Relaxed);
+            let walk_ids = crate::walk::ACTIONS.map(|n| self.action_id(n));
             crate::confine::CONFINE.store(cfg.mouse.confine_cursor, Ordering::Relaxed);
+            self.walk_ids = walk_ids;
             self.cfg = cfg;
         }
 
@@ -2019,6 +2034,13 @@ mod game {
                 held.push(code);
             }
         }
+        // N5: AltGr is the left Ctrl + right Alt scan path. Read both sides from the game's table
+        // (with the OS fallback for the side-specific modifier keys) so it cannot fire RAlt
+        // pressure or LAlt walk; other keys and custom bindings are unaffected.
+        let left_ctrl = table.0[usize::from(config::VK_LCTRL)] & KEY_DOWN != 0
+            || (focus.is_some() && host::os::async_key_down(i32::from(config::VK_LCTRL)));
+        let right_alt = table.0[usize::from(config::VK_RALT)] & KEY_DOWN != 0
+            || (focus.is_some() && host::os::async_key_down(i32::from(config::VK_RALT)));
 
         // The device in use (`host_pad = auto`, device.rs): the keyboard and mouse, until the host
         // writes pad input while they are quiet (a controller); then the controller, until a key,
@@ -2976,7 +2998,12 @@ mod game {
             k.log.line(if k.rings.up { "DRILL gauges up: meter opened, split, from 0%" } else { "DRILL gauges gone" });
         }
         let pressure_key = pressure_live
-            && k.cfg.pressure_key.is_some_and(|p| held.contains(&p) || (focus.is_some() && crate::confine::key_down(p)));
+            && crate::walk::pressure_key_down(
+                k.cfg.pressure_key,
+                |p| held.contains(&p) || (focus.is_some() && crate::confine::key_down(p)),
+                left_ctrl,
+                right_alt,
+            );
         let (pressure_dx, pressure_dy) = if pressure_live && (pressure_key || k.pressure_toggle.latched) {
             camera::NATIVE_ON.store(false, Ordering::Release);
             camera::take()
@@ -3253,6 +3280,36 @@ mod game {
             }
             k.stats = [0.0; 6];
             k.stats_at = now;
+        }
+
+        // N5: Left Alt walk. Scale the on-foot movement actions for this tick only; vehicles,
+        // flight, menus, minigames, fishing, the controller path and other actions are untouched.
+        let walk_held = crate::walk::walk_key_down(
+            k.cfg.walk_key,
+            k.cfg.pressure_key,
+            |key| held.contains(&key) || (focus.is_some() && host::os::async_key_down(i32::from(key))),
+            left_ctrl,
+            right_alt,
+        );
+        let walk_blocked = on_map
+            || minigame
+            || phone_here
+            || pool_ball
+            || pool_shot
+            || pool_cue
+            || shop_tabs
+            || shop_accept
+            || wheel_key
+            || wheel_now
+            || menu_here
+            || k.picker_open
+            || k.fishing_active
+            || pad_mode
+            || focus.is_none()
+            || k.menu_on
+            || crate::menu::system_paused(base);
+        if crate::walk::applies(state, walk_blocked, walk_held) {
+            crate::walk::scale_values(&mut values, &k.walk_ids, k.cfg.walk_scale);
         }
 
         // Publish: every action with a value now or last tick (so "just released" reads right).
@@ -3933,6 +3990,7 @@ mod game {
                 log,
                 hashes,
                 cfg: Config::default(),
+                walk_ids: [None; 6],
                 cfg_stamp: None,
                 status: String::new(),
                 status_loads: 0,
