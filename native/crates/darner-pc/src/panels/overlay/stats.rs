@@ -1,5 +1,5 @@
-//! The whole F9 panel: an Indica dark-violet rounded card with IBM Plex typography, a hero FPS readout, grouped
-//! metric rows with subtle section dividers, rounded graph cards with distinguishable Indica traces, and component
+//! The whole F9 panel: an Indica dark-violet rounded card with IBM Plex typography, plain metric rows including
+//! the FPS header, subtle section dividers, rounded graph cards with distinguishable Indica traces, and component
 //! bars with readable labels. Rows, metrics and values keep the same meaning as before.
 use super::super::page::Colour;
 use super::draw::{Sheet, TextFace, border, indica, layout_scale, mix, s, text_px};
@@ -89,7 +89,6 @@ struct Measures {
     step: u32,
     small_step: u32,
     line_step: u32,
-    hero: u32,
     /// The room of a line between two parts, and how far down in it the line is.
     divider: u32,
     divider_at: u32,
@@ -108,7 +107,6 @@ impl Measures {
             step: of(16),
             small_step: of(13),
             line_step: of(14),
-            hero: of(38),
             divider: of(9),
             divider_at: of(3),
             graph: of(18),
@@ -116,14 +114,7 @@ impl Measures {
         }
     }
 
-    fn is_hero(row: &Row) -> bool {
-        matches!(row, Row::Metric { label: "FPS", bold: true, small: false, .. })
-    }
-
     fn step(&self, row: &Row) -> u32 {
-        if Self::is_hero(row) {
-            return self.hero;
-        }
         match row {
             Row::Metric { small: false, .. } => self.step,
             Row::Metric { small: true, .. } => self.small_step,
@@ -260,30 +251,6 @@ pub(super) fn paint(of: &Stats, pct: u32, ground: f32) -> Result<([u32; 2], Vec<
     Ok((size, texels))
 }
 
-fn draw_hero(c: &mut Sheet, value: &str, colour: Colour, y: u32, m: &Measures) {
-    let layout = layout_scale(m.pct);
-    let (x0, x1) = (m.pad, c.size[0] - m.pad);
-    let line = border(m.pct);
-    let card_h = m.hero.saturating_sub(s(6, layout));
-    let rect = [x0 as f32, y as f32, x1 as f32, (y + card_h) as f32];
-    field(c, rect, s(10, layout) as f32, indica::RAISED, line);
-    // Indica leaf mark and FPS label at the left; the big FPS value at the right.
-    let mark = s(16, layout) as f32;
-    let leaf_cx = x0 + s(10, layout) + (mark * 0.55) as u32;
-    let leaf_cy = y + card_h / 2;
-    c.leaf([leaf_cx as i32, leaf_cy as i32], mark, indica::ORCHID_BRIGHT, indica::LEAF);
-    let label_face = TextFace::mono(text_px(10, m.pct), 500);
-    let label_x = x0 + s(10, layout) + (mark as u32) + s(10, layout);
-    let label_y = y as i32 + ((card_h as i32 - label_face.px as i32) / 2).max(0);
-    c.text_styled([label_x as i32, label_y], "FPS", label_face, indica::MUTED, 0, false);
-    let value_face = TextFace::mono(text_px(25, m.pct), 600);
-    let value_x = (x1 - s(12, layout)) as i32;
-    let value_y = y as i32 + ((card_h as i32 - value_face.px as i32) / 2).max(0) - s(1, layout) as i32;
-    let room = value_x - (label_x + s(34, layout)) as i32;
-    let value = c.fitted_styled(value, value_face, room);
-    c.text_styled([value_x, value_y], value, value_face, colour, 0, true);
-}
-
 fn draw(c: &mut Sheet, row: &Row, y: u32, m: &Measures) {
     let layout = layout_scale(m.pct);
     let line = border(m.pct);
@@ -291,10 +258,6 @@ fn draw(c: &mut Sheet, row: &Row, y: u32, m: &Measures) {
     let (left, right, top) = (x0 as i32, x1 as i32, y as i32);
     match row {
         Row::Metric { label, value, colour, bold, small } => {
-            if *label == "FPS" && *bold && !*small {
-                draw_hero(c, value, *colour, y, m);
-                return;
-            }
             let (lpx, vpx, lface, vface) = if *small {
                 (text_px(9, m.pct), text_px(10, m.pct), TextFace::sans(text_px(9, m.pct), 400), TextFace::mono(text_px(10, m.pct), 400))
             } else if *bold {
@@ -426,6 +389,19 @@ mod tests {
         let (_, clear) = paint(&of, 117, 0.0).unwrap();
         assert!(clear.iter().any(|&t| t >> 24 == 0), "fully transparent see keeps only content");
         assert!(clear.iter().any(|&t| t >> 24 == 0xff), "fully transparent see keeps text/chrome");
+    }
+
+    #[test]
+    fn fps_header_is_a_plain_row_without_hero_banner() {
+        let fps = Stats { rows: vec![strong("FPS", "60.0".into(), indica::ORCHID_BRIGHT)], ..Default::default() };
+        let frame = Stats { rows: vec![strong("FRAME", "16.7 MS".into(), indica::TEXT)], ..Default::default() };
+        let m = Measures::of(100);
+        assert_eq!(size(&fps, 100), size(&frame, 100), "FPS uses the normal bold-row rhythm");
+        assert_eq!(size(&fps, 100)[1], m.top + m.step + m.bottom, "no empty hero-height gap");
+        let (_, texels) = paint(&fps, 100, 1.0).unwrap();
+        let part = |t: u32| [(t >> 16 & 255) as u8, (t >> 8 & 255) as u8, (t & 255) as u8];
+        assert!(!texels.iter().any(|&t| t >> 24 == 0xff && part(t) == crate::panels::theme::IND_RAISED), "no raised hero card");
+        assert!(!texels.iter().any(|&t| t >> 24 == 0xff && part(t) == indica::LEAF), "no leaf mark on the FPS header");
     }
 
     #[test]

@@ -18,9 +18,8 @@ pub(super) mod indica {
     pub const INK_GROUND: Colour = [7, 4, 13];
     pub const DEEP: Colour = [10, 6, 18];
     pub const FIELD: Colour = [18, 11, 29];
-    /// Card/panel `#1A0E26`, raised surface `#241434`.
+    /// Card/panel `#1A0E26`.
     pub const PANEL: Colour = [26, 14, 38];
-    pub const RAISED: Colour = [36, 20, 52];
     /// Subtle `#F4ECFF` edge (~13% over panel) and hairlines.
     pub const EDGE: Colour = [54, 43, 66];
     pub const EDGE_STRONG: Colour = [74, 60, 92];
@@ -258,42 +257,6 @@ impl Sheet {
                 let x = x0 + i as u32 % (x1 - x0);
                 let y = y0 + i as u32 / (x1 - x0);
                 self.put(x, y, colour, c);
-            }
-        }
-    }
-
-    /// The Indica leaf mark (three purple leaves, green stem), anti-aliased.
-    pub(super) fn leaf(&mut self, [cx, cy]: [i32; 2], size: f32, leaf: Colour, stem: Colour) {
-        let extent = (size * 1.1).ceil() as i32;
-        let [x0, y0] = [(cx - extent).max(0) as u32, (cy - extent).max(0) as u32];
-        let [x1, y1] = [(cx + extent).min(self.size[0] as i32).max(0) as u32, (cy + extent).min(self.size[1] as i32).max(0) as u32];
-        if x1 <= x0 || y1 <= y0 {
-            return;
-        }
-        let (w, h) = (x1 - x0, y1 - y0);
-        let mut leaf_cov = vec![0.0f32; (w * h) as usize];
-        let mut stem_cov = vec![0.0f32; (w * h) as usize];
-        for row in 0..h {
-            for col in 0..w {
-                let (mut l, mut st) = (0, 0);
-                for sy in 0..2 {
-                    for sx in 0..2 {
-                        let x = x0 as f32 + col as f32 + (sx as f32 + 0.5) * 0.5;
-                        let y = y0 as f32 + row as f32 + (sy as f32 + 0.5) * 0.5;
-                        let (l1, s1) = leaf_sample(x, y, cx as f32, cy as f32, size);
-                        l += u8::from(l1);
-                        st += u8::from(s1);
-                    }
-                }
-                leaf_cov[(row * w + col) as usize] = f32::from(l) / 4.0;
-                stem_cov[(row * w + col) as usize] = f32::from(st) / 4.0;
-            }
-        }
-        for row in 0..h {
-            for col in 0..w {
-                let at = (row * w + col) as usize;
-                self.put(x0 + col, y0 + row, leaf, leaf_cov[at]);
-                self.put(x0 + col, y0 + row, stem, stem_cov[at]);
             }
         }
     }
