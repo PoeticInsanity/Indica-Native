@@ -5,10 +5,8 @@
 //! four destination states (for example after a manual change).
 //!
 //! A preset owns exactly the settings any of the four presets writes or resets
-//! in the Indica contract (`apps/darner/src/first_run.rs`): the 53 reset keys,
-//! the seven explicit non-reset keys (resolution, display_mode, frame_rate,
-//! reflex, motion_blur, motion_blur_limit, motion_blur_scale) and the menu
-//! console/aniso keys. Applying a preset writes every owned key to the
+//! in the Indica contract (`apps/darner/src/first_run.rs`): the 61 preset-owned
+//! graphics keys and the menu console/aniso keys. Applying a preset writes every owned key to the
 //! destination's explicit value or default, so stale values from a previous
 //! preset never leak, and never touches anything else (personal CAS sharpener
 //! filter, controls/keybinds, ultrawide, unknown keys, comments and unrelated
@@ -63,12 +61,10 @@ impl NamedPreset {
     }
 
     /// The anisotropic filtering key this preset writes in menu_style.ini;
-    /// `None` removes it (the layer's 16x default).
+    /// all four presets leave it absent (the layer's 16x default).
     fn aniso(self) -> Option<&'static str> {
-        match self {
-            NamedPreset::Ultra => Some("16"),
-            _ => None,
-        }
+        let _ = self;
+        None
     }
 
     /// Explicit values of this preset, matching the legacy contract / first-run
@@ -88,8 +84,10 @@ impl NamedPreset {
                 ("traffic_density", "100%"),
             ],
             NamedPreset::SeriesX => &[
-                ("upscaler", "off"),
-                ("upscaler_mode", "quality"),
+                // PC visual target: 2560x1440 native DLAA on supported NVIDIA
+                // GPUs via the layer default upscaler (normal fallback elsewhere).
+                ("upscaler", "default"),
+                ("upscaler_mode", "native"),
                 ("upscaler_sharpening", "off"),
                 ("frame_generation", "off"),
                 ("ray_tracing", "default"),
@@ -99,6 +97,7 @@ impl NamedPreset {
                 ("draw_distance", "100%"),
                 ("crowd_density", "100%"),
                 ("traffic_density", "100%"),
+                ("resolution", "2560x1440"),
                 ("frame_rate", "default"),
             ],
             NamedPreset::Ps5Pro => &[
@@ -139,59 +138,17 @@ impl NamedPreset {
                 ("texture_upgrades_a_frame", "20"),
             ],
             NamedPreset::Ultra => &[
-                ("upscaler", "dlss"),
-                // User direction: Ultra is DLSS at native 1.0 (DLAA); manual Quality stays available.
+                // Ultra mirrors the current stock-derived Indica graphics settings,
+                // with only upscaler_mode changed to native 1.0 (DLAA).
+                ("upscaler", "default"),
                 ("upscaler_mode", "native"),
-                ("upscaler_sharpening", "off"),
-                ("ray_reconstruction", "on"),
                 ("frame_generation", "2x"),
-                ("frame_generator", "default"),
-                ("reflex", "boost"),
-                ("ray_tracing", "hardware"),
+                ("ray_reconstruction", "on"),
                 ("rr_raw", "on"),
-                ("texture_detail", "full"),
-                ("draw_distance", "100%"),
-                ("crowd_density", "100%"),
-                ("traffic_density", "100%"),
-                ("display_mode", "borderless"),
-                ("resolution", "2560x1440"),
-                ("async_compute_enabled", "on"),
-                ("bvh_quality", "high"),
-                ("desired_fps", "60"),
-                ("directional_shadow_quality", "ultra"),
-                ("frame_rate", "60"),
-                ("global_illumination_quality", "ultra"),
-                ("graphics_quality_preset", "3"),
-                ("grass_lod", "4"),
                 ("hair_gpu_memory_budget", "ultra"),
-                ("lighting_quality", "medium"),
-                ("local_shadow_quality", "ultra"),
-                ("map_msaa", "on"),
-                ("people_texture_limit", "ultra"),
-                ("people_props_texture_limit", "ultra"),
-                ("pom_quality", "ultra"),
-                ("reflection_quality", "medium"),
-                ("rt_directional_shadows", "medium"),
-                ("rt_dynamic_shadows", "on"),
-                ("rt_local_shadows", "medium"),
-                ("rt_lod_light_shadows", "on"),
-                ("shadow_alpha_shadow_quality", "high"),
-                ("shadow_long_shadows", "on"),
-                ("shadow_soft_shadows", "medium"),
-                ("sharpen_intensity", "2"),
-                ("ssro_sample_count", "8"),
-                ("subsurface_scatter_quality", "high"),
-                ("texture_quality", "ultra"),
-                ("texture_streaming_quality", "medium"),
-                ("timecycle_quality", "high"),
-                ("transfer_queues_enabled", "on"),
-                ("vehicle_texture_limit", "high"),
-                ("volumetrics_lighting_quality", "ultra"),
-                ("volumetrics_quality", "ultra"),
-                ("volumetrics_raymarch_resolution_unclamped", "on"),
-                ("water_lighting_quality", "medium"),
-                ("water_quality", "ultra"),
-                ("water_reflection_ssr", "on"),
+                ("hair_simulation_quality", "ultra"),
+                ("resolution", "2560x1440"),
+                ("frame_rate", "30"),
             ],
         }
     }
@@ -229,6 +186,7 @@ pub(super) const OWNED_SETTINGS: &[&str] = &[
     "graphics_quality_preset",
     "grass_lod",
     "hair_gpu_memory_budget",
+    "hair_simulation_quality",
     "lighting_quality",
     "local_shadow_quality",
     "map_msaa",

@@ -39,8 +39,9 @@ fn first_run_ultra_settings_read_back_through_native_and_f10_and_survive_restart
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     // What `first_run::apply_choices` writes for Ultra over existing settings:
-    // every preset-owned key in [picture]/[untested] at its destination value,
-    // and menu_style.ini with aniso = 16 and no stale console request.
+    // every preset-owned key in [picture]/[untested] at its destination value
+    // (current graphics mirrored, only upscaler_mode native), and menu_style.ini
+    // with no aniso and no stale console request.
     let settings_text = EXISTING_QUALITY_SETTINGS;
     let menu_text = EXISTING_QUALITY_MENU;
     let file = folder.join("settings.ini");
@@ -58,26 +59,30 @@ fn first_run_ultra_settings_read_back_through_native_and_f10_and_survive_restart
         let s = guard.as_ref().expect("F10 state loaded");
         let opt = |key: &str| s.opts.iter().find(|o| o.def.key == key).unwrap_or_else(|| panic!("missing setting {key}"));
         let chosen = |key: &str| opt(key).wanted.map(|i| opt(key).def.choices[i].text);
-        assert_eq!(chosen("upscaler"), Some("dlss"));
+        assert_eq!(chosen("upscaler"), None, "upscaler stays default");
+        let upscaler_display = opt("upscaler").display_text(None).to_lowercase();
+        assert!(upscaler_display.contains("default") && upscaler_display.contains("dlss"), "{upscaler_display}");
         assert_eq!(chosen("upscaler_mode"), Some("native"));
-        assert_eq!(chosen("upscaler_sharpening"), Some("off"), "legacy sharpen 0 -> off (not native default 0.2)");
+        assert_eq!(chosen("upscaler_sharpening"), None, "sharpening mirrors current default");
         assert_eq!(chosen("frame_generation"), Some("2x"));
         // `frame_generator = default` is the layer default: DLSS.
         assert_eq!(opt("frame_generator").wanted, None);
         assert_eq!(opt("frame_generator").display_text(None).to_lowercase(), "default (dlss)");
-        assert_eq!(chosen("reflex"), Some("boost"));
+        assert_eq!(chosen("reflex"), None, "reflex mirrors current default");
         assert_eq!(chosen("resolution"), Some("2560x1440"));
         assert_eq!(opt("resolution").display_text(opt("resolution").wanted), "2560x1440");
-        assert_eq!(chosen("frame_rate"), Some("60"));
-        assert_eq!(chosen("texture_detail"), Some("full"));
-        assert_eq!(chosen("async_compute_enabled"), Some("on"));
-        assert_eq!(chosen("bvh_quality"), Some("high"));
-        assert_eq!(chosen("global_illumination_quality"), Some("ultra"));
-        assert_eq!(chosen("graphics_quality_preset"), Some("3"));
-        assert_eq!(chosen("lighting_quality"), Some("medium"));
-        assert_eq!(chosen("texture_quality"), Some("ultra"));
-        assert_eq!(chosen("texture_streaming_quality"), Some("medium"));
-        assert_eq!(chosen("water_quality"), Some("ultra"));
+        assert_eq!(chosen("frame_rate"), Some("30"));
+        assert_eq!(chosen("texture_detail"), None);
+        assert_eq!(chosen("async_compute_enabled"), None);
+        assert_eq!(chosen("bvh_quality"), None);
+        assert_eq!(chosen("global_illumination_quality"), None);
+        assert_eq!(chosen("graphics_quality_preset"), None);
+        assert_eq!(chosen("lighting_quality"), None);
+        assert_eq!(chosen("texture_quality"), None);
+        assert_eq!(chosen("texture_streaming_quality"), None);
+        assert_eq!(chosen("water_quality"), None);
+        assert_eq!(chosen("hair_gpu_memory_budget"), Some("ultra"));
+        assert_eq!(chosen("hair_simulation_quality"), Some("ultra"));
         // F10's start rows (not in the settings-page table) read the same settings.ini values.
         let row = |key: &str| extra::current(s, extra::start(key).expect("start row"));
         let row_value = |key: &str| {
@@ -86,14 +91,14 @@ fn first_run_ultra_settings_read_back_through_native_and_f10_and_survive_restart
         };
         assert_eq!(row_value("ray_reconstruction"), "1");
         assert_eq!(row_value("rr_raw"), "1");
-        assert_eq!(row_value("ray_tracing"), "hardware");
-        assert_eq!(row_value("display_mode"), "borderless");
-        assert_eq!(row_value("aniso"), "16");
-        // menu_style.ini: Ultra resets console to auto/default, sets aniso 16 and
-        // leaves unrelated menu values as they are.
+        assert_eq!(row_value("ray_tracing"), "hardware", "stored default resolves to hardware");
+        assert_eq!(row_value("display_mode"), "borderless", "stored default resolves to borderless");
+        assert_eq!(row_value("aniso"), "16", "menu aniso absent resolves to 16x default");
+        // menu_style.ini: Ultra resets console and leaves aniso absent,
+        // while unrelated menu values stay as they are.
         assert_eq!(menu::value(s, "console"), None);
         assert!(!menu::series_s(s));
-        assert_eq!(menu::value(s, "aniso").as_deref(), Some("16"));
+        assert_eq!(menu::value(s, "aniso"), None, "Ultra leaves aniso absent");
         assert_eq!(menu::value(s, "language").as_deref(), Some("en"));
         assert_eq!(menu::value(s, "ultrawide").as_deref(), Some("enabled"));
         assert_eq!(menu::value(s, "unknown_menu_key").as_deref(), Some("keep"));
@@ -162,6 +167,7 @@ global_illumination_quality = default
 graphics_quality_preset = default
 grass_lod = default
 hair_gpu_memory_budget = default
+hair_simulation_quality = default
 lighting_quality = default
 local_shadow_quality = default
 map_msaa = default
@@ -206,9 +212,9 @@ unknown_menu_key = keep
 const EXISTING_CONSOLE_SETTINGS: &str = r#"
 ; Alpha 2 user settings
 [picture]
-resolution = default ; chosen earlier
-upscaler = off
-upscaler_mode = quality
+resolution = 2560x1440 ; chosen earlier
+upscaler = default
+upscaler_mode = native
 upscaler_sharpening = off
 frame_generation = off
 frame_generator = default
@@ -240,6 +246,7 @@ global_illumination_quality = default
 graphics_quality_preset = default
 grass_lod = default
 hair_gpu_memory_budget = default
+hair_simulation_quality = default
 lighting_quality = default
 local_shadow_quality = default
 map_msaa = default
@@ -318,6 +325,7 @@ global_illumination_quality = high
 graphics_quality_preset = default
 grass_lod = default
 hair_gpu_memory_budget = default
+hair_simulation_quality = default
 lighting_quality = default
 local_shadow_quality = high
 map_msaa = default
@@ -363,68 +371,69 @@ const EXISTING_QUALITY_SETTINGS: &str = r#"
 ; Alpha 2 user settings
 [picture]
 resolution = 2560x1440 ; chosen earlier
-upscaler = dlss
+upscaler = default
 upscaler_mode = native
-upscaler_sharpening = off
+upscaler_sharpening = default
 frame_generation = 2x
 frame_generator = default
-reflex = boost
-ray_tracing = hardware
+reflex = default
+ray_tracing = default
 ray_reconstruction = on
 rr_raw = on
-display_mode = borderless
-frame_rate = 60
+display_mode = default
+frame_rate = 30
 motion_blur = default
 motion_blur_limit = default
 motion_blur_scale = default
-texture_detail = full
-draw_distance = 100%
-crowd_density = 100%
-traffic_density = 100%
+texture_detail = default
+draw_distance = default
+crowd_density = default
+traffic_density = default
 mystery_picture_key = keep
 dlss_preset = default
 
 [untested]
-async_compute_enabled = on
-bvh_quality = high
-texture_quality = ultra
+async_compute_enabled = default
+bvh_quality = default
+texture_quality = default
 unknown_untested_key = keep
-desired_fps = 60
+desired_fps = default
 directional_screen_space_shadow_quality = default
-directional_shadow_quality = ultra
-global_illumination_quality = ultra
-graphics_quality_preset = 3
-grass_lod = 4
+directional_shadow_quality = default
+global_illumination_quality = default
+graphics_quality_preset = default
+grass_lod = default
 hair_gpu_memory_budget = ultra
-lighting_quality = medium
-local_shadow_quality = ultra
-map_msaa = on
+hair_simulation_quality = ultra
+lighting_quality = default
+local_shadow_quality = default
+map_msaa = default
 mirror_quality = default
-people_props_texture_limit = ultra
-people_texture_limit = ultra
-pom_quality = ultra
-reflection_quality = medium
-rt_directional_shadows = medium
-rt_dynamic_shadows = on
-rt_local_shadows = medium
-rt_lod_light_shadows = on
-shadow_alpha_shadow_quality = high
-shadow_long_shadows = on
-shadow_soft_shadows = medium
-sharpen_intensity = 2
-ssro_sample_count = 8
-subsurface_scatter_quality = high
-texture_streaming_quality = medium
+people_props_texture_limit = default
+people_texture_limit = default
+pom_quality = default
+reflection_quality = default
+rt_directional_shadows = default
+rt_dynamic_shadows = default
+rt_local_shadows = default
+rt_lod_light_shadows = default
+shadow_alpha_shadow_quality = default
+shadow_long_shadows = default
+shadow_soft_shadows = default
+sharpen_intensity = default
+ssro_sample_count = default
+subsurface_scatter_quality = default
+texture_streaming_quality = default
 texture_upgrades_a_frame = default
-timecycle_quality = high
-transfer_queues_enabled = on
-vehicle_texture_limit = high
-volumetrics_lighting_quality = ultra
-volumetrics_quality = ultra
-volumetrics_raymarch_resolution_unclamped = on
-water_lighting_quality = medium
-water_quality = ultra
-water_reflection_ssr = on
+timecycle_quality = default
+transfer_queues_enabled = default
+vehicle_texture_limit = default
+volumetrics_lighting_quality = default
+volumetrics_quality = default
+volumetrics_raymarch_resolution_unclamped = default
+water_lighting_quality = default
+water_quality = default
+water_reflection_ssr = default
 weapon_texture_limit = default
 
 [controller]
@@ -433,15 +442,16 @@ bind_b = y
 "#;
 const EXISTING_QUALITY_MENU: &str = r#"
 language = en
-aniso = 16
 ultrawide = enabled
 unknown_menu_key = keep
 "#;
 
 /// All four first-run presets reread through native `settings::load` and F10:
 /// stored picks, F10 rows and menu values, byte preservation, and a restart
-/// (second load from disk). `upscaler_sharpening` is off for every preset,
-/// including Ultra (legacy `sharpen` default 0, not native default 0.2).
+/// (second load from disk). Series S keeps its original contract; Series X
+/// targets 2560x1440 native DLAA on PC via default upscaler + native mode while
+/// keeping its other contract values; PS5 Pro keeps its original contract; Ultra
+/// mirrors the current stock-derived graphics settings with only `upscaler_mode = native`.
 #[test]
 fn first_run_all_four_presets_read_back_through_native_and_f10_and_survive_restart() {
     let _menu_guard = MENU_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -477,45 +487,52 @@ fn first_run_all_four_presets_read_back_through_native_and_f10_and_survive_resta
                 let at = want.iter().position(|(t, _)| *t == tag).unwrap();
                 assert_eq!(chosen(key), want[at].1, "{tag}: {key}");
             };
-            // All four explicitly store and read back sharpening off (not default 0.2).
-            expect_chosen("upscaler_sharpening", &[("balanced", Some("off")), ("console", Some("off")), ("ps5pronative", Some("off")), ("quality", Some("off"))]);
-            expect_chosen("upscaler", &[("balanced", Some("off")), ("console", Some("off")), ("ps5pronative", None), ("quality", Some("dlss"))]);
-            expect_chosen("upscaler_mode", &[("balanced", Some("quality")), ("console", Some("quality")), ("ps5pronative", Some("native")), ("quality", Some("native"))]);
+            // S/X/PS5 Pro keep their contract (sharpening off); Ultra mirrors the
+            // current stock-derived graphics (sharpening default, mode native).
+            expect_chosen("upscaler_sharpening", &[("balanced", Some("off")), ("console", Some("off")), ("ps5pronative", Some("off")), ("quality", None)]);
+            expect_chosen("upscaler", &[("balanced", Some("off")), ("console", None), ("ps5pronative", None), ("quality", None)]);
+            if tag == "console" || tag == "quality" {
+                let upscaler_display = opt("upscaler").display_text(None).to_lowercase();
+                assert!(upscaler_display.contains("default") && upscaler_display.contains("dlss"), "{tag}: {upscaler_display}");
+            }
+            expect_chosen("upscaler_mode", &[("balanced", Some("quality")), ("console", Some("native")), ("ps5pronative", Some("native")), ("quality", Some("native"))]);
             expect_chosen("frame_generation", &[("balanced", Some("off")), ("console", Some("off")), ("ps5pronative", Some("2x")), ("quality", Some("2x"))]);
             expect_chosen("frame_generator", &[("balanced", None), ("console", None), ("ps5pronative", None), ("quality", None)]);
             assert!(opt("frame_generator").display_text(None).to_lowercase().contains("default"), "{tag}: frame_generator shows a default value");
-            expect_chosen("reflex", &[("balanced", None), ("console", None), ("ps5pronative", Some("on")), ("quality", Some("boost"))]);
-            expect_chosen("texture_detail", &[("balanced", Some("full")), ("console", Some("full")), ("ps5pronative", Some("full")), ("quality", Some("full"))]);
-            expect_chosen("draw_distance", &[("balanced", Some("100%")), ("console", Some("100%")), ("ps5pronative", Some("100%")), ("quality", Some("100%"))]);
-            expect_chosen("crowd_density", &[("balanced", Some("100%")), ("console", Some("100%")), ("ps5pronative", Some("100%")), ("quality", Some("100%"))]);
-            expect_chosen("traffic_density", &[("balanced", Some("100%")), ("console", Some("100%")), ("ps5pronative", Some("100%")), ("quality", Some("100%"))]);
+            expect_chosen("reflex", &[("balanced", None), ("console", None), ("ps5pronative", Some("on")), ("quality", None)]);
+            expect_chosen("texture_detail", &[("balanced", Some("full")), ("console", Some("full")), ("ps5pronative", Some("full")), ("quality", None)]);
+            expect_chosen("draw_distance", &[("balanced", Some("100%")), ("console", Some("100%")), ("ps5pronative", Some("100%")), ("quality", None)]);
+            expect_chosen("crowd_density", &[("balanced", Some("100%")), ("console", Some("100%")), ("ps5pronative", Some("100%")), ("quality", None)]);
+            expect_chosen("traffic_density", &[("balanced", Some("100%")), ("console", Some("100%")), ("ps5pronative", Some("100%")), ("quality", None)]);
             // Preset-owned former non-reset keys are deterministic destination values too.
-            expect_chosen("resolution", &[("balanced", None), ("console", None), ("ps5pronative", Some("2560x1440")), ("quality", Some("2560x1440"))]);
-            assert_eq!(effective_text(s, "display_mode"), if tag == "quality" { "borderless" } else { "default" }, "{tag}: display_mode destination");
-            expect_chosen("frame_rate", &[("balanced", None), ("console", None), ("ps5pronative", Some("60")), ("quality", Some("60"))]);
+            expect_chosen("resolution", &[("balanced", None), ("console", Some("2560x1440")), ("ps5pronative", Some("2560x1440")), ("quality", Some("2560x1440"))]);
+            assert_eq!(effective_text(s, "display_mode"), "default", "{tag}: display_mode destination");
+            expect_chosen("frame_rate", &[("balanced", None), ("console", None), ("ps5pronative", Some("60")), ("quality", Some("30"))]);
             expect_chosen("motion_blur", &[("balanced", None), ("console", None), ("ps5pronative", None), ("quality", None)]);
             expect_chosen("motion_blur_limit", &[("balanced", None), ("console", None), ("ps5pronative", None), ("quality", None)]);
             expect_chosen("motion_blur_scale", &[("balanced", None), ("console", None), ("ps5pronative", Some("1.5")), ("quality", None)]);
-            // Title rows: defaults for S/X, explicit for PS5 Pro/Ultra, explicit resets elsewhere.
-            expect_chosen("bvh_quality", &[("balanced", None), ("console", None), ("ps5pronative", Some("ultra")), ("quality", Some("high"))]);
-            expect_chosen("global_illumination_quality", &[("balanced", None), ("console", None), ("ps5pronative", Some("high")), ("quality", Some("ultra"))]);
-            expect_chosen("reflection_quality", &[("balanced", None), ("console", None), ("ps5pronative", Some("high")), ("quality", Some("medium"))]);
+            // Title rows: defaults for S/X; PS5 Pro original contract; Ultra current defaults + hair ultra.
+            expect_chosen("bvh_quality", &[("balanced", None), ("console", None), ("ps5pronative", Some("ultra")), ("quality", None)]);
+            expect_chosen("global_illumination_quality", &[("balanced", None), ("console", None), ("ps5pronative", Some("high")), ("quality", None)]);
+            expect_chosen("reflection_quality", &[("balanced", None), ("console", None), ("ps5pronative", Some("high")), ("quality", None)]);
             expect_chosen("mirror_quality", &[("balanced", None), ("console", None), ("ps5pronative", Some("high")), ("quality", None)]);
-            expect_chosen("shadow_alpha_shadow_quality", &[("balanced", None), ("console", None), ("ps5pronative", Some("high")), ("quality", Some("high"))]);
-            expect_chosen("directional_shadow_quality", &[("balanced", None), ("console", None), ("ps5pronative", Some("high")), ("quality", Some("ultra"))]);
-            expect_chosen("local_shadow_quality", &[("balanced", None), ("console", None), ("ps5pronative", Some("high")), ("quality", Some("ultra"))]);
-            expect_chosen("shadow_soft_shadows", &[("balanced", None), ("console", None), ("ps5pronative", Some("high")), ("quality", Some("medium"))]);
+            expect_chosen("shadow_alpha_shadow_quality", &[("balanced", None), ("console", None), ("ps5pronative", Some("high")), ("quality", None)]);
+            expect_chosen("directional_shadow_quality", &[("balanced", None), ("console", None), ("ps5pronative", Some("high")), ("quality", None)]);
+            expect_chosen("local_shadow_quality", &[("balanced", None), ("console", None), ("ps5pronative", Some("high")), ("quality", None)]);
+            expect_chosen("shadow_soft_shadows", &[("balanced", None), ("console", None), ("ps5pronative", Some("high")), ("quality", None)]);
             expect_chosen("directional_screen_space_shadow_quality", &[("balanced", None), ("console", None), ("ps5pronative", Some("2")), ("quality", None)]);
-            expect_chosen("rt_lod_light_shadows", &[("balanced", None), ("console", None), ("ps5pronative", Some("on")), ("quality", Some("on"))]);
-            expect_chosen("rt_dynamic_shadows", &[("balanced", None), ("console", None), ("ps5pronative", Some("on")), ("quality", Some("on"))]);
-            expect_chosen("texture_quality", &[("balanced", None), ("console", None), ("ps5pronative", None), ("quality", Some("ultra"))]);
-            expect_chosen("water_quality", &[("balanced", None), ("console", None), ("ps5pronative", None), ("quality", Some("ultra"))]);
-            expect_chosen("async_compute_enabled", &[("balanced", None), ("console", None), ("ps5pronative", None), ("quality", Some("on"))]);
-            expect_chosen("texture_streaming_quality", &[("balanced", None), ("console", None), ("ps5pronative", Some("high")), ("quality", Some("medium"))]);
-            expect_chosen("people_texture_limit", &[("balanced", None), ("console", None), ("ps5pronative", Some("ultra")), ("quality", Some("ultra"))]);
-            expect_chosen("people_props_texture_limit", &[("balanced", None), ("console", None), ("ps5pronative", Some("ultra")), ("quality", Some("ultra"))]);
+            expect_chosen("rt_lod_light_shadows", &[("balanced", None), ("console", None), ("ps5pronative", Some("on")), ("quality", None)]);
+            expect_chosen("rt_dynamic_shadows", &[("balanced", None), ("console", None), ("ps5pronative", Some("on")), ("quality", None)]);
+            expect_chosen("texture_quality", &[("balanced", None), ("console", None), ("ps5pronative", None), ("quality", None)]);
+            expect_chosen("water_quality", &[("balanced", None), ("console", None), ("ps5pronative", None), ("quality", None)]);
+            expect_chosen("async_compute_enabled", &[("balanced", None), ("console", None), ("ps5pronative", None), ("quality", None)]);
+            expect_chosen("texture_streaming_quality", &[("balanced", None), ("console", None), ("ps5pronative", Some("high")), ("quality", None)]);
+            expect_chosen("people_texture_limit", &[("balanced", None), ("console", None), ("ps5pronative", Some("ultra")), ("quality", None)]);
+            expect_chosen("people_props_texture_limit", &[("balanced", None), ("console", None), ("ps5pronative", Some("ultra")), ("quality", None)]);
             expect_chosen("weapon_texture_limit", &[("balanced", None), ("console", None), ("ps5pronative", Some("high")), ("quality", None)]);
             expect_chosen("texture_upgrades_a_frame", &[("balanced", None), ("console", None), ("ps5pronative", Some("20")), ("quality", None)]);
+            expect_chosen("hair_gpu_memory_budget", &[("balanced", None), ("console", None), ("ps5pronative", None), ("quality", Some("ultra"))]);
+            expect_chosen("hair_simulation_quality", &[("balanced", None), ("console", None), ("ps5pronative", None), ("quality", Some("ultra"))]);
             // F10 start rows read the same settings.ini values.
             let expect_row = |key: &str, want: &[(&str, &str)]| {
                 let at = want.iter().position(|(t, _)| *t == tag).unwrap();
@@ -540,7 +557,7 @@ fn first_run_all_four_presets_read_back_through_native_and_f10_and_survive_resta
                 "{tag}: console"
             );
             assert_eq!(menu::series_s(s), tag == "balanced", "{tag}: series_s");
-            assert_eq!(menu::value(s, "aniso").as_deref(), if tag == "quality" { Some("16") } else { None }, "{tag}: aniso");
+            assert_eq!(menu::value(s, "aniso"), None, "{tag}: aniso absent (default 16x)");
             assert_eq!(menu::value(s, "language").as_deref(), Some("en"));
             assert_eq!(menu::value(s, "ultrawide").as_deref(), Some("enabled"));
             assert_eq!(menu::value(s, "unknown_menu_key").as_deref(), Some("keep"));
@@ -584,8 +601,9 @@ fn contract_explicit(preset: picture::NamedPreset) -> &'static [(&'static str, &
             ("traffic_density", "100%"),
         ],
         SeriesX => &[
-            ("upscaler", "off"),
-            ("upscaler_mode", "quality"),
+            // PC visual target: 2560x1440 native DLAA via default upscaler.
+            ("upscaler", "default"),
+            ("upscaler_mode", "native"),
             ("upscaler_sharpening", "off"),
             ("frame_generation", "off"),
             ("ray_tracing", "default"),
@@ -595,6 +613,7 @@ fn contract_explicit(preset: picture::NamedPreset) -> &'static [(&'static str, &
             ("draw_distance", "100%"),
             ("crowd_density", "100%"),
             ("traffic_density", "100%"),
+            ("resolution", "2560x1440"),
             ("frame_rate", "default"),
         ],
         Ps5Pro => &[
@@ -635,59 +654,15 @@ fn contract_explicit(preset: picture::NamedPreset) -> &'static [(&'static str, &
             ("texture_upgrades_a_frame", "20"),
         ],
         Ultra => &[
-            ("upscaler", "dlss"),
-            // Ultra uses DLSS native 1.0 (DLAA); manual Quality remains a separate derived-Custom choice.
+            ("upscaler", "default"),
             ("upscaler_mode", "native"),
-            ("upscaler_sharpening", "off"),
-            ("ray_reconstruction", "on"),
             ("frame_generation", "2x"),
-            ("frame_generator", "default"),
-            ("reflex", "boost"),
-            ("ray_tracing", "hardware"),
+            ("ray_reconstruction", "on"),
             ("rr_raw", "on"),
-            ("texture_detail", "full"),
-            ("draw_distance", "100%"),
-            ("crowd_density", "100%"),
-            ("traffic_density", "100%"),
-            ("display_mode", "borderless"),
-            ("resolution", "2560x1440"),
-            ("async_compute_enabled", "on"),
-            ("bvh_quality", "high"),
-            ("desired_fps", "60"),
-            ("directional_shadow_quality", "ultra"),
-            ("frame_rate", "60"),
-            ("global_illumination_quality", "ultra"),
-            ("graphics_quality_preset", "3"),
-            ("grass_lod", "4"),
             ("hair_gpu_memory_budget", "ultra"),
-            ("lighting_quality", "medium"),
-            ("local_shadow_quality", "ultra"),
-            ("map_msaa", "on"),
-            ("people_texture_limit", "ultra"),
-            ("people_props_texture_limit", "ultra"),
-            ("pom_quality", "ultra"),
-            ("reflection_quality", "medium"),
-            ("rt_directional_shadows", "medium"),
-            ("rt_dynamic_shadows", "on"),
-            ("rt_local_shadows", "medium"),
-            ("rt_lod_light_shadows", "on"),
-            ("shadow_alpha_shadow_quality", "high"),
-            ("shadow_long_shadows", "on"),
-            ("shadow_soft_shadows", "medium"),
-            ("sharpen_intensity", "2"),
-            ("ssro_sample_count", "8"),
-            ("subsurface_scatter_quality", "high"),
-            ("texture_quality", "ultra"),
-            ("texture_streaming_quality", "medium"),
-            ("timecycle_quality", "high"),
-            ("transfer_queues_enabled", "on"),
-            ("vehicle_texture_limit", "high"),
-            ("volumetrics_lighting_quality", "ultra"),
-            ("volumetrics_quality", "ultra"),
-            ("volumetrics_raymarch_resolution_unclamped", "on"),
-            ("water_lighting_quality", "medium"),
-            ("water_quality", "ultra"),
-            ("water_reflection_ssr", "on"),
+            ("hair_simulation_quality", "ultra"),
+            ("resolution", "2560x1440"),
+            ("frame_rate", "30"),
         ],
     }
 }
@@ -785,8 +760,8 @@ fn assert_destination_state(file: &Path, preset: picture::NamedPreset, check_raw
         assert_eq!(effective_text(s, key), contract_text(preset, key), "{preset:?}: effective {key}");
     }
     assert_eq!(menu::value(s, "console").as_deref(), contract_console(preset), "{preset:?}: console");
-    assert_eq!(menu::value(s, "aniso").as_deref(), if preset == picture::NamedPreset::Ultra { Some("16") } else { None }, "{preset:?}: aniso key");
-    assert_eq!(row_text(s, "aniso"), "16", "{preset:?}: effective aniso is 16x");
+    assert_eq!(menu::value(s, "aniso"), None, "{preset:?}: aniso key absent");
+    assert_eq!(row_text(s, "aniso"), "16", "{preset:?}: effective aniso is 16x default");
     assert_eq!(menu::value(s, "picture_preset").as_deref(), Some(preset.id()), "{preset:?}: stored picture_preset id");
     assert_eq!(picture::current(s, row), preset_index(preset), "{preset:?}: readback selects the preset");
     drop(guard);
@@ -802,9 +777,208 @@ fn assert_destination_state(file: &Path, preset: picture::NamedPreset, check_raw
         }
         let menu = std::fs::read_to_string(file.with_file_name("menu_style.ini")).unwrap();
         assert_eq!(ini_value(&menu, "console").as_deref(), contract_console(preset), "{preset:?}: stored console");
-        assert_eq!(ini_value(&menu, "aniso").as_deref(), if preset == picture::NamedPreset::Ultra { Some("16") } else { None }, "{preset:?}: stored aniso");
+        assert_eq!(ini_value(&menu, "aniso"), None, "{preset:?}: stored aniso absent");
         assert_eq!(ini_value(&menu, "picture_preset").as_deref(), Some(preset.id()), "{preset:?}: stored picture_preset");
     }
+}
+
+/// Verified current stock-derived graphics reference (settings 86de5423...):
+/// current personal settings have upscaler_mode = quality; Ultra changes only
+/// that to native while mirroring every other owned graphics key. No personal
+/// data is stored here - only the graphics values.
+#[test]
+fn f10_ultra_matches_current_graphics_reference_except_native_mode() {
+    let _menu_guard = MENU_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _console_guard = EnvVarGuard::take("DARNER_CONSOLE");
+    unsafe { std::env::remove_var("DARNER_CONSOLE") };
+    let folder = std::env::temp_dir().join(format!("indica-f10-ultra-reference-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("settings.ini");
+    let row = extra::start("picture_preset").unwrap();
+    let reference = EXISTING_QUALITY_SETTINGS.replacen("upscaler_mode = native", "upscaler_mode = quality", 1);
+    let reference_menu = "language = en\nconsole = series-x\naniso = 16\nultrawide = enabled\nunknown_menu_key = keep\n";
+    // Current personal graphics + stale aniso/console (not Ultra's destination yet).
+    load_fixture(&file, &reference, reference_menu);
+    assert_eq!(picture::current(state().as_ref().unwrap(), row), 0, "mode Quality is Custom, not named Ultra");
+    let reference_effective: Vec<(&str, String)> = {
+        let guard = state();
+        let s = guard.as_ref().unwrap();
+        picture::OWNED_SETTINGS.iter().map(|&key| (key, effective_text(s, key))).collect()
+    };
+    // Ultra applies; compare per-key against current graphics reference.
+    picture::apply_preset(state().as_mut().unwrap(), row, preset_index(picture::NamedPreset::Ultra));
+    assert_destination_state(&file, picture::NamedPreset::Ultra, true);
+    let mut differing: Vec<&str> = Vec::new();
+    for (key, before) in &reference_effective {
+        let after = effective_text(state().as_ref().unwrap(), key);
+        let want = if *key == "upscaler_mode" { "native".to_owned() } else { before.clone() };
+        assert_eq!(after, want, "Ultra {key} compared with current graphics reference");
+        if after != *before {
+            differing.push(*key);
+        }
+    }
+    assert_eq!(differing, ["upscaler_mode"], "only upscaler_mode differs from current graphics");
+    {
+        let guard = state();
+        let s = guard.as_ref().unwrap();
+        assert_eq!(menu::value(s, "console"), None, "Ultra clears stale console");
+        assert_eq!(menu::value(s, "aniso"), None, "Ultra clears stale aniso 16");
+        assert_eq!(menu::value(s, "language").as_deref(), Some("en"));
+        assert_eq!(menu::value(s, "ultrawide").as_deref(), Some("enabled"));
+        assert_eq!(menu::value(s, "unknown_menu_key").as_deref(), Some("keep"));
+    }
+    let stored = std::fs::read_to_string(&file).unwrap();
+    assert!(stored.contains("bind_a = x") && stored.contains("mystery_picture_key = keep"));
+    assert!(!stored.contains("trainer_choice") && !stored.contains("aniso ="), "graphics-only settings output");
+    // Restart readback derives Ultra without rewriting files.
+    let sb = std::fs::read(&file).unwrap();
+    let mb = std::fs::read(&file.with_file_name("menu_style.ini")).unwrap();
+    reload_fixture(&file);
+    assert_destination_state(&file, picture::NamedPreset::Ultra, true);
+    assert_eq!(std::fs::read(&file).unwrap(), sb);
+    assert_eq!(std::fs::read(&file.with_file_name("menu_style.ini")).unwrap(), mb);
+    // Changing the newly owned hair simulation key derives Custom, then re-apply returns Ultra.
+    let hair_broken = stored.replacen("hair_simulation_quality = ultra", "hair_simulation_quality = default", 1);
+    load_fixture(&file, &hair_broken, reference_menu);
+    assert_eq!(picture::current(state().as_ref().unwrap(), row), 0, "changed hair_simulation_quality derives Custom");
+    picture::apply_preset(state().as_mut().unwrap(), row, preset_index(picture::NamedPreset::Ultra));
+    assert_destination_state(&file, picture::NamedPreset::Ultra, true);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Old Ultra's heavy overrides (hero values, 60 fps, aniso 16, forced shadow/
+/// texture/water/volumetrics, graphics_quality_preset 3, desired_fps 60, Reflex
+/// Boost, etc.) are cleared when any of the four F10 presets is applied; stale
+/// aniso/console never survive, unrelated keys stay, and restart readback derives
+/// the chosen destination.
+#[test]
+fn f10_stale_old_ultra_switches_to_every_preset_and_clears_heavy_overrides() {
+    let _menu_guard = MENU_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _console_guard = EnvVarGuard::take("DARNER_CONSOLE");
+    unsafe { std::env::remove_var("DARNER_CONSOLE") };
+    let folder = std::env::temp_dir().join(format!("indica-f10-stale-ultra-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("settings.ini");
+    let row = extra::start("picture_preset").unwrap();
+    let stale_menu = "language = en\nconsole = series-x\naniso = 16\nultrawide = enabled\nunknown_menu_key = keep\n";
+    let old_ultra = "[picture]\nresolution = 2560x1440\nupscaler = dlss\nupscaler_mode = native\nupscaler_sharpening = off\nframe_generation = 2x\nframe_generator = default\nreflex = boost\nray_tracing = hardware\nray_reconstruction = on\nrr_raw = on\ndisplay_mode = borderless\nframe_rate = 60\nmotion_blur = default\nmotion_blur_limit = default\nmotion_blur_scale = default\ntexture_detail = full\ndraw_distance = 100%\ncrowd_density = 100%\ntraffic_density = 100%\nmystery_picture_key = keep\ndlss_preset = default\n\n[untested]\nasync_compute_enabled = on\nbvh_quality = high\ntexture_quality = ultra\nunknown_untested_key = keep\ndesired_fps = 60\ndirectional_screen_space_shadow_quality = default\ndirectional_shadow_quality = ultra\nglobal_illumination_quality = ultra\ngraphics_quality_preset = 3\ngrass_lod = 4\nhair_gpu_memory_budget = ultra\nhair_simulation_quality = default\nlighting_quality = medium\nlocal_shadow_quality = ultra\nmap_msaa = on\nmirror_quality = default\npeople_props_texture_limit = ultra\npeople_texture_limit = ultra\npom_quality = ultra\nreflection_quality = medium\nrt_directional_shadows = medium\nrt_dynamic_shadows = on\nrt_local_shadows = medium\nrt_lod_light_shadows = on\nshadow_alpha_shadow_quality = high\nshadow_long_shadows = on\nshadow_soft_shadows = medium\nsharpen_intensity = 2\nssro_sample_count = 8\nsubsurface_scatter_quality = high\ntexture_streaming_quality = medium\ntexture_upgrades_a_frame = default\ntimecycle_quality = high\ntransfer_queues_enabled = on\nvehicle_texture_limit = high\nvolumetrics_lighting_quality = ultra\nvolumetrics_quality = ultra\nvolumetrics_raymarch_resolution_unclamped = on\nwater_lighting_quality = medium\nwater_quality = ultra\nwater_reflection_ssr = on\nweapon_texture_limit = default\n\n[controller]\nbind_a = x\nbind_b = y\n";
+    for preset in picture::NamedPreset::ALL {
+        load_fixture(&file, old_ultra, stale_menu);
+        picture::apply_preset(state().as_mut().unwrap(), row, preset_index(preset));
+        assert_destination_state(&file, preset, true);
+        let stored = std::fs::read_to_string(&file).unwrap();
+        let menu = std::fs::read_to_string(&file.with_file_name("menu_style.ini")).unwrap();
+        assert_eq!(ini_value(&menu, "aniso"), None, "{preset:?}: stale aniso 16 removed");
+        assert_eq!(ini_value(&menu, "console").as_deref(), contract_console(preset), "{preset:?}: console destination");
+        assert!(stored.contains("mystery_picture_key = keep") && stored.contains("bind_a = x"), "{preset:?}: unrelated settings preserved");
+        assert!(menu.contains("language = en") && menu.contains("ultrawide = enabled") && menu.contains("unknown_menu_key = keep"), "{preset:?}: unrelated menu preserved");
+        if preset == picture::NamedPreset::Ultra {
+            for key in [
+                "upscaler_sharpening", "reflex", "ray_tracing", "display_mode", "texture_detail", "draw_distance",
+                "crowd_density", "traffic_density", "async_compute_enabled", "bvh_quality", "desired_fps",
+                "directional_shadow_quality", "global_illumination_quality", "graphics_quality_preset", "grass_lod",
+                "lighting_quality", "local_shadow_quality", "map_msaa", "people_texture_limit", "people_props_texture_limit",
+                "pom_quality", "reflection_quality", "rt_directional_shadows", "rt_dynamic_shadows", "rt_local_shadows",
+                "rt_lod_light_shadows", "shadow_alpha_shadow_quality", "shadow_long_shadows", "shadow_soft_shadows",
+                "sharpen_intensity", "ssro_sample_count", "subsurface_scatter_quality", "texture_quality",
+                "texture_streaming_quality", "timecycle_quality", "transfer_queues_enabled", "vehicle_texture_limit",
+                "volumetrics_lighting_quality", "volumetrics_quality", "volumetrics_raymarch_resolution_unclamped",
+                "water_lighting_quality", "water_quality", "water_reflection_ssr",
+            ] {
+                assert_eq!(ini_value(&stored, key).as_deref(), Some("default"), "Ultra old override cleared: {key}");
+            }
+        }
+        reload_fixture(&file);
+        assert_destination_state(&file, preset, true);
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Series X PC visual target: 2560x1440 native DLAA via `upscaler = default`
+/// (resolves DLSS/native 1.0 on supported NVIDIA GPUs, normal default fallback
+/// elsewhere). Ray Reconstruction + Raw stay on by default, frame generation
+/// stays off, remaining Series X behavior is unchanged; manual changes derive
+/// Custom without global coupling and re-apply/restart restores Series X.
+#[test]
+fn f10_series_x_targets_1440p_native_dlaa_and_manual_changes_derive_custom() {
+    let _menu_guard = MENU_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _console_guard = EnvVarGuard::take("DARNER_CONSOLE");
+    unsafe { std::env::remove_var("DARNER_CONSOLE") };
+    let folder = std::env::temp_dir().join(format!("indica-f10-seriesx-dlaa-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("settings.ini");
+    let menu_file = folder.join("menu_style.ini");
+    let row = extra::start("picture_preset").unwrap();
+    load_fixture(&file, EXISTING_QUALITY_SETTINGS, EXISTING_QUALITY_MENU);
+    picture::apply_preset(state().as_mut().unwrap(), row, preset_index(picture::NamedPreset::SeriesX));
+    assert_destination_state(&file, picture::NamedPreset::SeriesX, true);
+    {
+        let guard = state();
+        let s = guard.as_ref().unwrap();
+        assert_eq!(effective_text(s, "upscaler"), "default", "Series X uses default upscaler, not off or fixed dlss");
+        assert_eq!(effective_text(s, "upscaler_mode"), "native", "Series X asks native 1.0 (DLAA)");
+        assert_eq!(effective_text(s, "resolution"), "2560x1440");
+        assert_eq!(effective_text(s, "frame_generation"), "off");
+        assert_eq!(effective_text(s, "ray_reconstruction"), "on");
+        assert_eq!(effective_text(s, "rr_raw"), "on");
+        assert_eq!(effective_text(s, "upscaler_sharpening"), "off");
+        assert_eq!(menu::value(s, "console").as_deref(), Some("series-x"));
+        assert_eq!(menu::value(s, "aniso"), None);
+        let upscaler_display = opt_text(s, "upscaler");
+        assert_eq!(upscaler_display, "default");
+    }
+    let stored = std::fs::read_to_string(&file).unwrap();
+    assert!(stored.contains("upscaler = default") && stored.contains("upscaler_mode = native") && stored.contains("resolution = 2560x1440"), "{stored}");
+    assert!(!stored.contains("upscaler = dlss") && !stored.contains("upscaler = off"), "Series X uses default upscaler target");
+    // Restart readback derives Series X without rewriting files.
+    let sb = std::fs::read(&file).unwrap();
+    let mb = std::fs::read(&menu_file).unwrap();
+    reload_fixture(&file);
+    assert_destination_state(&file, picture::NamedPreset::SeriesX, true);
+    assert_eq!(std::fs::read(&file).unwrap(), sb);
+    assert_eq!(std::fs::read(&menu_file).unwrap(), mb);
+    // Manual Quality change: only mode changes; no global coupling of other Series X values; Custom.
+    let (mode_o, quality_pick) = {
+        let guard = state();
+        let s = guard.as_ref().unwrap();
+        let o = s.opts.iter().position(|o| o.def.key == "upscaler_mode").unwrap();
+        let pick = s.opts[o].def.choices.iter().position(|c| c.text == "quality").expect("Quality choice");
+        (o, pick)
+    };
+    menu::change(state().as_mut().unwrap(), mode_o, Some(quality_pick));
+    {
+        let guard = state();
+        let s = guard.as_ref().unwrap();
+        assert_eq!(effective_text(s, "upscaler_mode"), "quality");
+        assert_eq!(effective_text(s, "upscaler"), "default", "no upscaler coupling");
+        assert_eq!(effective_text(s, "frame_generation"), "off", "no FG coupling");
+        assert_eq!(effective_text(s, "ray_reconstruction"), "on", "no RR coupling");
+        assert_eq!(effective_text(s, "rr_raw"), "on", "no Raw coupling");
+        assert_eq!(effective_text(s, "resolution"), "2560x1440");
+        assert_eq!(picture::current(s, row), 0, "manual Quality derives Custom");
+    }
+    reload_fixture(&file);
+    assert_eq!(picture::current(state().as_ref().unwrap(), row), 0, "manual Quality persists as Custom after restart");
+    picture::apply_preset(state().as_mut().unwrap(), row, preset_index(picture::NamedPreset::SeriesX));
+    assert_destination_state(&file, picture::NamedPreset::SeriesX, true);
+    // Manual upscaler off also derives Custom; re-apply returns Series X.
+    let (up_o, off_pick) = {
+        let guard = state();
+        let s = guard.as_ref().unwrap();
+        let o = s.opts.iter().position(|o| o.def.key == "upscaler").unwrap();
+        let pick = s.opts[o].def.choices.iter().position(|c| c.text == "off").unwrap();
+        (o, pick)
+    };
+    menu::change(state().as_mut().unwrap(), up_o, Some(off_pick));
+    assert_eq!(picture::current(state().as_ref().unwrap(), row), 0, "manual upscaler off derives Custom");
+    reload_fixture(&file);
+    assert_eq!(picture::current(state().as_ref().unwrap(), row), 0);
+    picture::apply_preset(state().as_mut().unwrap(), row, preset_index(picture::NamedPreset::SeriesX));
+    assert_destination_state(&file, picture::NamedPreset::SeriesX, true);
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 /// F10 applies and derives RR/raw defaults per preset: Series S leaves both
@@ -907,9 +1081,7 @@ fn f10_presets_row_exposes_only_the_four_indica_presets_and_derived_custom() {
     assert_eq!(picture::current(state().as_ref().unwrap(), row), 0, "unmatched settings derive Custom");
     // Existing Alpha2-style settings that match no preset derive Custom and
     // stay byte-identical on readback/restart.
-    let alpha2 = EXISTING_QUALITY_SETTINGS
-        .replacen("resolution = 2560x1440", "resolution = 3840x2160", 1)
-        .replacen("display_mode = borderless", "display_mode = windowed", 1);
+    let alpha2 = EXISTING_QUALITY_SETTINGS.replacen("resolution = 2560x1440", "resolution = 3840x2160", 1);
     let alpha_file = folder.join("alpha2.ini");
     load_fixture(&alpha_file, &alpha2, "language = en\nconsole = series-x\n");
     assert_eq!(picture::current(state().as_ref().unwrap(), row), 0, "Alpha2 custom settings are not falsely named");
@@ -934,9 +1106,9 @@ fn ultra_uses_dlss_native_and_manual_quality_derives_custom() {
     let file = folder.join("settings.ini");
     let row = extra::start("picture_preset").unwrap();
     load_fixture(&file, EXISTING_QUALITY_SETTINGS, EXISTING_QUALITY_MENU);
-    assert_eq!(effective_text(state().as_ref().unwrap(), "upscaler"), "dlss");
+    assert_eq!(effective_text(state().as_ref().unwrap(), "upscaler"), "default", "upscaler stays default (resolves to DLSS on RTX)");
     assert_eq!(effective_text(state().as_ref().unwrap(), "upscaler_mode"), "native");
-    assert_eq!(picture::current(state().as_ref().unwrap(), row), 4, "Ultra derives from DLSS native readback");
+    assert_eq!(picture::current(state().as_ref().unwrap(), row), 4, "Ultra derives from default upscaler + native mode readback");
     let (mode_o, quality_pick) = {
         let guard = state();
         let s = guard.as_ref().unwrap();
@@ -950,7 +1122,7 @@ fn ultra_uses_dlss_native_and_manual_quality_derives_custom() {
         (o, pick)
     };
     menu::change(state().as_mut().unwrap(), mode_o, Some(quality_pick));
-    assert_eq!(effective_text(state().as_ref().unwrap(), "upscaler"), "dlss", "manual Quality keeps the DLSS route");
+    assert_eq!(effective_text(state().as_ref().unwrap(), "upscaler"), "default", "manual Quality keeps default upscaler");
     assert_eq!(effective_text(state().as_ref().unwrap(), "upscaler_mode"), "quality");
     assert_eq!(picture::current(state().as_ref().unwrap(), row), 0, "manual Quality derives Custom");
     let stored = std::fs::read_to_string(&file).unwrap();
@@ -960,6 +1132,7 @@ fn ultra_uses_dlss_native_and_manual_quality_derives_custom() {
     assert_eq!(picture::current(state().as_ref().unwrap(), row), 0, "manual Quality persists as Custom");
     picture::apply_preset(state().as_mut().unwrap(), row, preset_index(picture::NamedPreset::Ultra));
     assert_destination_state(&file, picture::NamedPreset::Ultra, true);
+    assert_eq!(effective_text(state().as_ref().unwrap(), "upscaler"), "default");
     assert_eq!(effective_text(state().as_ref().unwrap(), "upscaler_mode"), "native");
     let _ = std::fs::remove_dir_all(&folder);
 }
@@ -1040,7 +1213,7 @@ fn f10_preset_apply_persists_contract_mapping_and_readback_after_restart() {
 /// ALL 12 ordered cross-preset switches (4x3): each destination resets ONLY
 /// the preset-owned fields to the independent contract values, stale values
 /// from the prior preset (console series-s, resolution 2560x1440,
-/// motion_blur_scale 1.5, reflex boost, sharpen/upscaler/RR/raw/framegen) do
+/// motion_blur_scale 1.5, reflex boost, stale aniso 16, sharpen/upscaler/RR/raw/framegen) do
 /// not leak, and unrelated personal settings/keybinds/ultrawide stay intact.
 #[test]
 fn all_twelve_f10_preset_switches_reset_owned_fields_and_preserve_unrelated() {
@@ -1101,16 +1274,19 @@ fn all_twelve_f10_preset_switches_reset_owned_fields_and_preserve_unrelated() {
             if dest != SeriesS {
                 assert_ne!(ini_value(&stored_menu, "console").as_deref(), Some("series-s"), "{source:?}->{dest:?}: stale console series-s");
             }
-            if dest != Ps5Pro && dest != Ultra {
+            if dest != SeriesX && dest != Ps5Pro && dest != Ultra {
                 assert_ne!(ini_value(&stored, "resolution").as_deref(), Some("2560x1440"), "{source:?}->{dest:?}: stale resolution 2560x1440");
             }
             if dest != Ps5Pro {
                 assert_ne!(ini_value(&stored, "motion_blur_scale").as_deref(), Some("1.5"), "{source:?}->{dest:?}: stale motion_blur_scale 1.5");
             }
-            if dest != Ultra {
-                assert_ne!(ini_value(&stored, "reflex").as_deref(), Some("boost"), "{source:?}->{dest:?}: stale reflex boost");
-            }
-            assert_eq!(ini_value(&stored, "upscaler_sharpening").as_deref(), Some("off"), "{source:?}->{dest:?}: sharpen off");
+            assert_ne!(ini_value(&stored, "reflex").as_deref(), Some("boost"), "{source:?}->{dest:?}: stale reflex boost");
+            assert_eq!(
+                ini_value(&stored, "upscaler_sharpening").as_deref(),
+                Some(contract_text(dest, "upscaler_sharpening")),
+                "{source:?}->{dest:?}: sharpen destination"
+            );
+            assert_eq!(ini_value(&stored_menu, "aniso"), None, "{source:?}->{dest:?}: aniso absent");
             // Restart from disk: no writes, same derived preset and stored destination.
             let sb = std::fs::read(&file).unwrap();
             let mb = std::fs::read(&menu_file).unwrap();
@@ -1124,12 +1300,13 @@ fn all_twelve_f10_preset_switches_reset_owned_fields_and_preserve_unrelated() {
 }
 
 /// Personal CAS sharpener filter `[picture] upscaler_sharpener = cas` is not
-/// preset-owned and survives every preset apply; the contract `sharpen` field
-/// `[picture] upscaler_sharpening` is preset-owned and becomes explicit `off`
-/// (not native default 0.2). A manual 0.2 choice afterward derives Custom and
-/// survives restart; re-applying the preset restores off while CAS stays.
+/// preset-owned and survives every preset apply; the preset-owned `sharpen`
+/// field `[picture] upscaler_sharpening` takes the destination value (off for
+/// Series S/X/PS5 Pro, default for Ultra matching current graphics). A manual
+/// 0.2 choice afterward derives Custom and survives restart; re-applying the
+/// preset restores its destination while CAS stays.
 #[test]
-fn personal_cas_sharpener_filter_is_preserved_while_preset_sets_sharpen_off() {
+fn personal_cas_sharpener_filter_is_preserved_while_presets_set_contract_sharpen() {
     use picture::NamedPreset::Ultra;
     let _menu_guard = MENU_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _console_guard = EnvVarGuard::take("DARNER_CONSOLE");
@@ -1148,10 +1325,11 @@ fn personal_cas_sharpener_filter_is_preserved_while_preset_sets_sharpen_off() {
         assert_destination_state(&file, preset, true);
         let stored = std::fs::read_to_string(&file).unwrap();
         assert!(stored.contains("upscaler_sharpener = cas"), "{preset:?}: personal CAS filter kept:\n{stored}");
-        assert!(stored.contains("upscaler_sharpening = off"), "{preset:?}: preset sharpen off:\n{stored}");
+        let sharpen = contract_text(preset, "upscaler_sharpening");
+        assert!(stored.contains(&format!("upscaler_sharpening = {sharpen}")), "{preset:?}: preset sharpen {sharpen}:\n{stored}");
         assert!(stored.contains("mystery_picture_key = keep"), "{preset:?}: unrelated key kept");
         assert_eq!(row_text(state().as_ref().unwrap(), "sharpener"), "cas", "{preset:?}: CAS filter readback");
-        assert_ne!(opt_text(state().as_ref().unwrap(), "upscaler_sharpening"), "default", "{preset:?}: off is explicit, not default 0.2");
+        assert_eq!(opt_text(state().as_ref().unwrap(), "upscaler_sharpening"), sharpen, "{preset:?}: sharpen destination readback");
         reload_fixture(&file);
         assert_eq!(picture::current(state().as_ref().unwrap(), row), preset_index(preset));
         assert_eq!(row_text(state().as_ref().unwrap(), "sharpener"), "cas");
