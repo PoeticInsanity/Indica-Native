@@ -65,20 +65,47 @@ const TEXTS: [(&str, &str); 12] = [
 /// `<game data>\<title id>\profiles\<id>` for the others. A legacy root-level
 /// `<root>\data\Achievements\progress.txt` (written before per-profile storage) is read and
 /// merged into the first profile's store, never overwritten or removed.
+fn profile_folder(data_folder: &Path, profile: Option<&crate::player::profiles::Profile>) -> Option<PathBuf> {
+    use crate::player::profiles;
+    match profile {
+        None => Some(data_folder.to_path_buf()),
+        Some(profile) if profile.id == profiles::MAIN => Some(profiles::folder(data_folder, &profile.id)),
+        Some(profile) if profiles::valid_id(&profile.id) || profile.id == profiles::BENCHMARK => Some(profiles::folder(data_folder, &profile.id)),
+        Some(_) => None,
+    }
+}
+
 fn profile_paths(data_folder: &Path, legacy_data_dir: &Path, profile: Option<&crate::player::profiles::Profile>) -> Option<(PathBuf, Option<PathBuf>)> {
     use crate::player::profiles;
-    let folder = match profile {
-        None => data_folder.to_path_buf(),
-        Some(profile) if profile.id == profiles::MAIN => profiles::folder(data_folder, &profile.id),
-        Some(profile) if profiles::valid_id(&profile.id) || profile.id == profiles::BENCHMARK => profiles::folder(data_folder, &profile.id),
-        Some(_) => return None,
-    };
+    let folder = profile_folder(data_folder, profile)?;
     let primary = folder.join("Achievements").join("progress.txt");
     let legacy = profile
         .is_none_or(|profile| profile.id == profiles::MAIN)
         .then(|| legacy_data_dir.join("Achievements").join("progress.txt"))
         .filter(|legacy| *legacy != primary);
     Some((primary, legacy))
+}
+
+/// The active profile's data folder (`saves`, `storage`, `Achievements`, ...).
+fn active_profile_folder() -> Option<PathBuf> {
+    let roots = darner_core::paths::Roots::resolve().ok()?;
+    let data = crate::player::profiles::data_folder().unwrap_or_else(|| roots.data_dir());
+    profile_folder(&data, crate::player::profiles::active().as_ref())
+}
+
+/// Whether this startup belongs to an existing/imported save rather than a genuinely new
+/// game. Unknown/unreadable state fails safe to the existing-save quiet sync.
+fn existing_save_for_start(profile_folder: Option<&Path>) -> bool {
+    match profile_folder {
+        Some(folder) => match crate::player::save_share::has_existing_save(folder) {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::warn!("achievements: could not inspect existing save state in {}: {error}; keeping quiet sync", folder.display());
+                true
+            }
+        },
+        None => true,
+    }
 }
 
 /// The active profile's progress path and (for the first profile) the legacy path to merge.
@@ -319,7 +346,15 @@ pub(crate) unsafe fn install(base: usize) {
     }
     let begin = || -> Result<PathBuf, String> {
         let (file, legacy) = paths().ok_or("there is no folder for them")?;
-        let store = load_store(&file, legacy.as_deref()).map_err(|e| format!("{}: {e}", file.display()))?;
+        let mut store = load_store(&file, legacy.as_deref()).map_err(|e| format!("{}: {e}", file.display()))?;
+        // Existing/imported saves at startup keep the quiet catch-up sync. A genuinely new
+        // game (no pre-existing save in this profile) has no old progress to absorb, so its
+        // first live unlock is dated and noticed. A failed save-state read fails safe to the
+        // quiet sync rather than inventing dates or notices.
+        let existing_save = existing_save_for_start(active_profile_folder().as_deref());
+        if store.begin_session(existing_save) {
+            tracing::info!("achievements: no pre-existing save in this profile; first live unlock notices enabled");
+        }
         let (say, says) = channel();
         let its = file.clone();
         let listen = move || says.iter().for_each(|(number, percent)| heard(&its, number, percent));
@@ -377,6 +412,179 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         base
+    }
+
+    fn put_save_container(profile_folder: &Path, container: &str) {
+        let dir = profile_folder
+            .join("saves")
+            .join("0009000000000001")
+            .join("00000000-0000-0000-0000-00007952987a")
+            .join(container)
+            .join("v1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("0"), b"synthetic save").unwrap();
+    }
+
+    #[test]
+    fn startup_existing_save_state_seeds_new_game_and_keeps_quiet_for_existing_save() {
+        let folder = scratch("startup-save-state");
+        let profile = folder.join("profile");
+        assert!(!crate::player::save_share::has_existing_save(&profile).unwrap(), "absent profile has no save");
+        assert!(!existing_save_for_start(Some(&profile)), "absent profile is a genuinely new game");
+        let mut fresh = Store::default();
+        assert!(fresh.begin_session(existing_save_for_start(Some(&profile))));
+        assert_eq!(fresh.sync, Sync { quiet_started: 0, seeded: true }, "fresh game skips quiet catch-up");
+        let mut existing = Store::default();
+        assert!(!existing.begin_session(true));
+        assert_eq!(existing.sync, Sync::default(), "existing save keeps the quiet catch-up window");
+        std::fs::create_dir_all(profile.join("storage/cache")).unwrap();
+        std::fs::write(profile.join("storage/cache/item"), b"storage").unwrap();
+        assert!(!crate::player::save_share::has_existing_save(&profile).unwrap());
+        let settings = profile
+            .join("saves")
+            .join("0009000000000001")
+            .join("00000000-0000-0000-0000-00007952987a")
+            .join("SettingsProfileSettings~0123456789abcdef")
+            .join("v1");
+        std::fs::create_dir_all(&settings).unwrap();
+        std::fs::write(settings.join("0"), b"settings").unwrap();
+        assert!(!crate::player::save_share::has_existing_save(&profile).unwrap(), "settings-only container is not a game save");
+        put_save_container(&profile, "Player~333dc56ddffd8ea0");
+        assert!(crate::player::save_share::has_existing_save(&profile).unwrap(), "real save container detected at startup");
+        assert!(existing_save_for_start(Some(&profile)), "real save container is an existing save at startup");
+        assert!(existing_save_for_start(None), "missing profile folder fails safe to existing-save quiet sync");
+        let mut stale = Store { progress: Progress::default(), sync: Sync { quiet_started: 1_000, seeded: false } };
+        assert!(stale.begin_session(false));
+        assert_eq!(stale.sync, Sync { quiet_started: 0, seeded: true });
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn fresh_game_delayed_first_report_notifies_and_plays_sound_once() {
+        let _flow = flow_lock();
+        let folder = scratch("fresh-delayed-first-report-personal");
+        let file = folder.join("Achievements").join("progress.txt");
+        let profile = folder.join("profile");
+        let downloads = folder.join("Downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::write(downloads.join(sound::FILE_NAME), b"synthetic fixture").unwrap();
+        assert!(!crate::player::save_share::has_existing_save(&profile).unwrap());
+        let mut store = Store::default();
+        assert!(store.begin_session(existing_save_for_start(Some(&profile))));
+        drain_global_notices();
+        reset_flow(store);
+        let t0 = 1_800_000_000u64;
+        let mut visual = 0usize;
+        let sound_attempts = std::cell::Cell::new(0usize);
+        let mut play = || {
+            sound::trigger_with(true, Some(&downloads), None, &mut |_| {
+                sound_attempts.set(sound_attempts.get() + 1);
+                Ok(())
+            });
+        };
+        for (number, percent) in [(13, 34), (34, 74), (41, 7)] {
+            let before = heard_at_with(&file, number, percent, t0 + 3_180, &mut |_, _| visual += 1, &mut play);
+            assert_eq!(before, Applied { changed: true, unlocked: false, dated: false });
+            assert_eq!((visual, sound_attempts.get()), (0, 0), "partial report {number} makes no notice/sound");
+        }
+        let unlock = heard_at_with(&file, 1, 100, t0 + 3_204, &mut |_, _| visual += 1, &mut play);
+        assert_eq!(unlock, Applied { changed: true, unlocked: true, dated: true });
+        assert_eq!((visual, sound_attempts.get()), (1, 1), "delayed first live unlock: one visual and one personal sound");
+        {
+            let now = NOW.lock().unwrap_or_else(PoisonError::into_inner);
+            assert_eq!(now.as_ref().unwrap().progress.0[0], Entry { percent: 100, got: t0 + 3_204 });
+        }
+        let duplicate = heard_at_with(&file, 1, 100, t0 + 3_210, &mut |_, _| visual += 1, &mut play);
+        assert_eq!(duplicate, Applied::default());
+        assert_eq!((visual, sound_attempts.get()), (1, 1), "duplicate adds no second visual or sound");
+        let stored = Store::read(&file).unwrap();
+        assert_eq!(stored.sync, Sync { quiet_started: 0, seeded: true });
+        assert_eq!(stored.progress.0[0], Entry { percent: 100, got: t0 + 3_204 });
+        freeze_flow();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn fresh_game_first_report_100_percent_and_restart_notify_and_sound_once() {
+        let _flow = flow_lock();
+        let folder = scratch("fresh-first-100-restart-personal");
+        let file = folder.join("Achievements").join("progress.txt");
+        let profile = folder.join("profile");
+        let mut store = Store::default();
+        assert!(store.begin_session(existing_save_for_start(Some(&profile))));
+        reset_flow(store);
+        let t0 = 1_800_000_000u64;
+        let mut visual = 0usize;
+        let mut sounds = 0usize;
+        let first = heard_at_with(&file, 1, 100, t0 + 10, &mut |_, _| visual += 1, &mut || sounds += 1);
+        assert_eq!(first, Applied { changed: true, unlocked: true, dated: true });
+        assert_eq!((visual, sounds), (1, 1));
+        let duplicate = heard_at_with(&file, 1, 100, t0 + 11, &mut |_, _| visual += 1, &mut || sounds += 1);
+        assert_eq!(duplicate, Applied::default());
+        assert_eq!((visual, sounds), (1, 1));
+        put_save_container(&profile, "Player~333dc56ddffd8ea0");
+        assert!(existing_save_for_start(Some(&profile)));
+        let reloaded = Store::read(&file).unwrap();
+        assert_eq!(reloaded.sync, Sync { quiet_started: 0, seeded: true });
+        let mut restarted = reloaded;
+        assert!(!restarted.begin_session(existing_save_for_start(Some(&profile))));
+        reset_flow(restarted);
+        let duplicate = heard_at_with(&file, 1, 100, t0 + 20, &mut |_, _| visual += 1, &mut || sounds += 1);
+        assert_eq!(duplicate, Applied::default());
+        assert_eq!((visual, sounds), (1, 1));
+        let next = heard_at_with(&file, 2, 100, t0 + 30, &mut |_, _| visual += 1, &mut || sounds += 1);
+        assert_eq!(next, Applied { changed: true, unlocked: true, dated: true });
+        assert_eq!((visual, sounds), (2, 2), "restart: new unlock notices and sounds once, duplicate stays silent");
+        let stored = Store::read(&file).unwrap();
+        assert_eq!(stored.progress.0[0], Entry { percent: 100, got: t0 + 10 });
+        assert_eq!(stored.progress.0[1], Entry { percent: 100, got: t0 + 30 });
+        freeze_flow();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn existing_save_quiet_catchup_is_silent_then_fresh_unlock_notifies_and_sounds_once() {
+        let _flow = flow_lock();
+        let folder = scratch("existing-save-catchup-personal");
+        let file = folder.join("Achievements").join("progress.txt");
+        let profile = folder.join("profile");
+        put_save_container(&profile, "Player~333dc56ddffd8ea0");
+        assert!(existing_save_for_start(Some(&profile)));
+        let mut store = Store::default();
+        assert!(!store.begin_session(existing_save_for_start(Some(&profile))));
+        reset_flow(store);
+        let t0 = 1_800_000_000u64;
+        let mut visual = 0usize;
+        let mut sounds = 0usize;
+        let partial = heard_at_with(&file, 13, 34, t0, &mut |_, _| visual += 1, &mut || sounds += 1);
+        assert_eq!(partial, Applied { changed: true, unlocked: false, dated: false });
+        let catchup = heard_at_with(&file, 1, 100, t0 + 24, &mut |_, _| visual += 1, &mut || sounds += 1);
+        assert_eq!(catchup, Applied { changed: true, unlocked: true, dated: false });
+        assert_eq!((visual, sounds), (0, 0), "existing-save catch-up is silent (no notice or sound)");
+        {
+            let now = NOW.lock().unwrap_or_else(PoisonError::into_inner);
+            assert_eq!(now.as_ref().unwrap().progress.0[0], Entry { percent: 100, got: 0 });
+        }
+        let duplicate = heard_at_with(&file, 1, 100, t0 + 30, &mut |_, _| visual += 1, &mut || sounds += 1);
+        assert_eq!(duplicate, Applied::default());
+        assert_eq!((visual, sounds), (0, 0));
+        let reloaded = Store::read(&file).unwrap();
+        assert_eq!(reloaded.sync, Sync { quiet_started: t0, seeded: false });
+        let mut restarted = reloaded;
+        assert!(!restarted.begin_session(existing_save_for_start(Some(&profile))));
+        reset_flow(restarted);
+        let still_quiet = heard_at_with(&file, 2, 50, t0 + 59, &mut |_, _| visual += 1, &mut || sounds += 1);
+        assert_eq!(still_quiet, Applied { changed: true, unlocked: false, dated: false });
+        assert_eq!((visual, sounds), (0, 0));
+        let fresh = heard_at_with(&file, 2, 100, t0 + 60, &mut |_, _| visual += 1, &mut || sounds += 1);
+        assert_eq!(fresh, Applied { changed: true, unlocked: true, dated: true });
+        assert_eq!((visual, sounds), (1, 1), "after quiet window: one visual and one personal sound");
+        let stored = Store::read(&file).unwrap();
+        assert!(stored.sync.seeded);
+        assert_eq!(stored.progress.0[0], Entry { percent: 100, got: 0 });
+        assert_eq!(stored.progress.0[1], Entry { percent: 100, got: t0 + 60 });
+        freeze_flow();
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

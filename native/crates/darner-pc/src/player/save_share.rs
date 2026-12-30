@@ -86,6 +86,62 @@ fn has_save(title: &Path) -> bool {
     folders(title).is_ok_and(|all| all.iter().filter_map(|f| f.file_name()?.to_str()).any(|name| is_container(name) && !is_settings(name)))
 }
 
+/// Whether the profile data folder already holds a real game save before launch: an actual
+/// save container (not a settings-only container) under its `saves` tree. `storage` alone
+/// and settings-only containers do not count. Missing `saves` is `Ok(false)`; read errors are
+/// returned so callers can fail safe and keep the quiet initial sync.
+pub(crate) fn has_existing_save(data: &Path) -> io::Result<bool> {
+    fn has_save_checked(title: &Path) -> io::Result<bool> {
+        let entries = match std::fs::read_dir(title) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+            if is_container(&name) && !is_settings(&name) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    let saves = data.join(NEEDED);
+    let home = saves.join(USER).join(SCID);
+    if has_save_checked(&home)? {
+        return Ok(true);
+    }
+    let users = match std::fs::read_dir(&saves) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for user in users {
+        let user = user?;
+        if !user.file_type()?.is_dir() {
+            continue;
+        }
+        let titles = match std::fs::read_dir(user.path()) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for title in titles {
+            let title = title?;
+            if !title.file_type()?.is_dir() {
+                continue;
+            }
+            if has_save_checked(&title.path())? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Puts an import's save where the game reads it. Other programs that run the game may have another number for the player, or noughts for the title
 /// (whose id they did not know): the game never looks there, and began anew after such an import.
 fn bring_home(saves: &Path) -> io::Result<()> {

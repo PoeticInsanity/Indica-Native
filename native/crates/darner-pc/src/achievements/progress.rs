@@ -207,6 +207,19 @@ impl Store {
         self.sync = Sync { quiet_started, seeded };
     }
 
+    /// Prepares the quiet-sync state for this start from the active profile's pre-existing
+    /// save state. A genuinely new game (no save in the profile before launch) has no old
+    /// progress to absorb, so its live reports are dated and noticed from the first unlock.
+    /// Existing/imported saves keep the quiet initial sync unchanged.
+    pub(crate) fn begin_session(&mut self, existing_save: bool) -> bool {
+        if !existing_save && !self.sync.seeded {
+            self.sync = Sync { quiet_started: 0, seeded: true };
+            true
+        } else {
+            false
+        }
+    }
+
     /// Applies one report. Percent never goes down; equal or lower reports are ignored (and
     /// never backfill an unknown unlock date). The first accepted report starts the quiet
     /// window and is itself quiet; reports during the window record a 100% unlock with an
