@@ -9,6 +9,30 @@ Indica Native is an independent community project building a single-executable, 
 - **Releases:** [GitHub](https://github.com/PoeticInsanity/Indica-Native/releases) · [GTAHub mirror](https://git.gtahub.st/PoeticInsanity/Indica-Native/releases)
 - **Source:** [GitHub](https://github.com/PoeticInsanity/Indica-Native) · [GTAHub mirror](https://git.gtahub.st/PoeticInsanity/Indica-Native)
 
+## Installation
+
+1. Download only `Indica.exe` from the official [GitHub RC1 release](https://github.com/PoeticInsanity/Indica-Native/releases/tag/v0.1.0-rc.1) or [GTAHub mirror](https://git.gtahub.st/PoeticInsanity/Indica-Native/releases/tag/v0.1.0-rc.1).
+2. Place `Indica.exe` beside `game_scarlett_master.exe` in your own compatible game folder.
+3. Double-click `Indica.exe`.
+4. Choose your graphics preset in the first-run window and optionally enable the Desktop shortcut, then select **Play**.
+5. Accept the optional graphics SDK offer if you want those files when prompted.
+6. Wait for shader preparation and automatic launch.
+
+Subsequent launches: double-click `Indica.exe` again. No separate launcher, installer, or mod downloads are required for RC1.
+
+## Updating
+
+Fully close the game, then replace only `Indica.exe` with the new release. Your saves and settings are preserved.
+
+## Useful hotkeys
+
+- **F1** or **F10** - open or close the settings and tools menu.
+- **F2** - show or hide the "What limits FPS" box.
+- **F3** - show or hide the stats panel.
+- **F4** - open the bundled Kerosene menu when Kerosene is active (default key; a preserved custom key may apply).
+- **F6** - capture or release the mouse while using mouse and keyboard.
+- **F9** - cycle the performance overlay: Off -> FPS only -> Compact -> Full -> Off.
+
 ## What is Indica Native?
 
 Indica Native is an independent, Darner-based, single-executable project. It launches directly from one executable, passing through native shader preparation into the game without a separate desktop launcher, background app, launcher bridge, or extra Play step.
@@ -59,7 +83,7 @@ No live gameplay, GPU, DLAA/DLSS, F9/F10 input, trainer, audible achievement-sou
 
 ## Downloads and verification
 
-Official RC1 assets will be published on the GitHub and GTAHub releases linked from the project page when the release is live. When published, the release assets are `Indica.exe`, the corresponding-source archive `Indica-Native-RC1-source.zip`, `Indica-Native-RC1-licenses.zip`, `README.md`, `RELEASE-NOTES.md`, `LICENSE`, `NOTICE.md`, `CREDITS.md`, `THIRD-PARTY-NOTICES.md`, and `SHA256SUMS.txt`. `Indica-Native-RC1-licenses.zip` contains the 13 exact license/notice files (92,470 bytes) matching the source tree `licenses/` and the payload; nested `licenses/` paths are not uploaded individually as GitHub/GTAHub release assets (local staging may keep them extracted for verification). Only download from those linked release pages when live; see [docs/RC1-RELEASE-PACKAGE.md](docs/RC1-RELEASE-PACKAGE.md).
+Official RC1 assets are published on the GitHub and GTAHub releases linked from the project page. The release assets are `Indica.exe`, the corresponding-source archive `Indica-Native-RC1-source.zip`, `Indica-Native-RC1-licenses.zip`, `README.md`, `RELEASE-NOTES.md`, `LICENSE`, `NOTICE.md`, `CREDITS.md`, `THIRD-PARTY-NOTICES.md`, and `SHA256SUMS.txt`. `Indica-Native-RC1-licenses.zip` contains the 13 exact license/notice files (92,470 bytes) matching the source tree `licenses/` and the payload; nested `licenses/` paths are not uploaded individually as GitHub/GTAHub release assets (local staging may keep them extracted for verification). Only download from those linked release pages; see [docs/RC1-RELEASE-PACKAGE.md](docs/RC1-RELEASE-PACKAGE.md).
 
 To verify a download, compare its SHA-256 with `SHA256SUMS.txt` from the same release page. `SHA256SUMS.txt` covers all uploaded assets (including `Indica-Native-RC1-licenses.zip`, the top-level docs, source archive and executable) and does not cover itself. The source archive does not include the user-supplied sound file; see [docs/BUILDING.md](docs/BUILDING.md) and [docs/SOUND-PROVENANCE.md](docs/SOUND-PROVENANCE.md).
 
