@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/indica-native-lockup.svg" alt="Indica Native logo: violet Indica leaf above the drawn INDICA wordmark with NATIVE underneath" width="520">
+</p>
+
 # Indica Native
 
 **RC1 prerelease · Windows x64 · 29 December 2026**
