@@ -250,6 +250,43 @@ fn usual() {
     std::fs::write(Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("usual.bin"), names).expect("writing usual.bin");
 }
 
+/// Personal-achievement-sound embedding: `INDICA_ACHIEVEMENT_SOUND_PATH` names
+/// the exact user-supplied MP3 compiled into the binary; it is read at compile
+/// time only and never from Downloads at runtime. A marked personal build
+/// (`INDICA_PERSONAL_BUILD=1`) refuses to compile without it.
+fn embedded_achievement_sound() {
+    const EXPECTED_SIZE: u64 = 20_826;
+    println!("cargo:rerun-if-env-changed=INDICA_ACHIEVEMENT_SOUND_PATH");
+    let personal = std::env::var("INDICA_PERSONAL_BUILD").as_deref() == Ok("1");
+    let path = std::env::var_os("INDICA_ACHIEVEMENT_SOUND_PATH").filter(|value| !value.is_empty());
+    let generated = match path {
+        Some(path) => {
+            let path = Path::new(&path);
+            println!("cargo:rerun-if-changed={}", path.display());
+            let meta = std::fs::metadata(path)
+                .unwrap_or_else(|e| panic!("INDICA_ACHIEVEMENT_SOUND_PATH {}: {e}", path.display()));
+            assert!(meta.is_file(), "INDICA_ACHIEVEMENT_SOUND_PATH is not a regular file: {}", path.display());
+            assert_eq!(
+                meta.len(),
+                EXPECTED_SIZE,
+                "INDICA_ACHIEVEMENT_SOUND_PATH must be the exact {EXPECTED_SIZE}-byte supplied MP3: {}",
+                path.display()
+            );
+            let path = path
+                .canonicalize()
+                .unwrap_or_else(|e| panic!("INDICA_ACHIEVEMENT_SOUND_PATH {}: {e}", path.display()));
+            let path = path.to_str().expect("embedded achievement sound path must be UTF-8");
+            format!("pub(super) static EMBEDDED_SOUND: Option<&[u8]> = Some(include_bytes!({path:?}));\n")
+        }
+        None => {
+            assert!(!personal, "INDICA_PERSONAL_BUILD=1 requires INDICA_ACHIEVEMENT_SOUND_PATH to the supplied MP3");
+            "pub(super) static EMBEDDED_SOUND: Option<&[u8]> = None;\n".to_owned()
+        }
+    };
+    let out = Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("embedded_achievement_sound.rs");
+    std::fs::write(out, generated).expect("writing embedded_achievement_sound.rs");
+}
+
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(darner_profile_train)");
     println!("cargo:rustc-check-cfg=cfg(indica_private_preview)");
@@ -265,6 +302,7 @@ fn main() {
         private_preview_allowlist();
     }
     println!("cargo:rerun-if-changed=build.rs");
+    embedded_achievement_sound();
     build_pictures::write();
     forwarder();
     usual();
