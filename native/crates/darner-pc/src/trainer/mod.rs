@@ -3263,6 +3263,8 @@ mod tests {
     fn fire_flips_switches_and_asks_actions() {
         // fire() checks the active trainer; serialize with tests that change it.
         let _active_guard = crate::optional_mods::TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let previous_active = crate::optional_mods::active_trainer();
+        crate::optional_mods::set_active_trainer(crate::optional_mods::ActiveTrainer::Native);
         let inv = idx("invincible");
         let was = is_on(inv);
         fire(inv);
@@ -3274,5 +3276,6 @@ mod tests {
         assert!(ASKED.load() >> heal & 1 == 1);
         assert!(!is_on(heal));
         fire(usize::MAX);
+        crate::optional_mods::set_active_trainer(previous_active);
     }
 }

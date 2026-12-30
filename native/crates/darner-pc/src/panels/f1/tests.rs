@@ -1516,13 +1516,14 @@ fn selection_button_and_state_colours_follow_indica_tokens() {
 }
 
 #[test]
-fn trainer_choice_is_ui_only_and_points_at_native_in_n3() {
+fn trainer_choice_fresh_default_is_kerosene_off_and_explicit_legacy_native_is_preserved() {
     let status = trainer_choice::status(None);
-    assert_eq!((status.preferred.as_str(), status.active.as_str(), status.kerosene_available), ("kerosene", "native", false));
+    assert_eq!((status.preferred.as_str(), status.active.as_str(), status.kerosene_available), ("kerosene", "off", false));
     let native = trainer_choice::status(Some("native"));
     assert_eq!((native.preferred, native.active), (trainer_choice::TrainerChoice::Native, trainer_choice::TrainerChoice::Native));
     let off = trainer_choice::status(Some("off"));
     assert_eq!((off.preferred, off.active), (trainer_choice::TrainerChoice::Off, trainer_choice::TrainerChoice::Off));
+    assert_eq!(trainer_choice::TrainerChoice::VISIBLE.map(trainer_choice::TrainerChoice::as_str), ["kerosene", "off"]);
     // The notice keys are covered by all 12 catalogs (i18n completeness test); conflict notices remain visible.
     assert_eq!(trainer_choice::shared_note_keys().len(), 5);
 }
@@ -2076,9 +2077,10 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     assert!(crate::trainer::is_on(trainer));
     trainer::set(&file, trainer, false);
 
-    // The sentinel Trainer-choice row has three choices, preference persisted in this isolated temp
-    // menu_style.ini, labels/tags/notes rendered through the real input action path, and the selected
-    // active trainer applied (Native for default/unavailable Kerosene, Off for Off; no plugin/loader call).
+    // The sentinel Trainer-choice row hides stock Native by default: fresh/default offers
+    // Kerosene / Off (no Native fallback), preference persisted in this isolated temp
+    // menu_style.ini, labels/tags/notes rendered through the real input action path, and the
+    // selected active trainer applied (Off for default/unavailable Kerosene and Off; no plugin/loader call).
     let probe = || look::trainer_choice_ui_probe(state().as_mut().unwrap());
     let first = probe();
     if let Some(to) = &pictures {
@@ -2096,12 +2098,12 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
         menu::show(state().as_ref().unwrap());
         overlay::painted((output[0], output[1])).expect("menu repaints after Trainer previews");
     }
-    assert_eq!((first.values, first.value.as_str()), ((3, 0), i18n::text("trainer.choice.kerosene")));
+    assert_eq!((first.values, first.value.as_str()), ((2, 0), i18n::text("trainer.choice.kerosene")));
+    assert!(!first.native_options_visible, "stock Native trainer cards are hidden for fresh/default Trainer tab");
     assert_eq!(first.label, i18n::text("trainer.choice.label"));
-    assert_eq!(first.choices, ["trainer.choice.kerosene", "trainer.choice.native", "trainer.choice.off"].map(i18n::text).map(str::to_owned));
+    assert_eq!(first.choices, ["trainer.choice.kerosene", "trainer.choice.off"].map(i18n::text).map(str::to_owned));
     for (index, (pref, value_key, tag_key, note_key)) in [
         ("kerosene", "trainer.choice.kerosene", "trainer.choice.tag.kerosene", "trainer.choice.note.kerosene"),
-        ("native", "trainer.choice.native", "trainer.choice.tag.native", "trainer.choice.note.native"),
         ("off", "trainer.choice.off", "trainer.choice.tag.off", "trainer.choice.note.off"),
     ]
     .into_iter()
@@ -2116,10 +2118,10 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
         assert_eq!(menu_value(&file, "trainer_choice").as_deref(), Some(pref));
         assert!(menus().contains(&format!("trainer_choice = {pref}")));
         let shown = probe();
-        assert_eq!(shown.values, (3, index));
+        assert_eq!(shown.values, (2, index));
         assert_eq!(shown.label, i18n::text("trainer.choice.label"));
         assert_eq!(shown.value, i18n::text(value_key));
-        assert_eq!(shown.choices, ["trainer.choice.kerosene", "trainer.choice.native", "trainer.choice.off"].map(i18n::text).map(str::to_owned));
+        assert_eq!(shown.choices, ["trainer.choice.kerosene", "trainer.choice.off"].map(i18n::text).map(str::to_owned));
         assert!(shown.tags.iter().any(|tag| tag.eq_ignore_ascii_case(i18n::text(tag_key))), "tag {tag_key}: {:?}", shown.tags);
         assert!(shown.help_title.eq_ignore_ascii_case(i18n::text("trainer.choice.label")));
         assert!(shown.help_text.starts_with(i18n::text("trainer.choice.about")), "about text was not shown: {:?}", shown.help_text);
@@ -2128,25 +2130,44 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
             assert!(shown.notes.iter().any(|note| note == i18n::text(key)), "missing note {key}: {:?}", shown.notes);
         }
         assert!(shown.notes.iter().any(|note| note == i18n::text(note_key)));
-        // Truthful active backend: Off disables both trainers; unavailable Kerosene stays explicit with Native fallback.
-        let (expected_status, expected_active) = if pref == "off" {
-            (trainer_choice::TrainerChoice::Off, crate::optional_mods::ActiveTrainer::Off)
-        } else {
-            (trainer_choice::TrainerChoice::Native, crate::optional_mods::ActiveTrainer::Native)
-        };
-        assert_eq!(trainer_choice::status(Some(pref)).active, expected_status);
+        // Truthful active backend: unavailable Kerosene and Off both stay Off (no stock Native fallback).
+        assert_eq!(trainer_choice::status(Some(pref)).active, trainer_choice::TrainerChoice::Off);
         assert!(!trainer_choice::status(Some(pref)).kerosene_available);
-        assert_eq!(crate::optional_mods::active_trainer(), expected_active, "menu selection must update the active trainer");
+        assert_eq!(crate::optional_mods::active_trainer(), crate::optional_mods::ActiveTrainer::Off, "menu selection must update the active trainer");
     }
     // The input path wraps with RIGHT, steps back with LEFT and resets to the default preference with RESET.
     look::act_on(state().as_mut().unwrap(), RIGHT);
     assert_eq!(menu_value(&file, "trainer_choice").as_deref(), Some("kerosene"));
     let wrapped = probe();
-    assert_eq!((wrapped.values, wrapped.value.as_str()), ((3, 0), i18n::text("trainer.choice.kerosene")));
+    assert_eq!((wrapped.values, wrapped.value.as_str()), ((2, 0), i18n::text("trainer.choice.kerosene")));
     look::act_on(state().as_mut().unwrap(), LEFT);
     assert_eq!(menu_value(&file, "trainer_choice").as_deref(), Some("off"));
     let stepped_back = probe();
-    assert_eq!((stepped_back.values, stepped_back.value.as_str()), ((3, 2), i18n::text("trainer.choice.off")));
+    assert_eq!((stepped_back.values, stepped_back.value.as_str()), ((2, 1), i18n::text("trainer.choice.off")));
+    look::act_on(state().as_mut().unwrap(), RESET);
+    assert_eq!(menu_value(&file, "trainer_choice").as_deref(), Some("kerosene"));
+
+    // Legacy explicit Native in menu_style is never silently overwritten: it remains active
+    // and its own current value is shown alongside Kerosene/Off so it can be changed.
+    trainer_choice::set(state().as_mut().unwrap(), trainer_choice::TrainerChoice::Native);
+    assert_eq!(menu_value(&file, "trainer_choice").as_deref(), Some("native"));
+    assert_eq!(crate::optional_mods::active_trainer(), crate::optional_mods::ActiveTrainer::Native);
+    let legacy = probe();
+    assert_eq!((legacy.values, legacy.value.as_str()), ((3, 1), i18n::text("trainer.choice.native")));
+    assert!(legacy.native_options_visible, "legacy explicit Native keeps its stock trainer rows visible");
+    assert_eq!(legacy.choices, ["trainer.choice.kerosene", "trainer.choice.native", "trainer.choice.off"].map(i18n::text).map(str::to_owned));
+    if let Some(to) = &pictures {
+        // Legacy explicit Native keeps its stock cards visible plus the three-value choice row.
+        // Direct test set bypassed the UI note; clear any earlier Kerosene note for the preview.
+        state().as_mut().unwrap().menu.note = None;
+        assert!(look::show(state().as_ref().unwrap()), "Trainer legacy Native page paints");
+        menu::show(state().as_ref().unwrap());
+        let pane = overlay::painted((output[0], output[1])).expect("Trainer legacy Native page paints at 2560x1440");
+        png(&to.join("trainer-legacy-native-2560.png"), output, &pane);
+    }
+    look::act_on(state().as_mut().unwrap(), RIGHT);
+    assert_eq!(menu_value(&file, "trainer_choice").as_deref(), Some("off"));
+    assert_eq!(crate::optional_mods::active_trainer(), crate::optional_mods::ActiveTrainer::Off);
     look::act_on(state().as_mut().unwrap(), RESET);
     assert_eq!(menu_value(&file, "trainer_choice").as_deref(), Some("kerosene"));
 

@@ -18,8 +18,9 @@
 //! loadable files reach [`mods::load_verified_folders`]. `panels::load` only
 //! reads menu preferences and never loads a plugin a second time. F10 changes
 //! apply through [`apply_menu_preference`]. With production Kerosene
-//! unverified, Kerosene remains explicitly unavailable with a Native fallback,
-//! Native activates Native, and Off activates Off (both trainers inert).
+//! unverified, Kerosene (the default preference) remains explicitly unavailable
+//! and active stays Off (no silent stock-Native fallback); an explicit legacy
+//! Native preference still activates Native, and Off activates Off.
 //! F4 has no native FPS toggle/fallback: it routes only to an active verified
 //! Kerosene configured with F4 (default), once per press; zero plugin reads/loads happen.
 //!
@@ -77,6 +78,12 @@ pub const MANIFEST_FORMAT: &str = "indica-optional-plugin-v1";
 pub const MANIFEST_FORMAT_V2: &str = "indica-optional-plugin-v2";
 pub const KEROSENE_ID: &str = "kerosene";
 pub const KEROSENE_VERSION: &str = "0.14.1-alpha";
+/// Existing packaged Indica Purple Haze theme filename (under `live/Kerosene/themes/`).
+pub const KEROSENE_DEFAULT_THEME_FILE: &str = "indica-purple-haze.ini";
+/// Kerosene's own selected-theme preference key in `live/Kerosene/settings.ini`.
+pub const KEROSENE_SETTINGS_THEME_KEY: &str = "theme_file";
+/// Relative package path of the mutable Kerosene settings seed.
+pub const KEROSENE_SETTINGS_SEED_RELATIVE: &str = "live/Kerosene/settings.ini";
 pub const KEROSENE_CREDITS_GATE: &str =
     "Kerosene 0.14.1-alpha is MIT (ACDevkit and contributors); SDL3, THIRD-PARTY and ViceHook license/NOTICE gates must be satisfied before enabling";
 pub const F4_VK: u8 = 0x73;
@@ -323,16 +330,17 @@ pub struct TrainerRuntime {
 
 /// Resolve the truthful runtime state. Off always disables both trainers, even
 /// when Kerosene is unavailable. An unavailable Kerosene preference is reported
-/// explicitly and falls back to the built-in Native trainer for this session
-/// (`kerosene_available = false` plus the unavailable reason; never a silent
-/// substitution and never an unverified load). Once a verified allowlist/gate
-/// exists, Kerosene/Native/Off map directly to their backends.
+/// explicitly and leaves active Off for this session (no silent stock-Native
+/// fallback; `kerosene_available = false` plus the unavailable reason; never a
+/// silent substitution and never an unverified load). An explicit legacy Native
+/// preference still maps to Native; once a verified allowlist/gate exists,
+/// Kerosene/Native/Off map directly to their backends.
 pub fn resolve_trainer_runtime(preference: TrainerPreference, gate: &KeroseneGate) -> TrainerRuntime {
     match gate {
         KeroseneGate::Unavailable { reason } => {
             let active = match preference {
-                TrainerPreference::Off => ActiveTrainer::Off,
-                TrainerPreference::Native | TrainerPreference::Kerosene => ActiveTrainer::Native,
+                TrainerPreference::Native => ActiveTrainer::Native,
+                TrainerPreference::Kerosene | TrainerPreference::Off => ActiveTrainer::Off,
             };
             TrainerRuntime { preference, active, kerosene_available: false, unavailable_reason: Some(reason.clone()) }
         }
@@ -347,19 +355,19 @@ pub fn resolve_trainer_runtime(preference: TrainerPreference, gate: &KeroseneGat
     }
 }
 
-static ACTIVE_TRAINER: AtomicU8 = AtomicU8::new(1); // N3 production safe default: Native
+static ACTIVE_TRAINER: AtomicU8 = AtomicU8::new(2); // RC1 safe default: Off (stock Native hidden; Kerosene is default preference)
 #[cfg(test)]
 pub(crate) static TEST_ACTIVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static KEROSENE_MENU_KEY: AtomicU8 = AtomicU8::new(DEFAULT_KEROSENE_MENU_KEY);
 static KEROSENE_UI_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Currently active trainer backend (production defaults to Native safe behavior).
+/// Currently active trainer backend (safe initial value is Off until startup resolves).
 pub fn active_trainer() -> ActiveTrainer {
     ActiveTrainer::from_code(ACTIVE_TRAINER.load(Ordering::Relaxed))
 }
 
-/// Applies a resolved runtime state; production currently resolves to Native
-/// while Kerosene is unverified. Future verified activation can call this.
+/// Applies a resolved runtime state. Kerosene resolves Off while unverified;
+/// an explicit legacy Native choice resolves Native; Off resolves Off.
 pub fn set_active_trainer(active: ActiveTrainer) {
     ACTIVE_TRAINER.store(active.code(), Ordering::Relaxed);
 }
@@ -465,9 +473,9 @@ pub fn trainer_preference_from_settings_file(settings: &Path) -> TrainerPreferen
     menu_style_text(settings).map(|text| trainer_preference_from_menu_style(&text)).unwrap_or(TrainerPreference::Kerosene)
 }
 
-/// Startup opt-in is explicit: only a persisted `trainer_choice = kerosene`
-/// enables the approved Kerosene load. Missing, unknown or any other value
-/// defaults to Native (Off stays Off), so no plugin auto-enables.
+/// Startup preference resolution for RC1: missing/unknown keeps the Kerosene
+/// default (which loads only through the verified gate), explicit Off stays Off,
+/// and an explicit legacy `native` preference remains honored (file untouched).
 #[cfg(not(indica_private_preview))]
 fn explicit_startup_preference_from_settings_file(settings: &Path) -> TrainerPreference {
     match menu_style_text(settings)
@@ -475,9 +483,10 @@ fn explicit_startup_preference_from_settings_file(settings: &Path) -> TrainerPre
         .map(|value| value.trim().to_ascii_lowercase())
         .as_deref()
     {
-        Some("kerosene") => TrainerPreference::Kerosene,
         Some("off") => TrainerPreference::Off,
-        _ => TrainerPreference::Native,
+        Some("native") => TrainerPreference::Native,
+        Some("kerosene") | None => TrainerPreference::Kerosene,
+        Some(_) => TrainerPreference::Kerosene,
     }
 }
 
@@ -502,6 +511,110 @@ fn explicit_startup_preference_from_settings_file(settings: &Path) -> TrainerPre
 /// Load the preserved menu-key preference into runtime state (read-only on disk).
 pub fn load_menu_preferences(settings: &Path) {
     set_kerosene_menu_key(menu_key_from_settings_file(settings));
+}
+
+/// The selected `theme_file` value in Kerosene settings text, if non-empty.
+pub fn kerosene_theme_file(settings: &str) -> Option<String> {
+    menu_style_value(settings, KEROSENE_SETTINGS_THEME_KEY).filter(|value| !value.trim().is_empty())
+}
+
+/// Punch the existing Purple Haze Kerosene theme into a **fresh** settings seed:
+/// `theme_file=indica-purple-haze.ini`. This does not touch an existing user file;
+/// callers pass seed bytes only when creating an absent seed. An explicit non-empty
+/// `theme_file` already present in the seed is preserved; a blank one is filled.
+/// All other lines, comments, CRLF/LF style and BOM are kept byte-for-byte.
+pub fn fresh_kerosene_settings_seed(seed: &[u8]) -> Result<Vec<u8>, String> {
+    let text = std::str::from_utf8(seed).map_err(|_| "Kerosene settings seed is not valid UTF-8".to_owned())?;
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut replaced = false;
+    let mut saw_explicit = false;
+    let mut rebuilt = String::with_capacity(text.len() + 48);
+    for piece in text.split_inclusive('\n') {
+        let (line, ending) = match piece.strip_suffix('\n') {
+            Some(body) => match body.strip_suffix('\r') {
+                Some(body) => (body, "\r\n"),
+                None => (body, "\n"),
+            },
+            None => (piece, ""),
+        };
+        let uncommented = line.split('#').next().unwrap_or("");
+        let parsed = uncommented.split_once('=').map(|(key, value)| (key.trim(), value.trim()));
+        if let Some((key, value)) = parsed
+            && key.eq_ignore_ascii_case(KEROSENE_SETTINGS_THEME_KEY)
+        {
+            if value.is_empty() {
+                rebuilt.push_str(KEROSENE_SETTINGS_THEME_KEY);
+                rebuilt.push('=');
+                rebuilt.push_str(KEROSENE_DEFAULT_THEME_FILE);
+                rebuilt.push_str(ending);
+                replaced = true;
+            } else {
+                saw_explicit = true;
+                rebuilt.push_str(piece);
+            }
+        } else {
+            rebuilt.push_str(piece);
+        }
+    }
+    if saw_explicit {
+        return Ok(seed.to_vec());
+    }
+    if !replaced {
+        if !rebuilt.is_empty() && !rebuilt.ends_with('\n') {
+            rebuilt.push_str(newline);
+        }
+        rebuilt.push_str(KEROSENE_SETTINGS_THEME_KEY);
+        rebuilt.push('=');
+        rebuilt.push_str(KEROSENE_DEFAULT_THEME_FILE);
+        rebuilt.push_str(newline);
+    }
+    Ok(rebuilt.into_bytes())
+}
+
+/// Seed a fresh Kerosene settings file only when `settings_path` is absent. Existing
+/// mutable files (explicit user themes, edited settings, legacy files, directories or
+/// links) are never opened for writing, rewritten or normalized. The Purple Haze theme
+/// is selected only when the existing packaged theme file sits beside the seed under
+/// `themes/indica-purple-haze.ini`; otherwise the seed is copied without a theme key.
+/// Returns `true` only when this call created the file.
+pub fn seed_fresh_kerosene_settings(settings_path: &Path, seed: &[u8]) -> io::Result<bool> {
+    if fs_metadata_exists(settings_path) {
+        return Ok(false);
+    }
+    let theme_beside = settings_path
+        .parent()
+        .map(|dir| dir.join("themes").join(KEROSENE_DEFAULT_THEME_FILE))
+        .is_some_and(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()));
+    let bytes = if theme_beside {
+        fresh_kerosene_settings_seed(seed).map_err(io::Error::other)?
+    } else {
+        seed.to_vec()
+    };
+    if let Some(parent) = settings_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(settings_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    use std::io::Write as _;
+    let outcome = file.write_all(&bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = outcome {
+        let _ = std::fs::remove_file(settings_path);
+        return Err(error);
+    }
+    Ok(true)
+}
+
+fn fs_metadata_exists(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
 }
 
 /// The isolated root owning `settings.ini`. Real layouts are
@@ -1838,8 +1951,8 @@ impl StartupRecovery for FsRecovery {
 
 /// Truthful runtime state for a gate outcome. Only a `Loaded` verified plugin
 /// makes Kerosene active; `Disabled`/`Unavailable` stay explicit and fail closed
-/// (Kerosene preference falls back to Native with `kerosene_available = false`;
-/// Off remains Off).
+/// (Kerosene preference leaves active Off with `kerosene_available = false`;
+/// explicit Native remains Native; Off remains Off).
 pub fn runtime_for_outcome(preference: TrainerPreference, outcome: &GateOutcome) -> TrainerRuntime {
     match outcome {
         GateOutcome::Loaded { plugin_id, version, .. } => resolve_trainer_runtime(
@@ -1964,7 +2077,7 @@ pub(crate) fn apply_startup_settings_with(
     recovery: &mut dyn StartupRecovery,
 ) -> Option<(GateOutcome, TrainerRuntime)> {
     let Some(roots) = roots_from_settings(settings) else {
-        tracing::warn!("optional mods: settings path is outside an isolated root; keeping fail-closed Native trainer");
+        tracing::warn!("optional mods: settings path is outside an isolated root; keeping fail-closed trainer Off");
         return None;
     };
     let preference = explicit_startup_preference_from_settings_file(settings);
@@ -1988,7 +2101,7 @@ pub(crate) fn apply_panel_preferences(settings: &Path) {
 }
 
 /// Pure menu-boundary resolution honoring DARNER_NO_MODS and keeping a future
-/// verified Kerosene selection fail-closed until a verified startup load.
+/// verified Kerosene selection fail-closed (active Off) until a verified startup load.
 pub fn menu_runtime_for(preference: TrainerPreference, no_mods: bool, gate: &KeroseneGate) -> TrainerRuntime {
     if no_mods {
         return resolve_trainer_runtime(preference, &KeroseneGate::unavailable("DARNER_NO_MODS=1 opt-out"));
@@ -2003,7 +2116,7 @@ pub fn menu_runtime_for(preference: TrainerPreference, no_mods: bool, gate: &Ker
 }
 
 /// Menu boundary: apply Native/Off immediately, keep unavailable or opted-out
-/// Kerosene explicitly fail-closed (no filesystem, manifest or loader call).
+/// Kerosene explicitly fail-closed with active Off (no filesystem, manifest or loader call).
 pub fn apply_menu_preference(preference: TrainerPreference) -> TrainerRuntime {
     let gate = production_kerosene_gate();
     let runtime = menu_runtime_for(preference, production_no_mods(), &gate);
@@ -2452,7 +2565,7 @@ mod tests {
         assert!(!gate.available());
         assert!(gate.reason().unwrap_or_default().contains("not live-verified"));
         let runtime = resolve_trainer_runtime(TrainerPreference::Kerosene, &gate);
-        assert_eq!(runtime.active, ActiveTrainer::Native);
+        assert_eq!(runtime.active, ActiveTrainer::Off);
         assert!(!runtime.kerosene_available);
         assert!(runtime.unavailable_reason.is_some());
         let (out, reads, calls) = run_gate(&roots, TrainerPreference::Kerosene, BUILD, &production_allowlist(), false);
@@ -2648,14 +2761,14 @@ mod tests {
         assert!(!plugin_owns_ui_capture(ActiveTrainer::Kerosene, false));
         assert!(!plugin_owns_ui_capture(ActiveTrainer::Native, true));
         assert!(!plugin_owns_ui_capture(ActiveTrainer::Off, true));
-        // Verified gate maps all three preferences; unavailable keeps explicit safe Native behavior.
+        // Verified gate maps all three preferences; unavailable keeps only explicit legacy Native active (Kerosene -> Off).
         let verified = KeroseneGate::Verified { plugin_id: KEROSENE_ID.to_owned(), version: KEROSENE_VERSION.to_owned() };
         assert_eq!(resolve_trainer_runtime(TrainerPreference::Kerosene, &verified).active, ActiveTrainer::Kerosene);
         assert_eq!(resolve_trainer_runtime(TrainerPreference::Native, &verified).active, ActiveTrainer::Native);
         assert_eq!(resolve_trainer_runtime(TrainerPreference::Off, &verified).active, ActiveTrainer::Off);
         let unavailable = KeroseneGate::unavailable("not verified");
         let kerosene_off = resolve_trainer_runtime(TrainerPreference::Kerosene, &unavailable);
-        assert_eq!(kerosene_off.active, ActiveTrainer::Native);
+        assert_eq!(kerosene_off.active, ActiveTrainer::Off);
         assert!(!kerosene_off.kerosene_available && kerosene_off.unavailable_reason.is_some());
         assert_eq!(resolve_trainer_runtime(TrainerPreference::Native, &unavailable).active, ActiveTrainer::Native);
         // True Off semantics: Off disables both trainers regardless of Kerosene availability.
@@ -2691,6 +2804,141 @@ mod tests {
     }
 
     #[test]
+    fn fresh_purple_haze_theme_seed_and_mutable_file_preservation() {
+        let seed = b"# Indica QoL defaults for Kerosene 0.14.1-alpha\r\n# seed comments stay\r\nmenu_key=F4\r\nupdate_check=0\r\nworkshop_auto_themes=0\r\n";
+        let fresh = fresh_kerosene_settings_seed(seed).unwrap();
+        assert_eq!(
+            String::from_utf8(fresh.clone()).unwrap(),
+            "# Indica QoL defaults for Kerosene 0.14.1-alpha\r\n# seed comments stay\r\nmenu_key=F4\r\nupdate_check=0\r\nworkshop_auto_themes=0\r\ntheme_file=indica-purple-haze.ini\r\n"
+        );
+        assert_eq!(kerosene_theme_file(std::str::from_utf8(&fresh).unwrap()).as_deref(), Some("indica-purple-haze.ini"));
+        // Applying the default helper to its own fresh output is idempotent.
+        assert_eq!(fresh_kerosene_settings_seed(&fresh).unwrap(), fresh);
+
+        // Explicit user-selected themes in a seed are never replaced or normalized.
+        for explicit in [
+            "menu_key=F4\r\ntheme_file=indica.ini\r\n",
+            "theme_file = my-own-theme.ini\n",
+            "theme_file=supporter.ini",
+        ] {
+            assert_eq!(fresh_kerosene_settings_seed(explicit.as_bytes()).unwrap(), explicit.as_bytes(), "{explicit:?}");
+        }
+        // Blank default key is filled; comments mentioning the key are ignored.
+        assert_eq!(
+            String::from_utf8(fresh_kerosene_settings_seed(b"# theme_file=comment\nmenu_key=F4\ntheme_file = \n").unwrap()).unwrap(),
+            "# theme_file=comment\nmenu_key=F4\ntheme_file=indica-purple-haze.ini\n"
+        );
+        // BOM/comments stay in place when appending.
+        let bom = b"\xef\xbb\xbf# seed\nmenu_key=F4";
+        let with_bom = fresh_kerosene_settings_seed(bom).unwrap();
+        assert_eq!(&with_bom[..bom.len()], bom);
+        assert!(with_bom.ends_with(b"\ntheme_file=indica-purple-haze.ini\n"));
+        assert!(fresh_kerosene_settings_seed(b"\xff\xfe").is_err());
+    }
+
+    #[test]
+    fn fresh_theme_seed_only_writes_absent_file_and_preserves_existing_mutable_files() {
+        let (base, roots) = temp_root("theme-seed");
+        let dir = roots.root().join("mods/optional/kerosene/live/Kerosene");
+        let settings = dir.join("settings.ini");
+        let theme = dir.join("themes").join(KEROSENE_DEFAULT_THEME_FILE);
+        fs::create_dir_all(theme.parent().unwrap()).unwrap();
+        fs::write(&theme, b"synthetic theme bytes").unwrap();
+        let seed = b"menu_key=F4\nupdate_check=0\n";
+        assert!(seed_fresh_kerosene_settings(&settings, seed).unwrap());
+        let fresh = fs::read(&settings).unwrap();
+        assert_eq!(fresh, b"menu_key=F4\nupdate_check=0\ntheme_file=indica-purple-haze.ini\n");
+        assert_eq!(kerosene_theme_file(std::str::from_utf8(&fresh).unwrap()).as_deref(), Some("indica-purple-haze.ini"));
+
+        // Second call and an existing explicit/custom mutable file are never rewritten.
+        assert!(!seed_fresh_kerosene_settings(&settings, b"different seed").unwrap());
+        assert_eq!(fs::read(&settings).unwrap(), fresh);
+        let custom = b"# user modified\r\nmenu_key=F8\r\ntheme_file=indica.ini\r\ncustom=1\r\n";
+        fs::write(&settings, custom).unwrap();
+        assert!(!seed_fresh_kerosene_settings(&settings, seed).unwrap());
+        assert_eq!(fs::read(&settings).unwrap(), custom);
+        // Existing Alpha4 generated Kerosene config with the old blank theme selection is also
+        // mutable user state and is preserved (not silently rewritten to Purple Haze).
+        let existing_alpha4_default = b"# Kerosene settings (written by the menu; safe to edit while the game is closed)\nmenu_key=F4\ntheme_file=\nnew_seen=0.14.0:15f29b09\n";
+        fs::write(&settings, existing_alpha4_default).unwrap();
+        assert!(!seed_fresh_kerosene_settings(&settings, seed).unwrap());
+        assert_eq!(fs::read(&settings).unwrap(), existing_alpha4_default);
+        assert_eq!(kerosene_theme_file(std::str::from_utf8(existing_alpha4_default).unwrap()), None);
+
+        // Missing packaged theme asset: fresh seed is still created byte-identical, no dangling selection.
+        fs::remove_file(&theme).unwrap();
+        fs::remove_file(&settings).unwrap();
+        assert!(seed_fresh_kerosene_settings(&settings, seed).unwrap());
+        assert_eq!(fs::read(&settings).unwrap(), seed);
+        assert_eq!(kerosene_theme_file(std::str::from_utf8(&fs::read(&settings).unwrap()).unwrap()), None);
+        // A directory at the mutable path is also left untouched, not replaced.
+        fs::remove_file(&settings).unwrap();
+        fs::create_dir_all(&settings).unwrap();
+        assert!(!seed_fresh_kerosene_settings(&settings, seed).unwrap());
+        assert!(settings.is_dir());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rc1_trainer_fixtures_fresh_and_existing_alpha4_profiles() {
+        let _guard = TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_active_trainer(ActiveTrainer::Off);
+        let (base, roots) = temp_root("rc1-trainer-profiles");
+        let id = format!("{:08X}", crate::title::ID);
+        let settings = roots.data_dir().join(&id).join("settings.ini");
+        let menu_style = settings.parent().unwrap().join("menu_style.ini");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        fs::write(&settings, b"frame_rate = 30\n").unwrap();
+
+        // Fresh/default profile: missing menu_style selects Kerosene with F4 menu key;
+        // production gate unavailable leaves active Off (no hidden stock Native fallback).
+        assert!(!menu_style.exists());
+        let (out, runtime) = apply_startup_settings(&settings).expect("isolated root");
+        assert!(matches!(out, GateOutcome::Unavailable { .. }), "{out:?}");
+        assert_eq!(runtime.preference, TrainerPreference::Kerosene);
+        assert_eq!(runtime.active, ActiveTrainer::Off);
+        assert_eq!(active_trainer(), ActiveTrainer::Off);
+        assert!(!builtin_trainer_enabled(active_trainer()));
+        assert_eq!(menu_key_from_settings_file(&settings), F4_VK);
+        assert!(!menu_style.exists(), "startup must not write a fresh menu_style.ini");
+        assert_eq!(fs::read(&settings).unwrap(), b"frame_rate = 30\n");
+
+        // Existing Alpha4 profile menu_style values: Kerosene and Off stay Off-active;
+        // legacy explicit Native is preserved byte-for-byte and remains active Native.
+        for (text, want_pref, want_active) in [
+            ("trainer_choice = kerosene\nkerosene_menu_key = F4\n", TrainerPreference::Kerosene, ActiveTrainer::Off),
+            ("trainer_choice = off\n", TrainerPreference::Off, ActiveTrainer::Off),
+            ("trainer_choice = native\n", TrainerPreference::Native, ActiveTrainer::Native),
+            ("trainer_choice = unknown\n", TrainerPreference::Kerosene, ActiveTrainer::Off),
+            ("other = 1\n", TrainerPreference::Kerosene, ActiveTrainer::Off),
+        ] {
+            fs::write(&menu_style, text).unwrap();
+            let (out, runtime) = apply_startup_settings(&settings).expect("isolated root");
+            assert_eq!(runtime.preference, want_pref, "{text:?}");
+            assert_eq!(runtime.active, want_active, "{text:?}");
+            assert_eq!(active_trainer(), want_active, "{text:?}");
+            assert_eq!(builtin_trainer_enabled(active_trainer()), want_active == ActiveTrainer::Native, "{text:?}");
+            assert_eq!(fs::read_to_string(&menu_style).unwrap(), text, "mutable menu_style must stay unchanged");
+            if want_pref == TrainerPreference::Off {
+                assert!(matches!(out, GateOutcome::NotRequested { preference: TrainerPreference::Off }), "{out:?}");
+            } else if want_pref == TrainerPreference::Native {
+                assert!(matches!(out, GateOutcome::NotRequested { preference: TrainerPreference::Native }), "{out:?}");
+            } else {
+                assert!(matches!(out, GateOutcome::Unavailable { .. }), "{out:?}");
+            }
+        }
+
+        // F4 routing stays Kerosene-only once a verified Kerosene is active; Off never consumes it.
+        let f4 = route_trainer_key(ActiveTrainer::Kerosene, F4_VK, F4_VK, false);
+        assert_eq!(f4, KeyRoute::KeroseneMenu);
+        assert_eq!(route_trainer_key(ActiveTrainer::Off, F4_VK, F4_VK, false), KeyRoute::None);
+        assert_eq!(route_trainer_key(ActiveTrainer::Native, F4_VK, F4_VK, false), KeyRoute::None);
+
+        set_active_trainer(ActiveTrainer::Off);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn preference_resolution_off_is_truly_off_and_menu_wiring_applies_runtime() {
         let _guard = TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(parse_trainer_preference(None), TrainerPreference::Kerosene);
@@ -2710,10 +2958,10 @@ mod tests {
         assert_eq!(active_trainer(), ActiveTrainer::Native);
         assert!(builtin_trainer_enabled(active_trainer()));
         let kerosene = apply_menu_preference(TrainerPreference::Kerosene);
-        assert_eq!(kerosene.active, ActiveTrainer::Native);
+        assert_eq!(kerosene.active, ActiveTrainer::Off);
         assert!(!kerosene.kerosene_available);
         assert!(kerosene.unavailable_reason.is_some());
-        assert_eq!(active_trainer(), ActiveTrainer::Native);
+        assert_eq!(active_trainer(), ActiveTrainer::Off);
 
         // Outcome mapping: only a Loaded verified plugin makes Kerosene active.
         let loaded = GateOutcome::Loaded {
@@ -2723,12 +2971,12 @@ mod tests {
         };
         assert_eq!(runtime_for_outcome(TrainerPreference::Kerosene, &loaded).active, ActiveTrainer::Kerosene);
         let unavailable = GateOutcome::Unavailable { reason: "not verified".to_owned() };
-        assert_eq!(runtime_for_outcome(TrainerPreference::Kerosene, &unavailable).active, ActiveTrainer::Native);
+        assert_eq!(runtime_for_outcome(TrainerPreference::Kerosene, &unavailable).active, ActiveTrainer::Off);
         assert_eq!(runtime_for_outcome(TrainerPreference::Off, &unavailable).active, ActiveTrainer::Off);
         let disabled = GateOutcome::Disabled { reason: "DARNER_NO_MODS=1 opt-out".to_owned() };
-        assert_eq!(runtime_for_outcome(TrainerPreference::Kerosene, &disabled).active, ActiveTrainer::Native);
+        assert_eq!(runtime_for_outcome(TrainerPreference::Kerosene, &disabled).active, ActiveTrainer::Off);
         assert_eq!(runtime_for_outcome(TrainerPreference::Off, &disabled).active, ActiveTrainer::Off);
-        set_active_trainer(ActiveTrainer::Native);
+        set_active_trainer(ActiveTrainer::Off);
     }
 
     #[test]
@@ -2760,9 +3008,9 @@ mod tests {
         assert_eq!(active_trainer(), ActiveTrainer::Off);
         let (kerosene_out, kerosene_runtime) = apply_production_preference(&roots, TrainerPreference::Kerosene);
         assert!(matches!(kerosene_out, GateOutcome::Unavailable { .. } | GateOutcome::Disabled { .. }), "{kerosene_out:?}");
-        assert_eq!(kerosene_runtime.active, ActiveTrainer::Native);
+        assert_eq!(kerosene_runtime.active, ActiveTrainer::Off);
         assert!(!kerosene_runtime.kerosene_available && kerosene_runtime.unavailable_reason.is_some());
-        assert_eq!(active_trainer(), ActiveTrainer::Native);
+        assert_eq!(active_trainer(), ActiveTrainer::Off);
         let (native_out, native_runtime) = apply_production_preference(&roots, TrainerPreference::Native);
         assert!(matches!(native_out, GateOutcome::NotRequested { preference: TrainerPreference::Native } | GateOutcome::Disabled { .. }));
         assert_eq!(native_runtime.active, ActiveTrainer::Native);
@@ -2803,8 +3051,8 @@ mod tests {
         for (pref, allow, no_mods, expected_active) in [
             (TrainerPreference::Off, &production[..], false, ActiveTrainer::Off),
             (TrainerPreference::Native, &production[..], false, ActiveTrainer::Native),
-            (TrainerPreference::Kerosene, &production[..], false, ActiveTrainer::Native),
-            (TrainerPreference::Kerosene, &verified[..], true, ActiveTrainer::Native),
+            (TrainerPreference::Kerosene, &production[..], false, ActiveTrainer::Off),
+            (TrainerPreference::Kerosene, &verified[..], true, ActiveTrainer::Off),
         ] {
             let (out, runtime, reads, calls, recoveries) = run(pref, allow, no_mods);
             assert!(reads.is_empty(), "{pref:?}/{no_mods}: unexpected store reads {reads:?}");
@@ -2817,7 +3065,7 @@ mod tests {
             }
         }
         // Public production startup path with corrupt store: no mutation for Off/Native/unverified Kerosene.
-        for (pref, expected) in [(TrainerPreference::Off, ActiveTrainer::Off), (TrainerPreference::Native, ActiveTrainer::Native), (TrainerPreference::Kerosene, ActiveTrainer::Native)] {
+        for (pref, expected) in [(TrainerPreference::Off, ActiveTrainer::Off), (TrainerPreference::Native, ActiveTrainer::Native), (TrainerPreference::Kerosene, ActiveTrainer::Off)] {
             let (out, runtime) = apply_production_preference(&roots, pref);
             assert_eq!(runtime.active, expected);
             if pref == TrainerPreference::Kerosene {
@@ -2969,10 +3217,10 @@ mod tests {
     }
 
     #[test]
-    fn startup_settings_route_requires_explicit_kerosene_opt_in() {
+    fn startup_settings_route_defaults_to_kerosene_and_preserves_explicit_choices() {
         let _guard = TEST_ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        set_active_trainer(ActiveTrainer::Native);
-        let (base, roots) = temp_root("startup-explicit");
+        set_active_trainer(ActiveTrainer::Off);
+        let (base, roots) = temp_root("startup-defaults");
         let id = format!("{:08X}", crate::title::ID);
         let settings = roots.data_dir().join(&id).join("settings.ini");
         fs::create_dir_all(settings.parent().unwrap()).unwrap();
@@ -2980,13 +3228,15 @@ mod tests {
         let m = synthetic_manifest_v2(KEROSENE_ID, files, "ViceHook.dll");
         write_package(&roots, &m, files);
         let allow = vec![allowlist_for(&m)];
-        // Missing trainer_choice and unknown values must not auto-enable even
-        // with a verified allowlist/package in place.
-        for content in [None, Some("trainer_choice = unknown\n"), Some("trainer_choice = native\n")] {
+        let menu_style = settings.parent().unwrap().join("menu_style.ini");
+
+        // Missing/unknown/kerosene preferences keep the Kerosene default; with a
+        // verified allowlist the existing gate loads the host once (no duplicate route).
+        for content in [None, Some("trainer_choice = unknown\n"), Some("trainer_choice = kerosene\n")] {
             if let Some(content) = content {
-                fs::write(settings.parent().unwrap().join("menu_style.ini"), content).unwrap();
+                fs::write(&menu_style, content).unwrap();
             } else {
-                let _ = fs::remove_file(settings.parent().unwrap().join("menu_style.ini"));
+                let _ = fs::remove_file(&menu_style);
             }
             let reads = Rc::new(RefCell::new(Vec::new()));
             let calls = Rc::new(RefCell::new(Vec::new()));
@@ -2996,11 +3246,58 @@ mod tests {
             let mut recovery = RecordingRecovery { calls: recoveries.clone() };
             let (out, runtime) =
                 apply_startup_settings_with(&settings, BUILD, &allow, false, &mut io, &mut loader, &mut recovery).expect("isolated root resolves");
-            assert!(matches!(out, GateOutcome::NotRequested { preference: TrainerPreference::Native }), "{content:?}: {out:?}");
-            assert_eq!(runtime.active, ActiveTrainer::Native);
-            assert!(reads.borrow().is_empty() && calls.borrow().is_empty() && recoveries.borrow().is_empty());
+            assert!(matches!(out, GateOutcome::Loaded { .. }), "{content:?}: {out:?}");
+            assert_eq!(runtime.active, ActiveTrainer::Kerosene);
+            assert_eq!(calls.borrow().len(), 1, "{content:?}: host loads once");
+            assert_eq!(recoveries.borrow().len(), 1, "{content:?}: recovery once");
+            assert!(!reads.borrow().is_empty(), "{content:?}: verified store reads");
         }
-        set_active_trainer(ActiveTrainer::Native);
+
+        // Explicit Off and legacy explicit Native stay honored with zero store IO.
+        for (content, expected_pref, expected_active) in [
+            ("trainer_choice = off\n", TrainerPreference::Off, ActiveTrainer::Off),
+            ("trainer_choice = native\n", TrainerPreference::Native, ActiveTrainer::Native),
+        ] {
+            fs::write(&menu_style, content).unwrap();
+            let reads = Rc::new(RefCell::new(Vec::new()));
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let recoveries = Rc::new(RefCell::new(Vec::new()));
+            let mut io = RecordingIo { inner: FsIo, reads: reads.clone() };
+            let mut loader = RecordingLoader { calls: calls.clone(), fail: false };
+            let mut recovery = RecordingRecovery { calls: recoveries.clone() };
+            let (out, runtime) =
+                apply_startup_settings_with(&settings, BUILD, &allow, false, &mut io, &mut loader, &mut recovery).expect("isolated root resolves");
+            assert!(matches!(out, GateOutcome::NotRequested { preference } if preference == expected_pref), "{content:?}: {out:?}");
+            assert_eq!(runtime.active, expected_active, "{content:?}");
+            assert!(reads.borrow().is_empty() && calls.borrow().is_empty() && recoveries.borrow().is_empty(), "{content:?}");
+        }
+
+        // Production (unverified allowlist) keeps Kerosene unavailable and active Off,
+        // with zero store reads even when a fixture package is present.
+        fs::remove_file(&menu_style).unwrap();
+        let reads = Rc::new(RefCell::new(Vec::new()));
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let recoveries = Rc::new(RefCell::new(Vec::new()));
+        let mut io = RecordingIo { inner: FsIo, reads: reads.clone() };
+        let mut loader = RecordingLoader { calls: calls.clone(), fail: false };
+        let mut recovery = RecordingRecovery { calls: recoveries.clone() };
+        let (out, runtime) = apply_startup_settings_with(
+            &settings,
+            BUILD,
+            &production_allowlist(),
+            false,
+            &mut io,
+            &mut loader,
+            &mut recovery,
+        )
+        .expect("isolated root resolves");
+        assert!(matches!(out, GateOutcome::Unavailable { .. }), "{out:?}");
+        assert_eq!(runtime.preference, TrainerPreference::Kerosene);
+        assert_eq!(runtime.active, ActiveTrainer::Off);
+        assert!(!runtime.kerosene_available);
+        assert!(reads.borrow().is_empty() && calls.borrow().is_empty() && recoveries.borrow().is_empty());
+
+        set_active_trainer(ActiveTrainer::Off);
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -3057,7 +3354,7 @@ mod tests {
         let (out, runtime) =
             apply_startup_settings_with(&settings, BUILD, &allow, true, &mut io, &mut loader, &mut recovery).expect("isolated root resolves");
         assert!(matches!(out, GateOutcome::Disabled { .. }), "{out:?}");
-        assert_eq!(runtime.active, ActiveTrainer::Native);
+        assert_eq!(runtime.active, ActiveTrainer::Off);
         assert!(no_reads.borrow().is_empty() && no_calls.borrow().is_empty() && no_recoveries.borrow().is_empty());
 
         set_active_trainer(ActiveTrainer::Native);
@@ -3253,15 +3550,15 @@ mod tests {
 
         let verified = KeroseneGate::Verified { plugin_id: KEROSENE_ID.to_owned(), version: KEROSENE_VERSION.to_owned() };
         let kerosene_opt_out = menu_runtime_for(TrainerPreference::Kerosene, true, &verified);
-        assert_eq!(kerosene_opt_out.active, ActiveTrainer::Native);
+        assert_eq!(kerosene_opt_out.active, ActiveTrainer::Off);
         assert!(!kerosene_opt_out.kerosene_available);
         assert!(kerosene_opt_out.unavailable_reason.as_deref().is_some_and(|r| r.contains("DARNER_NO_MODS=1 opt-out")));
         assert_eq!(menu_runtime_for(TrainerPreference::Off, true, &verified).active, ActiveTrainer::Off);
         assert_eq!(menu_runtime_for(TrainerPreference::Native, true, &verified).active, ActiveTrainer::Native);
         assert!(!menu_runtime_for(TrainerPreference::Off, true, &verified).kerosene_available);
-        // Future verified menu selection without opt-out stays fail-closed until startup load.
+        // Future verified menu selection without opt-out stays fail-closed (Off) until startup load.
         let verified_menu = menu_runtime_for(TrainerPreference::Kerosene, false, &verified);
-        assert_eq!(verified_menu.active, ActiveTrainer::Native);
+        assert_eq!(verified_menu.active, ActiveTrainer::Off);
         assert!(!verified_menu.kerosene_available);
         assert!(verified_menu.unavailable_reason.as_deref().is_some_and(|r| r.contains("restart required")));
         // Status gate under opt-out is Unavailable, so status_with_gate reports unavailable.

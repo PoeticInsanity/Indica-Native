@@ -501,7 +501,12 @@ fn fill_share_controls(tabs: &mut [Tab]) {
 /// section's page open, its rows under the section's name.
 const TRAINER_OPTIONS: &str = "trainer.section.options";
 
-fn trainer_rows() -> Vec<Item> {
+fn trainer_rows(s: &State) -> Vec<Item> {
+    // RC1: stock Native trainer cards/options are hidden for fresh/default Kerosene/Off
+    // profiles; only the Trainer choice row remains, and legacy explicit Native keeps its rows.
+    if !super::trainer_choice::native_options_visible(s) {
+        return vec![Item::Trainer(super::trainer_choice::ITEM_INDEX)];
+    }
     match super::trainer::page() {
         None => (0..=super::trainer::BOUND)
             .map(Item::TrainerFold)
@@ -517,9 +522,13 @@ fn trainer_rows() -> Vec<Item> {
     }
 }
 
-/// How many of the Trainer tab's rows are cards (the cards page; none on a section's).
-fn trainer_cards() -> usize {
-    if super::trainer::page().is_none() { super::trainer::BOUND + 1 } else { 0 }
+/// How many of the Trainer tab's rows are cards (the cards page; none on a section's or when hidden).
+fn trainer_cards(s: &State) -> usize {
+    if super::trainer_choice::native_options_visible(s) && super::trainer::page().is_none() {
+        super::trainer::BOUND + 1
+    } else {
+        0
+    }
 }
 
 fn fill_pad_bindings(tabs: &mut [Tab]) {
@@ -1155,7 +1164,7 @@ fn tabs(s: &State) -> Vec<Tab> {
     // Don't tempt me: no Trainer tab.
     if !crate::panels::f1::base::trainer::locked() {
         let title = super::trainer::page().map_or(TRAINER_OPTIONS, super::trainer::section_key);
-        tabs.insert(after_controls, Tab { name: TRAINER, sections: vec![Section { title, items: trainer_rows() }] });
+        tabs.insert(after_controls, Tab { name: TRAINER, sections: vec![Section { title, items: trainer_rows(s) }] });
     }
     // Online, a tab of its own after the Trainer's (`super::online`).
     let after_trainer = tabs.iter().position(|t| t.name == TRAINER).or_else(|| tabs.iter().position(|t| t.name == "look.tab.controls")).map_or(tabs.len(), |i| i + 1);
@@ -2044,7 +2053,12 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
             let r = neural::row(k);
             Some((r.values.len(), r.at))
         }
-        Item::Trainer(i) if super::trainer_choice::is_item(i) => Some((super::trainer_choice::TrainerChoice::ALL.len(), super::trainer_choice::current(s).index())),
+        Item::Trainer(i) if super::trainer_choice::is_item(i) => {
+            let cur = super::trainer_choice::current(s);
+            let choices = super::trainer_choice::TrainerChoice::choices(cur);
+            let at = choices.iter().position(|c| *c == cur).unwrap_or(0);
+            Some((choices.len(), at))
+        }
         Item::Trainer(i) if super::trainer::is_toggle(i) => Some((2, usize::from(crate::panels::f1::base::trainer::is_on(i)))),
         Item::Opt(o) if s.opts[o].env.is_none() => Some((s.opts[o].def.choices.len() + 1, menu::index(s.opts[o].wanted))),
         Item::Text => Some((TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(TEXT_DEFAULT))),
@@ -2083,7 +2097,9 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             s.menu.note = Some(super::trainer::spawn_picked(c));
         }
         Item::Trainer(i) if super::trainer_choice::is_item(i) => {
-            let choice = super::trainer_choice::TrainerChoice::from_index(to);
+            let cur = super::trainer_choice::current(s);
+            let choices = super::trainer_choice::TrainerChoice::choices(cur);
+            let Some(choice) = choices.get(to % choices.len().max(1)).copied() else { return };
             super::trainer_choice::set(s, choice);
             s.menu.note = Some(t(choice.note_key()).to_owned());
         }
@@ -2759,7 +2775,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     // Trainer cards are three a line: the arrows move between them, and Enter (A, Cross)
     // takes one, whose value left and right then change until Enter or back lets it go.
     let cards = if tabs[tab].name == TRAINER {
-        trainer_cards()
+        trainer_cards(s)
     } else {
         0
     };
@@ -2873,8 +2889,10 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 menu::set_value(s, "text", (to != TEXT_DEFAULT).then_some(TEXTS[to].0));
             }
             Some(&Item::Trainer(i)) if super::trainer_choice::is_item(i) => {
-                let now = super::trainer_choice::current(s).index();
-                let n = super::trainer_choice::TrainerChoice::ALL.len();
+                let cur = super::trainer_choice::current(s);
+                let choices = super::trainer_choice::TrainerChoice::choices(cur);
+                let now = choices.iter().position(|c| *c == cur).unwrap_or(0);
+                let n = choices.len();
                 let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
                 set_to(s, Item::Trainer(i), to);
             }
@@ -3422,10 +3440,11 @@ fn view(s: &State) -> View {
                 },
                 Item::Trainer(i) if super::trainer_choice::is_item(i) => {
                     let cur = super::trainer_choice::current(s);
+                    let choices = super::trainer_choice::TrainerChoice::choices(cur);
                     Line::Row {
                         label: t("trainer.choice.label").to_owned(),
                         value: t(cur.label_key()).to_owned(),
-                        values: super::trainer_choice::TrainerChoice::ALL.iter().map(|c| t(c.label_key()).to_owned()).collect(),
+                        values: choices.iter().map(|c| t(c.label_key()).to_owned()).collect(),
                         control: Control::Choice,
                         dim: false,
                         pending: false,
@@ -3729,7 +3748,10 @@ fn view(s: &State) -> View {
         ),
         Some(&Item::Trainer(i)) if super::trainer_choice::is_item(i) => {
             let pref = super::trainer_choice::current(s);
-            let options = super::trainer_choice::TrainerChoice::ALL.iter().map(|c| (t(c.label_key()).to_owned(), *c == pref)).collect();
+            let options = super::trainer_choice::TrainerChoice::choices(pref)
+                .iter()
+                .map(|c| (t(c.label_key()).to_owned(), *c == pref))
+                .collect();
             let mut notes = vec![t(pref.note_key()).to_owned()];
             notes.extend(super::trainer_choice::shared_note_keys().iter().map(|key| t(key).to_owned()));
             (t("trainer.choice.label").to_owned(), t("trainer.choice.about").to_owned(), options, notes)
@@ -4043,7 +4065,7 @@ fn view(s: &State) -> View {
     }
     // Only the trainer uses a card grid.
     let quick = if tabs[tab].name == TRAINER && s.menu.look.search.is_none() {
-        trainer_cards()
+        trainer_cards(s)
     } else {
         0
     };
@@ -4592,6 +4614,7 @@ pub(super) struct TrainerChoiceProbe {
     pub help_title: String,
     pub help_text: String,
     pub notes: Vec<String>,
+    pub native_options_visible: bool,
 }
 
 /// Test seam: render the Trainer tab on the cards page with the sentinel row selected and return what the menu shows.
@@ -4605,6 +4628,7 @@ pub(super) fn trainer_choice_ui_probe(s: &mut State) -> TrainerChoiceProbe {
         .iter()
         .position(|item| matches!(item, Item::Trainer(i) if super::trainer_choice::is_item(*i)))
         .expect("Trainer choice row is present");
+    let native_options_visible = list.iter().any(|item| matches!(item, Item::TrainerFold(_) | Item::TrainerTempt));
     s.menu.look.tab = tab;
     s.menu.look.row.resize(tab + 1, 0);
     s.menu.look.row[tab] = item_index;
@@ -4625,7 +4649,7 @@ pub(super) fn trainer_choice_ui_probe(s: &mut State) -> TrainerChoiceProbe {
         _ => panic!("Trainer choice row is the picked line"),
     };
     let tags = view.tags.get(picked).cloned().unwrap_or_default().into_iter().map(|(word, _)| word).collect();
-    TrainerChoiceProbe { values, label, value, choices, tags, help_title: view.help_title, help_text: view.help_text, notes: view.notes }
+    TrainerChoiceProbe { values, label, value, choices, tags, help_title: view.help_title, help_text: view.help_text, notes: view.notes, native_options_visible }
 }
 
 #[cfg(test)]
