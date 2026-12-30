@@ -88,7 +88,10 @@ fn main() {
             .define("HAVE_LRINT", None)
             .define("ENABLE_HARDENING", None)
             .warnings(false)
-            .opt_level(2);
+            .opt_level(2)
+            // Public release builds must not embed the build machine's source path in C
+            // debug info; libopus is compiled without debug info (behavior unchanged).
+            .debug(false);
         if x86 {
             b.define("OPUS_HAVE_RTCD", None)
                 .define("CPU_INFO_BY_C", None)
