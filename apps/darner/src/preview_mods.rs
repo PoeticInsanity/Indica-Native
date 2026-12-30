@@ -12,10 +12,13 @@
 //! On later starts, the exact runtime-generated files the pinned mods write
 //! (`RUNTIME_FILES`) and the pinned seed files the runtime legitimately
 //! rewrites (`MUTABLE_SEED_FILES`) are accepted and preserved byte-for-byte.
-//! Every other embedded payload file is still verified against its embedded
-//! hash; missing embedded files are still written atomically, and unexpected
-//! files/directories, executable additions, reparse points and oversized
-//! allowed runtime/seed entries are still rejected.
+//! The embedded fresh `live/Kerosene/settings.ini` seed selects the existing
+//! Purple Haze theme (`theme_file=indica-purple-haze.ini`); existing seeds are
+//! never overwritten, so explicit user themes and existing Alpha4 seeds stay
+//! untouched. Every other embedded payload file is still verified against its
+//! embedded hash; missing embedded files are still written atomically, and
+//! unexpected files/directories, executable additions, reparse points and
+//! oversized allowed runtime/seed entries are still rejected.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -341,6 +344,14 @@ mod tests {
             let bytes = std::fs::read(&path).unwrap();
             assert_eq!(blake3::hash(&bytes).to_hex().as_str(), part.hash, "{}", part.name);
         }
+        // Packaged fresh extraction gets the Purple Haze default via the embedded seed;
+        // existing mutable seeds are preserved on later starts (tested below).
+        let fresh_seed = std::fs::read(base.join("live/Kerosene/settings.ini")).unwrap();
+        assert_eq!(fresh_seed.len(), 878, "fresh Kerosene settings seed size");
+        let theme_lines: Vec<&[u8]> = fresh_seed.split(|&b| b == b'\n').filter(|line| line.starts_with(b"theme_file=")).collect();
+        assert_eq!(theme_lines, [b"theme_file=indica-purple-haze.ini".as_slice()], "fresh seed selects Purple Haze once");
+        assert!(fresh_seed.ends_with(b"theme_file=indica-purple-haze.ini\n"), "fresh seed ends with Purple Haze line");
+        assert!(base.join("live/Kerosene/themes/indica-purple-haze.ini").is_file(), "Purple Haze theme asset extracted beside seed");
         assert_eq!(extract_package(&base, PARTS).unwrap(), 0);
 
         let first = &PARTS[0];
