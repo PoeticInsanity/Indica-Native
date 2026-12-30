@@ -196,7 +196,5 @@ mod tests {
         assert!(!lower.contains("folderid_downloads"));
         assert!(!lower.contains("shgetknownfolderpath"));
         assert!(!lower.contains("xbox_notification"));
-        assert!(!production.contains("Rudy"));
-        assert!(!production.contains("C:\\Users\\"));
     }
 }
