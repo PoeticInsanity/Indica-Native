@@ -16,6 +16,22 @@ The graphics-heap twin, the 256-byte constant buffers and the conditional flag s
 
 The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/user/Virtual_Spare_3037/).
 
+## Indica Native RC1 bundled components and embedded sound
+
+Indica Native RC1 includes five bundled optional components and an embedded achievement unlock sound. Full notices and license texts are in [NOTICE.md](NOTICE.md), [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), the `licenses/` files listed there (13 files, 92,470 bytes), and [docs/SOUND-PROVENANCE.md](docs/SOUND-PROVENANCE.md).
+
+**Bundled components:**
+
+- **Kerosene 0.14.1-alpha** by **ACDevkit and the Kerosene contributors** (https://github.com/ACDevkit/Kerosene, https://kerosene.gg) - MIT. Its packaged `THIRD-PARTY.txt` credits third-party contributors and research; those notices ship unchanged.
+- **ViceHook 0.33.0** by **Ethan Aldrich** (https://github.com/0x000NULL/vicehook) - MIT; single shared host for Kerosene, Fair Races and Spotify Radio. Its `NOTICE.md` credits MinHook (TsudaKageyu), GTA VI NativeDB contributors (CC BY 4.0), VISE, gta6-mod-sdk, QuickJS, Roslyn, Lua, Luau, vicerpf and related material.
+- **Indica Purple Haze** by the **Indica contributors** - GPL-3.0-or-later; Kerosene-dependent theme adapted from the prior Vodka Indica Kerosene theme (`indica.ini`); Indica leaf artwork reused as banner particles. Kerosene and its authors remain credited under MIT; no affiliation or endorsement is claimed. GPL source assets are included under `contrib/purple-haze/`.
+- **Fair Races 0.4.1** by **Glenn McClelland** (project page `https://gta6-mods.fr/en/fair-races/`, author `har0x`) - MIT; native-handler scan adapted from ViceHook. Bundled from the verified local MIT archive; no official direct URL or source repository is pinned, and upstream testing is limited to vodka/larp 1.0.2.1 with ViceHook 0.3.5.
+- **Spotify Radio 0.3.3** by **c4k3ss** (https://github.com/c4k3ss/GTA-VI-Spotify-Radio) - MIT; pinned 0.3.3 only. Requires the Spotify desktop app (Free or Premium; not the web player) and Windows 11; not affiliated with Rockstar Games, Take-Two Interactive or Spotify.
+
+**Embedded achievement unlock sound:** the RC1 executable embeds a **user-supplied Xbox 360 achievement sound** (20,826 bytes; SHA-256 `fc91ac82495869b191e70a3bf555f7f5b44ef63704da0bae4106414bb1f40bae`) at build time for non-blocking, silent-on-error playback alongside the visual unlock toast. This is a user-supplied asset; Indica makes **no license claim or assertion** about it. Provenance and redistribution basis remain separately under review. The sound file is not included in the source archive; see [docs/SOUND-PROVENANCE.md](docs/SOUND-PROVENANCE.md).
+
+## Darner contributors
+
 - 0x4e454f
 - 0xkn0wh3r3
 - 101Leafy
