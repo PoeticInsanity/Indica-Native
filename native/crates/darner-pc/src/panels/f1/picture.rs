@@ -93,6 +93,8 @@ impl NamedPreset {
                 ("upscaler_sharpening", "off"),
                 ("frame_generation", "off"),
                 ("ray_tracing", "default"),
+                ("ray_reconstruction", "on"),
+                ("rr_raw", "on"),
                 ("texture_detail", "full"),
                 ("draw_distance", "100%"),
                 ("crowd_density", "100%"),
@@ -108,6 +110,8 @@ impl NamedPreset {
                 ("frame_generator", "default"),
                 ("reflex", "on"),
                 ("ray_tracing", "default"),
+                ("ray_reconstruction", "on"),
+                ("rr_raw", "on"),
                 ("texture_detail", "full"),
                 ("draw_distance", "100%"),
                 ("crowd_density", "100%"),
@@ -136,7 +140,8 @@ impl NamedPreset {
             ],
             NamedPreset::Ultra => &[
                 ("upscaler", "dlss"),
-                ("upscaler_mode", "quality"),
+                // User direction: Ultra is DLSS at native 1.0 (DLAA); manual Quality stays available.
+                ("upscaler_mode", "native"),
                 ("upscaler_sharpening", "off"),
                 ("ray_reconstruction", "on"),
                 ("frame_generation", "2x"),

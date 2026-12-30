@@ -64,11 +64,11 @@ impl PresetId {
         }
     }
 
-    /// The preset's own Raw reflections / Ray Reconstruction value. Only Ultra
-    /// declares them in the legacy contract (`dlss_rr: true`, `rr_reflections:
-    /// raw`); the other three rest-default them, which leaves raw off.
+    /// The preset's own Raw reflections / Ray Reconstruction default: Series X,
+    /// PS5 Pro and Ultra default both on; Series S alone leaves both off (manual
+    /// controls remain available for every preset).
     pub(crate) fn raw_on(self) -> bool {
-        matches!(self, PresetId::Ultra)
+        matches!(self, PresetId::SeriesX | PresetId::Ps5Pro | PresetId::Ultra)
     }
 }
 
@@ -290,6 +290,8 @@ fn overlay_explicit(preset: PresetId, settings: &mut BTreeMap<String, String>, m
             set(settings, "upscaler_sharpening", "off");
             set(settings, "frame_generation", "off");
             set(settings, "ray_tracing", DEFAULT_VALUE);
+            set(settings, "ray_reconstruction", "on");
+            set(settings, "rr_raw", "on");
             set(settings, "texture_detail", "full");
             set(settings, "draw_distance", "100%");
             set(settings, "crowd_density", "100%");
@@ -310,6 +312,8 @@ fn overlay_explicit(preset: PresetId, settings: &mut BTreeMap<String, String>, m
             // reflex = card in the legacy contract resolves to Recommended else on.
             set(settings, "reflex", "on");
             set(settings, "ray_tracing", DEFAULT_VALUE);
+            set(settings, "ray_reconstruction", "on");
+            set(settings, "rr_raw", "on");
             set(settings, "texture_detail", "full");
             set(settings, "draw_distance", "100%");
             set(settings, "crowd_density", "100%");
@@ -338,7 +342,8 @@ fn overlay_explicit(preset: PresetId, settings: &mut BTreeMap<String, String>, m
         }
         PresetId::Ultra => {
             set(settings, "upscaler", "dlss");
-            set(settings, "upscaler_mode", "quality");
+            // User direction: Ultra is DLSS at native 1.0 (DLAA); manual Quality stays available.
+            set(settings, "upscaler_mode", "native");
             // The legacy contract's `sharpen` default is 0 (off); Native's
             // `upscaler_sharpening` layer default is 0.2, so write off explicitly.
             set(settings, "upscaler_sharpening", "off");
@@ -1058,9 +1063,15 @@ mod tests {
         assert_eq!(PresetId::ALL.map(PresetId::legacy_id), ["balanced", "console", "ps5pronative", "quality"]);
         assert_eq!(PresetId::ALL.map(|p| tr(p.label_key())), ["Series S", "Series X", "PS5 Pro", "Ultra"]);
         // Ultra is the original quality preset (never the F10 picture_preset "ultra").
-        assert!(tr(Ultra.line_key()).contains("DLSS Quality"));
+        assert!(tr(Ultra.line_key()).contains("DLSS Native"));
+        assert!(tr(Ultra.line_key()).contains("Ray Reconstruction"));
         assert!(tr(Ultra.line_key()).contains("Raw reflections"));
         assert!(tr(Ultra.line_key()).contains("1440p"));
+        for preset in [SeriesX, Ps5Pro, Ultra] {
+            assert!(tr(preset.line_key()).contains("Ray Reconstruction"), "{preset:?}");
+            assert!(tr(preset.line_key()).contains("Raw reflections"), "{preset:?}");
+        }
+        assert!(!tr(SeriesS.line_key()).contains("Raw reflections"));
     }
 
     #[test]
@@ -1084,7 +1095,7 @@ mod tests {
 
     #[test]
     fn series_s_and_series_x_plan_the_console_fields_and_reset_other_preset_fields() {
-        for (preset, console) in [(SeriesS, "series-s"), (SeriesX, "series-x")] {
+        for (preset, console, rr_raw_default) in [(SeriesS, "series-s", "default"), (SeriesX, "series-x", "on")] {
             let mut model = FirstRunModel::new(None, &env_none);
             model.set_preset(Some(preset));
             let plan = model.plan();
@@ -1098,8 +1109,10 @@ mod tests {
             assert_eq!(plan.settings.get("draw_distance").map(String::as_str), Some("100%"));
             assert_eq!(plan.settings.get("crowd_density").map(String::as_str), Some("100%"));
             assert_eq!(plan.settings.get("traffic_density").map(String::as_str), Some("100%"));
-            assert_eq!(plan.settings.get("ray_reconstruction").map(String::as_str), Some("default"));
-            assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("default"));
+            assert_eq!(plan.settings.get("ray_reconstruction").map(String::as_str), Some(rr_raw_default), "{preset:?}");
+            assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some(rr_raw_default), "{preset:?}");
+            assert_eq!(model.raw_shown(), preset.raw_on(), "{preset:?}: raw checkbox default");
+            assert_eq!(model.raw_shown(), preset == SeriesX, "{preset:?}: only Series X of this pair defaults raw on");
             assert_eq!(plan.menu.get("aniso"), Some(&None));
             // Every preset-owned setting, including the former non-reset rows,
             // gets a destination value so nothing from a previous preset leaks.
@@ -1137,6 +1150,9 @@ mod tests {
         assert_eq!(s.get("frame_generator").map(String::as_str), Some("default"));
         assert_eq!(s.get("reflex").map(String::as_str), Some("on"));
         assert_eq!(s.get("ray_tracing").map(String::as_str), Some("default"));
+        assert_eq!(s.get("ray_reconstruction").map(String::as_str), Some("on"), "PS5 Pro defaults RR on");
+        assert_eq!(s.get("rr_raw").map(String::as_str), Some("on"), "PS5 Pro defaults Raw reflections on");
+        assert!(model.raw_shown(), "PS5 Pro raw checkbox default on");
         assert_eq!(s.get("texture_detail").map(String::as_str), Some("full"));
         assert_eq!(s.get("frame_rate").map(String::as_str), Some("60"));
         assert_eq!(s.get("resolution").map(String::as_str), Some("2560x1440"));
@@ -1182,7 +1198,7 @@ mod tests {
         assert_eq!(plan.menu.get("console"), Some(&None), "Ultra resets console to default/auto");
         assert_eq!(plan.menu.get("aniso"), Some(&Some("16".into())));
         assert_eq!(s.get("upscaler").map(String::as_str), Some("dlss"));
-        assert_eq!(s.get("upscaler_mode").map(String::as_str), Some("quality"));
+        assert_eq!(s.get("upscaler_mode").map(String::as_str), Some("native"), "Ultra uses DLSS native 1.0 (DLAA)");
         assert_eq!(s.get("upscaler_sharpening").map(String::as_str), Some("off"), "legacy sharpen default 0 -> native off, not native default 0.2");
         assert_eq!(s.get("ray_reconstruction").map(String::as_str), Some("on"));
         assert_eq!(s.get("rr_raw").map(String::as_str), Some("on"));
@@ -1243,23 +1259,24 @@ mod tests {
 
     #[test]
     fn changing_raw_after_a_preset_becomes_custom_but_keeps_the_presets_other_values() {
-        let mut model = FirstRunModel::new(None, &env_none);
-        model.set_preset(Some(Ultra));
-        assert!(model.raw_shown());
-        assert!(model.toggle_raw());
-        assert!(!model.raw_shown());
-        assert_eq!(model.derived(), None, "changing raw afterwards is Custom, never a named preset");
-        let plan = model.plan();
-        // Other Ultra values stay, raw is off, RR stays as the preset set it.
-        assert_eq!(plan.settings.get("upscaler").map(String::as_str), Some("dlss"));
-        assert_eq!(plan.settings.get("ray_reconstruction").map(String::as_str), Some("on"));
-        assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("off"));
-        // Toggle raw back on: still Custom, both on again.
-        assert!(model.toggle_raw());
-        assert_eq!(model.derived(), None);
-        let plan = model.plan();
-        assert_eq!(plan.settings.get("ray_reconstruction").map(String::as_str), Some("on"));
-        assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("on"));
+        for preset in [SeriesX, Ps5Pro, Ultra] {
+            let mut model = FirstRunModel::new(None, &env_none);
+            model.set_preset(Some(preset));
+            assert!(model.raw_shown(), "{preset:?}: raw default on");
+            assert!(model.toggle_raw());
+            assert!(!model.raw_shown());
+            assert_eq!(model.derived(), None, "{preset:?}: changing raw afterwards is Custom, never a named preset");
+            let plan = model.plan();
+            // Other preset values stay, raw is off, RR stays on as the preset set it.
+            assert_eq!(plan.settings.get("ray_reconstruction").map(String::as_str), Some("on"), "{preset:?}");
+            assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("off"), "{preset:?}");
+            // Toggle raw back on: still Custom, both on again.
+            assert!(model.toggle_raw());
+            assert_eq!(model.derived(), None);
+            let plan = model.plan();
+            assert_eq!(plan.settings.get("ray_reconstruction").map(String::as_str), Some("on"));
+            assert_eq!(plan.settings.get("rr_raw").map(String::as_str), Some("on"));
+        }
     }
 
     #[test]
@@ -1477,6 +1494,11 @@ mod tests {
             ],
             SeriesX => {
                 let mut v = expected_explicit(SeriesS);
+                for (key, value) in &mut v {
+                    if matches!(*key, "ray_reconstruction" | "rr_raw") {
+                        *value = "on";
+                    }
+                }
                 v.push(("frame_rate", "default"));
                 v
             }
@@ -1489,8 +1511,8 @@ mod tests {
                 ("frame_generator", "default"),
                 ("reflex", "on"),
                 ("ray_tracing", "default"),
-                ("ray_reconstruction", "default"),
-                ("rr_raw", "default"),
+                ("ray_reconstruction", "on"),
+                ("rr_raw", "on"),
                 ("texture_detail", "full"),
                 ("draw_distance", "100%"),
                 ("crowd_density", "100%"),
@@ -1519,7 +1541,7 @@ mod tests {
             ],
             Ultra => vec![
                 ("upscaler", "dlss"),
-                ("upscaler_mode", "quality"),
+                ("upscaler_mode", "native"),
                 // Legacy graphics contract `sharpen` default is 0 (off); Native's
                 // `upscaler_sharpening` layer default would otherwise be 0.2.
                 ("upscaler_sharpening", "off"),
@@ -1738,7 +1760,7 @@ mod tests {
                 assert!(menu.lines().any(|l| l.trim() == preserved), "{preset:?}: missing preserved menu line {preserved}:\n{menu}");
             }
             // Raw opt-in read by the outer launcher/native prep: only Ultra turns it on.
-            assert_eq!(existing_raw_on(Some(&settings), &env_none), preset == Ultra, "{preset:?} raw opt-in");
+            assert_eq!(existing_raw_on(Some(&settings), &env_none), preset.raw_on(), "{preset:?} raw opt-in");
             assert_eq!(part_files(f.settings.parent().unwrap()), 0, "{preset:?}: no staging files left");
             assert_eq!(std::fs::read_dir(&f.desktop).unwrap().count(), 0, "{preset:?}: no shortcut created");
             let _ = std::fs::remove_dir_all(&f.dir);
@@ -1939,7 +1961,7 @@ mod tests {
     }
 
     #[test]
-    fn existing_raw_rr_overrides_are_reset_by_non_ultra_presets_and_ultra_sets_both_on() {
+    fn existing_raw_rr_overrides_are_reset_by_series_s_and_set_on_by_other_presets() {
         for (tag, existing) in [
             ("rr-on-raw-off", "[picture]\nray_reconstruction = on\nrr_raw = off\n"),
             ("rr-off-raw-on", "[picture]\nray_reconstruction = off\nrr_raw = on\n"),
@@ -1948,13 +1970,13 @@ mod tests {
                 let f = fixture(&format!("{tag}-{}", preset.legacy_id()), Some(existing), Some(ALPHA2_STYLE_MENU));
                 let mut model = FirstRunModel::new(Some(existing), &env_none);
                 model.set_preset(Some(preset));
-                assert_eq!(model.raw_shown(), preset == Ultra, "{tag} {preset:?}");
+                assert_eq!(model.raw_shown(), preset.raw_on(), "{tag} {preset:?}");
                 apply_choices(&model, &f.settings, &f.menu, &env_none, &f.roots, &ctx(&f, "Sample Title")).unwrap();
                 let text = std::fs::read_to_string(&f.settings).unwrap();
-                if preset == Ultra {
-                    assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("on"), "{tag} Ultra");
-                    assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("on"), "{tag} Ultra");
-                    assert!(existing_raw_on(Some(text.as_str()), &env_none), "{tag} Ultra raw opt-in");
+                if preset.raw_on() {
+                    assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("on"), "{tag} {preset:?}");
+                    assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("on"), "{tag} {preset:?}");
+                    assert!(existing_raw_on(Some(text.as_str()), &env_none), "{tag} {preset:?} raw opt-in");
                 } else {
                     assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("default"), "{tag} {preset:?}");
                     assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("default"), "{tag} {preset:?}");
@@ -1963,22 +1985,24 @@ mod tests {
                 let _ = std::fs::remove_dir_all(&f.dir);
             }
         }
-        // Ultra selected, then Raw toggled off by hand: derived Custom, RR stays on.
-        let existing = "[picture]\nray_reconstruction = off\nrr_raw = on\n";
-        let f = fixture("raw-override-ultra-toggle", Some(existing), Some(ALPHA2_STYLE_MENU));
-        let mut model = FirstRunModel::new(Some(existing), &env_none);
-        assert!(model.raw_shown(), "existing Raw opt-in checked");
-        model.set_preset(Some(Ultra));
-        assert!(model.raw_shown(), "Ultra raw on");
-        assert!(model.toggle_raw(), "Raw override off");
-        assert_eq!(model.derived(), None, "Custom after manual Raw change");
-        assert!(!model.raw_shown());
-        apply_choices(&model, &f.settings, &f.menu, &env_none, &f.roots, &ctx(&f, "Sample Title")).unwrap();
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("on"), "Raw toggle never changes RR");
-        assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("off"));
-        let final_text = std::fs::read_to_string(&f.settings).unwrap();
-        assert!(!existing_raw_on(Some(final_text.as_str()), &env_none));
-        let _ = std::fs::remove_dir_all(&f.dir);
+        // Raw-on presets selected, then Raw toggled off by hand: derived Custom, RR stays on.
+        for preset in [SeriesX, Ps5Pro, Ultra] {
+            let existing = "[picture]\nray_reconstruction = off\nrr_raw = on\n";
+            let f = fixture(&format!("raw-override-{}-toggle", preset.legacy_id()), Some(existing), Some(ALPHA2_STYLE_MENU));
+            let mut model = FirstRunModel::new(Some(existing), &env_none);
+            assert!(model.raw_shown(), "existing Raw opt-in checked");
+            model.set_preset(Some(preset));
+            assert!(model.raw_shown(), "{preset:?} raw on");
+            assert!(model.toggle_raw(), "Raw override off");
+            assert_eq!(model.derived(), None, "{preset:?}: Custom after manual Raw change");
+            assert!(!model.raw_shown());
+            apply_choices(&model, &f.settings, &f.menu, &env_none, &f.roots, &ctx(&f, "Sample Title")).unwrap();
+            assert_eq!(darner_hle::settings::layer_value(&f.settings, "ray_reconstruction").as_deref(), Some("on"), "Raw toggle never changes RR");
+            assert_eq!(darner_hle::settings::layer_value(&f.settings, "rr_raw").as_deref(), Some("off"));
+            let final_text = std::fs::read_to_string(&f.settings).unwrap();
+            assert!(!existing_raw_on(Some(final_text.as_str()), &env_none));
+            let _ = std::fs::remove_dir_all(&f.dir);
+        }
     }
 
     #[test]
@@ -2017,7 +2041,7 @@ mod tests {
         assert!(report.settings_changed && report.menu_changed);
         for (key, value) in [
             ("upscaler", "dlss"),
-            ("upscaler_mode", "quality"),
+            ("upscaler_mode", "native"),
             ("ray_reconstruction", "on"),
             ("rr_raw", "on"),
             ("frame_generation", "2x"),
@@ -2166,16 +2190,27 @@ mod tests {
     #[test]
     fn raw_fixed_off_blocks_preset_raw_and_accepts_rr_fixed_on() {
         let rr_off = env_of(&[("DARNER_RR", "0")]);
-        let f = fixture("rr-locked", None, None);
+        for preset in [SeriesX, Ps5Pro, Ultra] {
+            let f = fixture(&format!("rr-locked-{}", preset.legacy_id()), None, None);
+            let mut model = FirstRunModel::new(None, &rr_off);
+            model.set_preset(Some(preset));
+            let report = apply_choices(&model, &f.settings, &f.menu, &rr_off, &f.roots, &ctx(&f, "X")).unwrap();
+            assert!(report.settings_changed, "{preset:?}");
+            let text = std::fs::read_to_string(&f.settings).unwrap();
+            assert!(!text.contains("ray_reconstruction = on"), "{preset:?}: {text}");
+            assert!(!text.contains("rr_raw = on"), "{preset:?}: {text}");
+            assert!(!report.warnings.is_empty(), "{preset:?}");
+            assert!(is_complete(&f.roots));
+            let _ = std::fs::remove_dir_all(&f.dir);
+        }
+        // Series S remains the exception: both default off, no raw-on claim, no warning.
+        let f = fixture("rr-locked-series-s", None, None);
         let mut model = FirstRunModel::new(None, &rr_off);
-        model.set_preset(Some(Ultra));
+        model.set_preset(Some(SeriesS));
         let report = apply_choices(&model, &f.settings, &f.menu, &rr_off, &f.roots, &ctx(&f, "X")).unwrap();
-        assert!(report.settings_changed);
         let text = std::fs::read_to_string(&f.settings).unwrap();
-        assert!(!text.contains("ray_reconstruction = on"), "{text}");
-        assert!(!text.contains("rr_raw = on"), "{text}");
-        assert!(!report.warnings.is_empty());
-        assert!(is_complete(&f.roots));
+        assert!(text.contains("ray_reconstruction = default") && text.contains("rr_raw = default"), "{text}");
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

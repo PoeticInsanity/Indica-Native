@@ -59,7 +59,7 @@ fn first_run_ultra_settings_read_back_through_native_and_f10_and_survive_restart
         let opt = |key: &str| s.opts.iter().find(|o| o.def.key == key).unwrap_or_else(|| panic!("missing setting {key}"));
         let chosen = |key: &str| opt(key).wanted.map(|i| opt(key).def.choices[i].text);
         assert_eq!(chosen("upscaler"), Some("dlss"));
-        assert_eq!(chosen("upscaler_mode"), Some("quality"));
+        assert_eq!(chosen("upscaler_mode"), Some("native"));
         assert_eq!(chosen("upscaler_sharpening"), Some("off"), "legacy sharpen 0 -> off (not native default 0.2)");
         assert_eq!(chosen("frame_generation"), Some("2x"));
         // `frame_generator = default` is the layer default: DLSS.
@@ -214,8 +214,8 @@ frame_generation = off
 frame_generator = default
 reflex = default
 ray_tracing = default
-ray_reconstruction = default
-rr_raw = default
+ray_reconstruction = on
+rr_raw = on
 display_mode = default
 frame_rate = default
 motion_blur = default
@@ -292,8 +292,8 @@ frame_generation = 2x
 frame_generator = default
 reflex = on
 ray_tracing = default
-ray_reconstruction = default
-rr_raw = default
+ray_reconstruction = on
+rr_raw = on
 display_mode = default
 frame_rate = 60
 motion_blur = default
@@ -364,7 +364,7 @@ const EXISTING_QUALITY_SETTINGS: &str = r#"
 [picture]
 resolution = 2560x1440 ; chosen earlier
 upscaler = dlss
-upscaler_mode = quality
+upscaler_mode = native
 upscaler_sharpening = off
 frame_generation = 2x
 frame_generator = default
@@ -480,7 +480,7 @@ fn first_run_all_four_presets_read_back_through_native_and_f10_and_survive_resta
             // All four explicitly store and read back sharpening off (not default 0.2).
             expect_chosen("upscaler_sharpening", &[("balanced", Some("off")), ("console", Some("off")), ("ps5pronative", Some("off")), ("quality", Some("off"))]);
             expect_chosen("upscaler", &[("balanced", Some("off")), ("console", Some("off")), ("ps5pronative", None), ("quality", Some("dlss"))]);
-            expect_chosen("upscaler_mode", &[("balanced", Some("quality")), ("console", Some("quality")), ("ps5pronative", Some("native")), ("quality", Some("quality"))]);
+            expect_chosen("upscaler_mode", &[("balanced", Some("quality")), ("console", Some("quality")), ("ps5pronative", Some("native")), ("quality", Some("native"))]);
             expect_chosen("frame_generation", &[("balanced", Some("off")), ("console", Some("off")), ("ps5pronative", Some("2x")), ("quality", Some("2x"))]);
             expect_chosen("frame_generator", &[("balanced", None), ("console", None), ("ps5pronative", None), ("quality", None)]);
             assert!(opt("frame_generator").display_text(None).to_lowercase().contains("default"), "{tag}: frame_generator shows a default value");
@@ -523,8 +523,8 @@ fn first_run_all_four_presets_read_back_through_native_and_f10_and_survive_resta
             };
             expect_row("dlss_preset", &[("balanced", "default"), ("console", "default"), ("ps5pronative", "default"), ("quality", "default")]);
             expect_row("ray_tracing", &[("balanced", "hardware"), ("console", "hardware"), ("ps5pronative", "hardware"), ("quality", "hardware")]);
-            expect_row("ray_reconstruction", &[("balanced", "0"), ("console", "0"), ("ps5pronative", "0"), ("quality", "1")]);
-            expect_row("rr_raw", &[("balanced", "0"), ("console", "0"), ("ps5pronative", "0"), ("quality", "1")]);
+            expect_row("ray_reconstruction", &[("balanced", "0"), ("console", "1"), ("ps5pronative", "1"), ("quality", "1")]);
+            expect_row("rr_raw", &[("balanced", "0"), ("console", "1"), ("ps5pronative", "1"), ("quality", "1")]);
             expect_row("display_mode", &[("balanced", "borderless"), ("console", "borderless"), ("ps5pronative", "borderless"), ("quality", "borderless")]);
             expect_row("aniso", &[("balanced", "16"), ("console", "16"), ("ps5pronative", "16"), ("quality", "16")]);
             // menu_style.ini: console destination and unrelated keys survive.
@@ -589,6 +589,8 @@ fn contract_explicit(preset: picture::NamedPreset) -> &'static [(&'static str, &
             ("upscaler_sharpening", "off"),
             ("frame_generation", "off"),
             ("ray_tracing", "default"),
+            ("ray_reconstruction", "on"),
+            ("rr_raw", "on"),
             ("texture_detail", "full"),
             ("draw_distance", "100%"),
             ("crowd_density", "100%"),
@@ -604,6 +606,8 @@ fn contract_explicit(preset: picture::NamedPreset) -> &'static [(&'static str, &
             ("frame_generator", "default"),
             ("reflex", "on"),
             ("ray_tracing", "default"),
+            ("ray_reconstruction", "on"),
+            ("rr_raw", "on"),
             ("texture_detail", "full"),
             ("draw_distance", "100%"),
             ("crowd_density", "100%"),
@@ -632,7 +636,8 @@ fn contract_explicit(preset: picture::NamedPreset) -> &'static [(&'static str, &
         ],
         Ultra => &[
             ("upscaler", "dlss"),
-            ("upscaler_mode", "quality"),
+            // Ultra uses DLSS native 1.0 (DLAA); manual Quality remains a separate derived-Custom choice.
+            ("upscaler_mode", "native"),
             ("upscaler_sharpening", "off"),
             ("ray_reconstruction", "on"),
             ("frame_generation", "2x"),
@@ -802,6 +807,71 @@ fn assert_destination_state(file: &Path, preset: picture::NamedPreset, check_raw
     }
 }
 
+/// F10 applies and derives RR/raw defaults per preset: Series S leaves both
+/// off (default), while Series X, PS5 Pro and Ultra set both on; manual Raw
+/// changes stay independent, derive Custom and survive restart until re-applied.
+#[test]
+fn f10_presets_default_rr_raw_per_preset_and_manual_raw_override() {
+    let _menu_guard = MENU_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _console_guard = EnvVarGuard::take("DARNER_CONSOLE");
+    // SAFETY: held under MENU_STATE_LOCK for the test.
+    unsafe { std::env::remove_var("DARNER_CONSOLE") };
+    let folder = std::env::temp_dir().join(format!("indica-f10-preset-rrraw-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("settings.ini");
+    let row = extra::start("picture_preset").unwrap();
+    use picture::NamedPreset::*;
+    for preset in picture::NamedPreset::ALL {
+        load_fixture(&file, EXISTING_QUALITY_SETTINGS, EXISTING_QUALITY_MENU);
+        picture::apply_preset(state().as_mut().unwrap(), row, preset_index(preset));
+        assert_destination_state(&file, preset, true);
+        let want = if preset == SeriesS { ("default", "default") } else { ("on", "on") };
+        {
+            let guard = state();
+            let s = guard.as_ref().unwrap();
+            assert_eq!((effective_text(s, "ray_reconstruction").as_str(), effective_text(s, "rr_raw").as_str()), want, "{preset:?}");
+        }
+        reload_fixture(&file);
+        assert_destination_state(&file, preset, true);
+        assert_eq!(picture::current(state().as_ref().unwrap(), row), preset_index(preset), "{preset:?}: readback after restart");
+    }
+    // Manual Raw off after Series X: only rr_raw changes, RR stays on, derives Custom, persists.
+    let raw_row = extra::start("rr_raw").unwrap();
+    load_fixture(&file, EXISTING_QUALITY_SETTINGS, EXISTING_QUALITY_MENU);
+    picture::apply_preset(state().as_mut().unwrap(), row, preset_index(SeriesX));
+    extra::pick(state().as_mut().unwrap(), raw_row, 0);
+    {
+        let guard = state();
+        let s = guard.as_ref().unwrap();
+        assert_eq!(effective_text(s, "ray_reconstruction"), "on", "manual Raw off keeps RR on");
+        assert_eq!(effective_text(s, "rr_raw"), "off");
+        assert_eq!(picture::current(s, row), 0, "manual Raw off derives Custom");
+    }
+    reload_fixture(&file);
+    assert_eq!(effective_text(state().as_ref().unwrap(), "rr_raw"), "off");
+    assert_eq!(picture::current(state().as_ref().unwrap(), row), 0, "manual Raw off persists as Custom");
+    picture::apply_preset(state().as_mut().unwrap(), row, preset_index(SeriesX));
+    assert_destination_state(&file, SeriesX, true);
+    // Series S manual Raw on: RR stays default/off, Custom, persists; re-apply Series S restores default/off.
+    load_fixture(&file, EXISTING_QUALITY_SETTINGS, EXISTING_QUALITY_MENU);
+    picture::apply_preset(state().as_mut().unwrap(), row, preset_index(SeriesS));
+    extra::pick(state().as_mut().unwrap(), raw_row, 1);
+    {
+        let guard = state();
+        let s = guard.as_ref().unwrap();
+        assert_eq!(effective_text(s, "ray_reconstruction"), "default", "Series S manual Raw on leaves RR off/default");
+        assert_eq!(effective_text(s, "rr_raw"), "on");
+        assert_eq!(picture::current(s, row), 0, "Series S manual Raw on derives Custom");
+    }
+    reload_fixture(&file);
+    assert_eq!(effective_text(state().as_ref().unwrap(), "rr_raw"), "on");
+    assert_eq!(picture::current(state().as_ref().unwrap(), row), 0, "Series S manual Raw on persists as Custom");
+    picture::apply_preset(state().as_mut().unwrap(), row, preset_index(SeriesS));
+    assert_destination_state(&file, SeriesS, true);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// F10 PRESETS offers exactly the four first-run Indica presets (Series S,
 /// Series X, PS5 Pro, Ultra=quality) with Custom derived; no old Darner
 /// seven-preset list is exposed.
@@ -847,6 +917,50 @@ fn f10_presets_row_exposes_only_the_four_indica_presets_and_derived_custom() {
     reload_fixture(&alpha_file);
     assert_eq!(std::fs::read(&alpha_file).unwrap(), before, "readback does not rewrite existing Alpha2 settings");
     assert_eq!(picture::current(state().as_ref().unwrap(), row), 0);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Ultra now derives from DLSS native 1.0 (DLAA), while Quality remains a
+/// valid manual upscaler_mode choice and derives Custom after Ultra.
+#[test]
+fn ultra_uses_dlss_native_and_manual_quality_derives_custom() {
+    let _menu_guard = MENU_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _console_guard = EnvVarGuard::take("DARNER_CONSOLE");
+    // SAFETY: held under MENU_STATE_LOCK for the test.
+    unsafe { std::env::remove_var("DARNER_CONSOLE") };
+    let folder = std::env::temp_dir().join(format!("indica-f10-ultra-native-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("settings.ini");
+    let row = extra::start("picture_preset").unwrap();
+    load_fixture(&file, EXISTING_QUALITY_SETTINGS, EXISTING_QUALITY_MENU);
+    assert_eq!(effective_text(state().as_ref().unwrap(), "upscaler"), "dlss");
+    assert_eq!(effective_text(state().as_ref().unwrap(), "upscaler_mode"), "native");
+    assert_eq!(picture::current(state().as_ref().unwrap(), row), 4, "Ultra derives from DLSS native readback");
+    let (mode_o, quality_pick) = {
+        let guard = state();
+        let s = guard.as_ref().unwrap();
+        let o = s.opts.iter().position(|o| o.def.key == "upscaler_mode").unwrap();
+        let pick = s.opts[o]
+            .def
+            .choices
+            .iter()
+            .position(|c| c.text == "quality")
+            .expect("quality remains a manual upscaler_mode choice");
+        (o, pick)
+    };
+    menu::change(state().as_mut().unwrap(), mode_o, Some(quality_pick));
+    assert_eq!(effective_text(state().as_ref().unwrap(), "upscaler"), "dlss", "manual Quality keeps the DLSS route");
+    assert_eq!(effective_text(state().as_ref().unwrap(), "upscaler_mode"), "quality");
+    assert_eq!(picture::current(state().as_ref().unwrap(), row), 0, "manual Quality derives Custom");
+    let stored = std::fs::read_to_string(&file).unwrap();
+    assert!(stored.contains("upscaler_mode = quality"), "{stored}");
+    reload_fixture(&file);
+    assert_eq!(effective_text(state().as_ref().unwrap(), "upscaler_mode"), "quality");
+    assert_eq!(picture::current(state().as_ref().unwrap(), row), 0, "manual Quality persists as Custom");
+    picture::apply_preset(state().as_mut().unwrap(), row, preset_index(picture::NamedPreset::Ultra));
+    assert_destination_state(&file, picture::NamedPreset::Ultra, true);
+    assert_eq!(effective_text(state().as_ref().unwrap(), "upscaler_mode"), "native");
     let _ = std::fs::remove_dir_all(&folder);
 }
 
