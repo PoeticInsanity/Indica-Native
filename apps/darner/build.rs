@@ -117,6 +117,7 @@ fn main() {
     bundle_native();
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         icon();
+        version();
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
         // A `winmm.dll` proxy beside the program is a mod's: the game's program loads it, not this one while Windows starts it.
@@ -180,6 +181,137 @@ fn icon() {
     entry(&mut res, 14, 1, &group);
     let out = std::path::Path::new(&std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("darner-icon.res");
     std::fs::write(&out, res).expect("the .res is written into OUT_DIR");
+    println!("cargo:rustc-link-arg-bins={}", out.display());
+}
+
+/// Writes the Windows VERSIONINFO resource for the shipped executable name and release line.
+fn version() {
+    fn align4(v: &mut Vec<u8>) {
+        while !v.len().is_multiple_of(4) {
+            v.push(0);
+        }
+    }
+    fn utf16z(s: &str) -> Vec<u8> {
+        s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+    }
+    fn finish(mut block: Vec<u8>) -> Vec<u8> {
+        align4(&mut block);
+        let len = u16::try_from(block.len()).expect("version block fits u16");
+        block[..2].copy_from_slice(&len.to_le_bytes());
+        block
+    }
+    fn string(key: &str, value: &str) -> Vec<u8> {
+        let value_len = value.encode_utf16().count() + 1;
+        let mut block = Vec::new();
+        block.extend(0u16.to_le_bytes());
+        block.extend(u16::try_from(value_len).expect("version string fits u16").to_le_bytes());
+        block.extend(1u16.to_le_bytes());
+        block.extend(utf16z(key));
+        align4(&mut block);
+        block.extend(value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        finish(block)
+    }
+    fn string_table(pairs: &[(&str, &str)]) -> Vec<u8> {
+        let mut children = Vec::new();
+        for (key, value) in pairs {
+            children.extend(string(key, value));
+        }
+        let mut block = Vec::new();
+        block.extend(0u16.to_le_bytes());
+        block.extend(0u16.to_le_bytes());
+        block.extend(1u16.to_le_bytes());
+        block.extend(utf16z("040904B0"));
+        align4(&mut block);
+        block.extend(children);
+        finish(block)
+    }
+    fn string_file_info(pairs: &[(&str, &str)]) -> Vec<u8> {
+        let child = string_table(pairs);
+        let mut block = Vec::new();
+        block.extend(0u16.to_le_bytes());
+        block.extend(0u16.to_le_bytes());
+        block.extend(1u16.to_le_bytes());
+        block.extend(utf16z("StringFileInfo"));
+        align4(&mut block);
+        block.extend(child);
+        finish(block)
+    }
+    fn var_file_info() -> Vec<u8> {
+        let mut translation = Vec::new();
+        translation.extend(0u16.to_le_bytes());
+        translation.extend(4u16.to_le_bytes());
+        translation.extend(0u16.to_le_bytes());
+        translation.extend(utf16z("Translation"));
+        align4(&mut translation);
+        translation.extend(0x0409u16.to_le_bytes());
+        translation.extend(0x04B0u16.to_le_bytes());
+        let translation = finish(translation);
+        let mut block = Vec::new();
+        block.extend(0u16.to_le_bytes());
+        block.extend(0u16.to_le_bytes());
+        block.extend(1u16.to_le_bytes());
+        block.extend(utf16z("VarFileInfo"));
+        align4(&mut block);
+        block.extend(translation);
+        finish(block)
+    }
+
+    let strings = [
+        ("CompanyName", "Indica contributors"),
+        ("FileDescription", "Indica Native"),
+        ("FileVersion", "0.1.0 RC1"),
+        ("InternalName", "Indica"),
+        ("LegalCopyright", "GPL-3.0-or-later; contributors credited in NOTICE.md"),
+        ("OriginalFilename", "Indica.exe"),
+        ("ProductName", "Indica Native"),
+        ("ProductVersion", "0.1.0 RC1"),
+    ];
+    let mut fixed = Vec::new();
+    fixed.extend(0xFEEF04BDu32.to_le_bytes());
+    fixed.extend(0x00010000u32.to_le_bytes());
+    fixed.extend(0x00000001u32.to_le_bytes()); // file version 0.1.0.0
+    fixed.extend(0x00000000u32.to_le_bytes());
+    fixed.extend(0x00000001u32.to_le_bytes()); // product version 0.1.0.0
+    fixed.extend(0x00000000u32.to_le_bytes());
+    fixed.extend(0x0000003Fu32.to_le_bytes());
+    fixed.extend(0u32.to_le_bytes());
+    fixed.extend(0x00040004u32.to_le_bytes());
+    fixed.extend(1u32.to_le_bytes());
+    fixed.extend(0u32.to_le_bytes());
+    fixed.extend(0u32.to_le_bytes());
+    fixed.extend(0u32.to_le_bytes());
+
+    let mut root = Vec::new();
+    root.extend(0u16.to_le_bytes());
+    root.extend(52u16.to_le_bytes());
+    root.extend(0u16.to_le_bytes());
+    root.extend(utf16z("VS_VERSION_INFO"));
+    align4(&mut root);
+    root.extend(fixed);
+    root.extend(string_file_info(&strings));
+    root.extend(var_file_info());
+    let data = finish(root);
+
+    let mut res = Vec::new();
+    let entry = |out: &mut Vec<u8>, kind: u16, id: u16, lang: u16, data: &[u8]| {
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(32u32.to_le_bytes());
+        for n in [0xFFFF, kind, 0xFFFF, id] {
+            out.extend(n.to_le_bytes());
+        }
+        out.extend(0u32.to_le_bytes());
+        out.extend(0x1030u16.to_le_bytes());
+        out.extend(lang.to_le_bytes());
+        out.extend([0u8; 8]);
+        out.extend(data);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+    };
+    entry(&mut res, 0, 0, 0, &[]);
+    entry(&mut res, 16, 1, 0x0409, &data);
+    let out = std::path::Path::new(&std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("darner-version.res");
+    std::fs::write(&out, res).expect("the version .res is written into OUT_DIR");
     println!("cargo:rustc-link-arg-bins={}", out.display());
 }
 
