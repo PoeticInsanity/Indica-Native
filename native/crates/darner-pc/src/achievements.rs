@@ -5,6 +5,8 @@
 //! active player profile in the file Darner keeps them in, line by line the same, so a player has one list whichever of the two they play with.
 //! A quiet initial sync absorbs an existing save's first reports without notices or invented unlock dates; an unlock with no observed date
 //! stays dated unknown (`100 0`), and a distinct completion trophy is derived from all 54 base achievements without being stored as a 55th.
+//! On personal builds only, an accepted fresh unlock may also play the optional local sound from the user's Downloads folder; missing
+//! files and playback errors are silent and the visual toast is unchanged.
 //!
 //! `DARNER_ACHIEVEMENTS=0`: none of this. (List, file and rules from Darner, `darner-hle` `achievements.rs`, GPL-3.0-or-later.)
 use std::path::{Path, PathBuf};
@@ -21,6 +23,7 @@ pub(crate) mod page;
 pub(crate) mod pause;
 mod pictures;
 mod progress;
+mod sound;
 /// (The classic version's own file: one place for the numbers.)
 #[path = "../../../../crates/darner-hle/src/achievements/rarity.rs"]
 mod rarity;
@@ -257,20 +260,45 @@ fn record_with(
 
 /// The game said something of one of them, with an explicit clock (tests use synthetic time).
 fn heard_at(file: &Path, number: u32, percent: u32, seconds: u64) -> Applied {
+    heard_at_with(
+        file,
+        number,
+        percent,
+        seconds,
+        &mut |head, line| panels::achievement_unlocked(head, line),
+        &mut || sound::play_unlock_sound(),
+    )
+}
+
+/// Shared flow with injectable visual and sound seams for tests. Only an
+/// accepted, dated fresh unlock queues the visual toast and asks for the
+/// optional personal sound; quiet-sync, repeat, lower/equal and load reports
+/// stay silent. The visual toast is queued before the sound is requested.
+fn heard_at_with(
+    file: &Path,
+    number: u32,
+    percent: u32,
+    seconds: u64,
+    announce: &mut dyn FnMut(&str, &str),
+    play_sound: &mut dyn FnMut(),
+) -> Applied {
     let mut now = NOW.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(store) = &mut *now else { return Applied::default() };
     let applied = record_with(store, file, number, percent, seconds, |path, state| state.write(path));
     drop(now);
     if applied.changed {
         panels::page_changed();
-        // Only a fresh unlock with an observed date shows the notice; quiet-window reports
-        // and unknown-date entries stay silent.
+        // Only a fresh unlock with an observed date shows the notice and plays
+        // the optional personal sound; quiet-window reports and unknown-date
+        // entries stay silent.
         if applied.dated
             && let Some(worth) = (number as usize).checked_sub(1).and_then(|i| WORTH.get(i))
         {
             let name = text(&format!("achievements.{number:02}.name"));
             let line = text("achievements.unlocked.line").replace("{0}", &name).replace("{1}", &worth.to_string());
-            panels::achievement_unlocked(text("achievements.unlocked"), line);
+            let head = text("achievements.unlocked");
+            announce(&head, &line);
+            play_sound();
         }
     }
     applied
@@ -311,6 +339,34 @@ pub(crate) unsafe fn install(base: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static FLOW_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn flow_lock() -> std::sync::MutexGuard<'static, ()> {
+        FLOW_LOCK.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn seeded_store() -> Store {
+        Store { progress: Progress::default(), sync: Sync { quiet_started: 0, seeded: true } }
+    }
+
+    fn unlock_words(number: u32) -> (String, String) {
+        let name = text(&format!("achievements.{number:02}.name"));
+        let line = text("achievements.unlocked.line").replace("{0}", &name).replace("{1}", &WORTH[number as usize - 1].to_string());
+        (text("achievements.unlocked"), line)
+    }
+
+    fn reset_flow(store: Store) {
+        *NOW.lock().unwrap_or_else(PoisonError::into_inner) = Some(store);
+    }
+
+    fn freeze_flow() {
+        *NOW.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    fn drain_global_notices() {
+        while crate::panels::preview_current_notice([2560, 1440]).is_some() {}
+    }
 
     fn profile(id: &str, name: &str) -> crate::player::profiles::Profile {
         crate::player::profiles::Profile { id: id.to_owned(), colour: 0, name: name.to_owned() }
@@ -626,6 +682,7 @@ mod tests {
     /// current shared notice/page defaults. Writes a 2560x1440 full-frame PNG over synthetic grey.
     #[test]
     fn preview_current_unlock_toast() {
+        let _flow = flow_lock();
         let Some(out) = std::env::var_os("TOAST_PREVIEW_OUT").map(PathBuf::from) else { return };
         std::fs::create_dir_all(&out).unwrap();
         let lang = std::env::var("TOAST_PREVIEW_LANG").unwrap_or_else(|_| "en".into());
@@ -644,7 +701,7 @@ mod tests {
             progress: Progress::default(),
             sync: Sync { quiet_started: 0, seeded: true },
         });
-        assert!(heard_at(&progress, number, 100, 1_800_000_000).dated);
+        assert!(heard_at_with(&progress, number, 100, 1_800_000_000, &mut |head, line| crate::panels::achievement_unlocked(head, line), &mut || {}).dated);
         let pane = crate::panels::preview_current_notice(picture).expect("current unlock toast paints");
         assert!(pane.at[0] + pane.size[0] <= picture[0] && pane.at[1] + pane.size[1] <= picture[1], "toast fits picture");
         let head = text("achievements.unlocked");
@@ -672,5 +729,251 @@ mod tests {
         assert!(progress.is_file(), "synthetic progress write occurred");
         let _ = std::fs::remove_file(&progress);
         let _ = std::fs::remove_file(progress.with_extension("tmp"));
+    }
+
+    #[test]
+    fn fresh_unlock_plays_sound_once_and_keeps_visual_toast_unchanged() {
+        let _flow = flow_lock();
+        let folder = scratch("sound-fresh");
+        let progress = folder.join("progress.txt");
+        let downloads = folder.join("Downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::write(downloads.join(sound::FILE_NAME), b"synthetic fixture").unwrap();
+        drain_global_notices();
+        reset_flow(seeded_store());
+
+        let mut visual = Vec::new();
+        let mut played = Vec::new();
+        let applied = heard_at_with(
+            &progress,
+            1,
+            100,
+            1_800_000_000,
+            &mut |head, line| {
+                visual.push((head.to_owned(), line.to_owned()));
+                crate::panels::achievement_unlocked(head, line);
+            },
+            &mut || {
+                sound::trigger_with(true, Some(&downloads), None, &mut |path| {
+                    played.push(path.to_path_buf());
+                    Ok(())
+                });
+            },
+        );
+        assert_eq!(applied, Applied { changed: true, unlocked: true, dated: true });
+        assert_eq!(visual, vec![unlock_words(1)], "visual toast call and text unchanged");
+        assert_eq!(played, vec![downloads.join(sound::FILE_NAME)], "accepted fresh unlock plays once");
+        let pane = crate::panels::preview_current_notice([2560, 1440]).expect("unlock toast paints");
+        let (head, line) = unlock_words(1);
+        crate::panels::achievement_unlocked(head, line);
+        let baseline = crate::panels::preview_current_notice([2560, 1440]).expect("direct unlock toast paints");
+        assert_eq!(
+            (pane.at, pane.size, pane.texels.clone()),
+            (baseline.at, baseline.size, baseline.texels.clone()),
+            "sound does not change the unlock toast visuals"
+        );
+
+        // Repeats, lower/equal and unknown reports stay silent and show no toast.
+        let before = NOW.lock().unwrap_or_else(PoisonError::into_inner).as_ref().unwrap().clone();
+        for (number, percent, at) in [(1, 100, 1_800_000_001), (1, 99, 1_800_000_002), (1, 40, 1_800_000_003), (0, 100, 1_800_000_004)] {
+            let again = heard_at_with(
+                &progress,
+                number,
+                percent,
+                at,
+                &mut |head, line| panic!("unexpected visual notice: {head}: {line}"),
+                &mut || panic!("unexpected sound for ignored report"),
+            );
+            assert!(!again.changed && !again.dated, "{number}/{percent}: {again:?}");
+        }
+        assert_eq!(NOW.lock().unwrap_or_else(PoisonError::into_inner).as_ref().unwrap(), &before, "ignored reports do not change stored progress");
+        let mut second_sound = 0usize;
+        let second = heard_at_with(&progress, 2, 100, 1_800_000_005, &mut |_, _| {}, &mut || second_sound += 1);
+        assert_eq!(second, Applied { changed: true, unlocked: true, dated: true });
+        assert_eq!(second_sound, 1, "a different accepted fresh unlock plays its own sound once");
+        drain_global_notices();
+        freeze_flow();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn quiet_initial_sync_load_is_silent_then_fresh_unlock_plays_once() {
+        let _flow = flow_lock();
+        let folder = scratch("sound-quiet");
+        let progress = folder.join("progress.txt");
+        drain_global_notices();
+        reset_flow(Store::default());
+        let mut visual = 0usize;
+        let mut sounds = 0usize;
+        let first = heard_at_with(&progress, 7, 30, 1_000, &mut |_, _| visual += 1, &mut || sounds += 1);
+        assert_eq!(first, Applied { changed: true, unlocked: false, dated: false });
+        assert_eq!((visual, sounds), (0, 0));
+        let quiet_unlock = heard_at_with(&progress, 7, 100, 1_030, &mut |_, _| visual += 1, &mut || sounds += 1);
+        assert_eq!(quiet_unlock, Applied { changed: true, unlocked: true, dated: false }, "quiet initial sync/load unlock has unknown date and no notice");
+        assert_eq!((visual, sounds), (0, 0), "quiet sync/load must stay silent");
+        let still_quiet = heard_at_with(&progress, 8, 10, 1_059, &mut |_, _| visual += 1, &mut || sounds += 1);
+        assert_eq!(still_quiet, Applied { changed: true, unlocked: false, dated: false });
+        assert_eq!((visual, sounds), (0, 0));
+        let fresh = heard_at_with(
+            &progress,
+            9,
+            100,
+            1_060,
+            &mut |head, line| {
+                visual += 1;
+                assert_eq!((head.to_owned(), line.to_owned()), unlock_words(9));
+            },
+            &mut || sounds += 1,
+        );
+        assert_eq!(fresh, Applied { changed: true, unlocked: true, dated: true });
+        assert_eq!((visual, sounds), (1, 1), "only the post-sync fresh unlock gets toast and sound once");
+        assert!(NOW.lock().unwrap_or_else(PoisonError::into_inner).as_ref().unwrap().progress.0[6].date().is_none());
+        freeze_flow();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn missing_new_sound_file_is_silent_and_visual_toast_is_preserved() {
+        let _flow = flow_lock();
+        let folder = scratch("sound-missing");
+        let progress = folder.join("progress.txt");
+        let downloads = folder.join("Downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        drain_global_notices();
+        reset_flow(seeded_store());
+        let mut visual = Vec::new();
+        let mut calls = Vec::new();
+        let applied = heard_at_with(
+            &progress,
+            3,
+            100,
+            1_700_000_000,
+            &mut |head, line| {
+                visual.push((head.to_owned(), line.to_owned()));
+                crate::panels::achievement_unlocked(head, line);
+            },
+            &mut || {
+                sound::trigger_with(true, Some(&downloads), None, &mut |path| {
+                    calls.push(path.to_path_buf());
+                    Ok(())
+                });
+            },
+        );
+        assert_eq!(applied, Applied { changed: true, unlocked: true, dated: true });
+        assert_eq!(visual, vec![unlock_words(3)]);
+        assert!(calls.is_empty(), "missing sound file is silent");
+        let pane = crate::panels::preview_current_notice([2560, 1440]).expect("toast still paints");
+        let (head, line) = unlock_words(3);
+        crate::panels::achievement_unlocked(head, line);
+        let baseline = crate::panels::preview_current_notice([2560, 1440]).expect("direct unlock toast paints");
+        assert_eq!((pane.at, pane.size, pane.texels.clone()), (baseline.at, baseline.size, baseline.texels.clone()));
+        freeze_flow();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn playback_error_is_silent_and_visual_toast_is_preserved() {
+        let _flow = flow_lock();
+        let folder = scratch("sound-error");
+        let progress = folder.join("progress.txt");
+        let downloads = folder.join("Downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::write(downloads.join(sound::FILE_NAME), b"synthetic fixture").unwrap();
+        drain_global_notices();
+        reset_flow(seeded_store());
+        let mut visual = Vec::new();
+        let mut attempts = Vec::new();
+        let applied = heard_at_with(
+            &progress,
+            4,
+            100,
+            1_700_000_000,
+            &mut |head, line| {
+                visual.push((head.to_owned(), line.to_owned()));
+                crate::panels::achievement_unlocked(head, line);
+            },
+            &mut || {
+                sound::trigger_with(true, Some(&downloads), None, &mut |path| {
+                    attempts.push(path.to_path_buf());
+                    Err("simulated playback error".to_owned())
+                });
+            },
+        );
+        assert_eq!(applied, Applied { changed: true, unlocked: true, dated: true });
+        assert_eq!(visual, vec![unlock_words(4)]);
+        assert_eq!(attempts, vec![downloads.join(sound::FILE_NAME)], "playback attempt is bounded once per unlock");
+        let pane = crate::panels::preview_current_notice([2560, 1440]).expect("toast still paints after sound error");
+        let (head, line) = unlock_words(4);
+        crate::panels::achievement_unlocked(head, line);
+        let baseline = crate::panels::preview_current_notice([2560, 1440]).expect("direct unlock toast paints");
+        assert_eq!((pane.at, pane.size, pane.texels.clone()), (baseline.at, baseline.size, baseline.texels.clone()));
+        // A playback error does not disable sound for a later fresh unlock.
+        let mut later = 0usize;
+        let second = heard_at_with(&progress, 5, 100, 1_700_000_001, &mut |_, _| {}, &mut || {
+            sound::trigger_with(true, Some(&downloads), None, &mut |_| {
+                later += 1;
+                Ok(())
+            });
+        });
+        assert_eq!(second, Applied { changed: true, unlocked: true, dated: true });
+        assert_eq!(later, 1);
+        freeze_flow();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn non_personal_build_keeps_visual_toast_and_stays_silent() {
+        let _flow = flow_lock();
+        let folder = scratch("sound-public");
+        let progress = folder.join("progress.txt");
+        let downloads = folder.join("Downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::write(downloads.join(sound::FILE_NAME), b"synthetic fixture").unwrap();
+        drain_global_notices();
+        reset_flow(seeded_store());
+        let mut visual = Vec::new();
+        let mut calls = Vec::new();
+        let applied = heard_at_with(
+            &progress,
+            1,
+            100,
+            1_650_000_000,
+            &mut |head, line| visual.push((head.to_owned(), line.to_owned())),
+            &mut || {
+                sound::trigger_with(false, Some(&downloads), None, &mut |path| {
+                    calls.push(path.to_path_buf());
+                    Ok(())
+                });
+            },
+        );
+        assert_eq!(applied, Applied { changed: true, unlocked: true, dated: true });
+        assert_eq!(visual, vec![unlock_words(1)], "public visual toast unchanged");
+        assert!(calls.is_empty(), "non-personal build never plays sound");
+        freeze_flow();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn unrelated_notices_and_direct_visual_preview_never_play_unlock_sound() {
+        let _flow = flow_lock();
+        let folder = scratch("sound-unrelated");
+        let progress = folder.join("progress.txt");
+        drain_global_notices();
+        reset_flow(seeded_store());
+        let mut visual = 0usize;
+        let mut sound = 0usize;
+        let partial = heard_at_with(&progress, 2, 40, 1_600_000_000, &mut |_, _| visual += 1, &mut || sound += 1);
+        assert_eq!(partial, Applied { changed: true, unlocked: false, dated: false });
+        assert_eq!((visual, sound), (0, 0));
+        // Other notices and a direct visual preview call are not a fresh unlock.
+        crate::panels::notice("Screenshot", "saved.png");
+        crate::panels::lasting_notice("Save import", "not applied");
+        crate::panels::brief("settings changed");
+        let (head, line) = unlock_words(1);
+        crate::panels::achievement_unlocked(head, line);
+        assert_eq!((visual, sound), (0, 0), "unrelated notices/direct preview stay silent");
+        drain_global_notices();
+        freeze_flow();
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }
