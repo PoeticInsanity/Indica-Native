@@ -4,6 +4,7 @@ crates/darner-shader/src/**/*.rs text eol=lf
 crates/darner-gpu/src/shader_cache.rs text eol=lf
 # The benchmark save is the title's own files, built into the executable byte for byte.
 tools/bench-kit/save/bench-base/** -text
-# RC1 payload manifest and Purple Haze GPL source assets are pinned byte-for-byte.
+# RC1 payload manifest, bundled-component licenses and Purple Haze GPL source assets are pinned byte-for-byte.
 docs/rc1-payload-manifest.txt -text
 contrib/purple-haze/** -text
+licenses/** -text

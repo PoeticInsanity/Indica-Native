@@ -7,13 +7,13 @@ Indica Native RC1 is a prerelease built from reviewed RC1 source as an unsigned 
 ## Assets
 
 - `Indica.exe` — unsigned Windows x64 single executable (GUI subsystem); requires your own compatible game build and game files.
-- `Indica-Native-RC1-source.zip` — corresponding source archive for this release, including build files, documentation, licence and notice files, `docs/rc1-payload-manifest.txt`, and the Purple Haze GPL source assets under `contrib/purple-haze/`. It does not include the user-supplied sound file or third-party SDK binaries.
+- `Indica-Native-RC1-source.zip` — corresponding source archive for this release, including build files, documentation, the 13 licence/notice files under `licenses/`, `docs/rc1-payload-manifest.txt`, and the Purple Haze GPL source assets under `contrib/purple-haze/`. It does not include the user-supplied sound file or third-party SDK binaries.
+- `Indica-Native-RC1-licenses.zip` — zip containing the 13 exact license/notice files (92,470 bytes) matching the source tree `licenses/` and the bundled payload: `FairRaces/{LICENSE,README.md}`, `Indica-Purple-Haze/CREDITS.txt`, `Kerosene/{Kerosene-LICENSE.txt,SDL3-LICENSE.txt,THIRD-PARTY.txt,ViceHook-LICENSE.txt,ViceHook-NOTICE.md}`, `Spotify/{LICENSE,README.md}`, `ViceHook/{LICENSE,LOADER.md,NOTICE.md}`. Nested `licenses/` paths cannot be uploaded individually as GitHub/GTAHub release assets; the zip is the uploaded asset, and local staging may retain extracted `licenses/` for verification.
 - `README.md` — project and release overview.
 - `RELEASE-NOTES.md` — this file.
 - `LICENSE` — GPL-3.0-or-later.
 - `NOTICE.md`, `CREDITS.md`, `THIRD-PARTY-NOTICES.md` — licence, attribution and third-party notices.
-- `SHA256SUMS.txt` — SHA-256 checksums for the release assets.
-- `licenses/` — the 13 license/notice files (92,470 bytes) matching the bundled payload: `FairRaces/{LICENSE,README.md}`, `Indica-Purple-Haze/CREDITS.txt`, `Kerosene/{Kerosene-LICENSE.txt,SDL3-LICENSE.txt,THIRD-PARTY.txt,ViceHook-LICENSE.txt,ViceHook-NOTICE.md}`, `Spotify/{LICENSE,README.md}`, `ViceHook/{LICENSE,LOADER.md,NOTICE.md}`.
+- `SHA256SUMS.txt` — SHA-256 checksums covering all uploaded release assets: `Indica.exe`, `Indica-Native-RC1-source.zip`, `Indica-Native-RC1-licenses.zip`, `README.md`, `RELEASE-NOTES.md`, `LICENSE`, `NOTICE.md`, `CREDITS.md` and `THIRD-PARTY-NOTICES.md` (it does not cover itself).
 
 Only download from the official GitHub or GTAHub release pages linked from the Indica Native status page. Verify downloads against `SHA256SUMS.txt` from the same release page.
 
@@ -53,8 +53,8 @@ Only download from the official GitHub or GTAHub release pages linked from the I
 
 ## Verification
 
-Compare downloaded files with `SHA256SUMS.txt` from the same release page. The source archive is provided for GPL corresponding-source compliance and contains the exact release source tree, including licence and notice files, the payload manifest, build instructions, and the Purple Haze GPL source assets. The user-supplied sound file is not included in the source archive or package; it is supplied separately at build time as described in `docs/BUILDING.md` and `docs/SOUND-PROVENANCE.md`.
+Compare downloaded files with `SHA256SUMS.txt` from the same release page; it covers all uploaded assets including `Indica-Native-RC1-licenses.zip`, the top-level docs, `Indica-Native-RC1-source.zip` and `Indica.exe`, and does not cover itself. The source archive is provided for GPL corresponding-source compliance and contains the exact release source tree, including the 13 licence/notice files under `licenses/`, top-level licence and notice files, the payload manifest, build instructions, and the Purple Haze GPL source assets. The user-supplied sound file is not included in the source archive or package; it is supplied separately at build time as described in `docs/BUILDING.md` and `docs/SOUND-PROVENANCE.md`.
 
 ## Credits and licence
 
-Indica Native is licensed under GPL-3.0-or-later. Upstream Darner contributors and projects, Indica and Coroq contributors where work is reused, and TrueKeys by FiveNine are credited in `CREDITS.md`, `NOTICE.md`, and `THIRD-PARTY-NOTICES.md`. Kerosene, ViceHook, Indica Purple Haze, Fair Races and Spotify Radio are credited with their authors and licenses in the same files, in `THIRD-PARTY-NOTICES.md`, and in the shipped `licenses/` files. The embedded achievement sound is a user-supplied asset with no license claim or assertion by Indica; see `docs/SOUND-PROVENANCE.md`.
+Indica Native is licensed under GPL-3.0-or-later. Upstream Darner contributors and projects, Indica and Coroq contributors where work is reused, and TrueKeys by FiveNine are credited in `CREDITS.md`, `NOTICE.md`, and `THIRD-PARTY-NOTICES.md`. Kerosene, ViceHook, Indica Purple Haze, Fair Races and Spotify Radio are credited with their authors and licenses in the same files, in `THIRD-PARTY-NOTICES.md`, in the source tree `licenses/` files, and in `Indica-Native-RC1-licenses.zip`. The embedded achievement sound is a user-supplied asset with no license claim or assertion by Indica; see `docs/SOUND-PROVENANCE.md`.

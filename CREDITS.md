@@ -18,7 +18,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 
 ## Indica Native RC1 bundled components and embedded sound
 
-Indica Native RC1 includes five bundled optional components and an embedded achievement unlock sound. Full notices and license texts are in [NOTICE.md](NOTICE.md), [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), the `licenses/` files listed there (13 files, 92,470 bytes), and [docs/SOUND-PROVENANCE.md](docs/SOUND-PROVENANCE.md).
+Indica Native RC1 includes five bundled optional components and an embedded achievement unlock sound. Full notices and license texts are in [NOTICE.md](NOTICE.md), [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), the `licenses/` files listed there (13 files, 92,470 bytes, included in the source tree/source archive and payload, and shipped as release asset `Indica-Native-RC1-licenses.zip`), and [docs/SOUND-PROVENANCE.md](docs/SOUND-PROVENANCE.md).
 
 **Bundled components:**
 

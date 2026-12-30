@@ -39,7 +39,7 @@ No live gameplay, GPU, DLAA/DLSS, F9/F10 input, trainer, audible achievement-sou
   - **Indica Purple Haze** - Kerosene-dependent theme for the bundled Kerosene (GPL-3.0-or-later; source assets included under `contrib/purple-haze/`).
   - **Fair Races 0.4.1** - race AI catch-up/rubber-band limiter (MIT; bundled from a verified local archive with the provenance limitation noted below).
   - **Spotify Radio 0.3.3** - pinned radio-station mod (MIT; requires the Spotify desktop app and Windows 11; non-affiliation disclosures apply).
-  Their license and notice files (13 files, 92,470 bytes) are included in the payload and listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and [docs/RC1-RELEASE-PACKAGE.md](docs/RC1-RELEASE-PACKAGE.md).
+  Their exact license and notice files (13 files, 92,470 bytes) are included under `licenses/` in the source tree/source archive, in the payload, and in the release asset `Indica-Native-RC1-licenses.zip`; they are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and [docs/RC1-RELEASE-PACKAGE.md](docs/RC1-RELEASE-PACKAGE.md).
 - **Optional vendor SDK offer** - explicit-consent startup download of vendor upscaling/frame-generation files into the isolated Indica Native folder; declines or offline starts fetch nothing.
 
 ### Limitations and missing functionality
@@ -59,19 +59,19 @@ No live gameplay, GPU, DLAA/DLSS, F9/F10 input, trainer, audible achievement-sou
 
 ## Downloads and verification
 
-Official RC1 assets are published on the GitHub and GTAHub releases linked from the project page. The release package includes `Indica.exe`, the corresponding-source archive `Indica-Native-RC1-source.zip`, `README.md`, `RELEASE-NOTES.md`, `LICENSE`, `NOTICE.md`, `CREDITS.md`, `THIRD-PARTY-NOTICES.md`, `SHA256SUMS.txt`, and the 13 payload license/notice files under `licenses/`. Only download from those linked release pages; see [docs/RC1-RELEASE-PACKAGE.md](docs/RC1-RELEASE-PACKAGE.md).
+Official RC1 assets will be published on the GitHub and GTAHub releases linked from the project page when the release is live. When published, the release assets are `Indica.exe`, the corresponding-source archive `Indica-Native-RC1-source.zip`, `Indica-Native-RC1-licenses.zip`, `README.md`, `RELEASE-NOTES.md`, `LICENSE`, `NOTICE.md`, `CREDITS.md`, `THIRD-PARTY-NOTICES.md`, and `SHA256SUMS.txt`. `Indica-Native-RC1-licenses.zip` contains the 13 exact license/notice files (92,470 bytes) matching the source tree `licenses/` and the payload; nested `licenses/` paths are not uploaded individually as GitHub/GTAHub release assets (local staging may keep them extracted for verification). Only download from those linked release pages when live; see [docs/RC1-RELEASE-PACKAGE.md](docs/RC1-RELEASE-PACKAGE.md).
 
-To verify a download, compare its SHA-256 with `SHA256SUMS.txt` from the same release page. The source archive does not include the user-supplied sound file; see [docs/BUILDING.md](docs/BUILDING.md) and [docs/SOUND-PROVENANCE.md](docs/SOUND-PROVENANCE.md).
+To verify a download, compare its SHA-256 with `SHA256SUMS.txt` from the same release page. `SHA256SUMS.txt` covers all uploaded assets (including `Indica-Native-RC1-licenses.zip`, the top-level docs, source archive and executable) and does not cover itself. The source archive does not include the user-supplied sound file; see [docs/BUILDING.md](docs/BUILDING.md) and [docs/SOUND-PROVENANCE.md](docs/SOUND-PROVENANCE.md).
 
 ## Building from source
 
 Requirements: Windows 10/11 x64, Rust via rustup (the version in `rust-toolchain.toml`), Visual Studio 2022 C++ Build Tools, and the Windows 10/11 SDK, plus the RC1 payload directory, D3D12 runtime inputs, render pipeline list, and the separately supplied sound file. Exact placeholder-only instructions, environment variables, path remaps, input pins, and build commands are in [docs/BUILDING.md](docs/BUILDING.md).
 
-The source archive contains the full corresponding source, RC1 payload manifest (`docs/rc1-payload-manifest.txt`), Purple Haze GPL source assets (`contrib/purple-haze/`), notices, and build documentation; it does not contain game files, third-party SDK binaries, or the user-supplied sound file.
+The source archive contains the full corresponding source, the 13 license/notice files under `licenses/`, RC1 payload manifest (`docs/rc1-payload-manifest.txt`), Purple Haze GPL source assets (`contrib/purple-haze/`), notices, and build documentation; it does not contain game files, third-party SDK binaries, or the user-supplied sound file.
 
 ## Credits and licence
 
-Indica Native is an independent community project. It is built on Darner and the work of upstream Darner contributors and projects; Indica and Coroq contributors are credited where their work is reused. TrueKeys defaults are by FiveNine. Kerosene, ViceHook, Indica Purple Haze, Fair Races and Spotify Radio are credited with their authors and licenses in `CREDITS.md`, `NOTICE.md`, `THIRD-PARTY-NOTICES.md`, and their shipped `licenses/` files. Attribution is preserved in About, documentation, and licence notices.
+Indica Native is an independent community project. It is built on Darner and the work of upstream Darner contributors and projects; Indica and Coroq contributors are credited where their work is reused. TrueKeys defaults are by FiveNine. Kerosene, ViceHook, Indica Purple Haze, Fair Races and Spotify Radio are credited with their authors and licenses in `CREDITS.md`, `NOTICE.md`, `THIRD-PARTY-NOTICES.md`, the source tree `licenses/` files, and `Indica-Native-RC1-licenses.zip`. Attribution is preserved in About, documentation, and licence notices.
 
 Indica Native is licensed under **GPL-3.0-or-later**. Third-party notices and upstream attributions are preserved with distributions:
 

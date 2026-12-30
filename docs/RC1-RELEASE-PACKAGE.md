@@ -5,28 +5,28 @@
 
 ## 1. Release staging assets
 
-The release package must contain exactly these staged assets (all hashes recorded in `SHA256SUMS.txt`):
+The uploaded release assets are exactly these staged assets; all hashes are recorded in `SHA256SUMS.txt` (which does not cover itself):
 
-| Staged asset | Description / source |
+| Uploaded release asset | Description / source |
 | --- | --- |
 | `Indica.exe` | Single unsigned Windows x64 GUI executable (PE32+ x86-64; D3D12SDKVersion 620; D3D12SDKPath `.\D3D12\`). Built by the instructions in [BUILDING.md](BUILDING.md). Its final size/SHA-256 are computed at staging and written to `SHA256SUMS.txt`. |
-| `Indica-Native-RC1-source.zip` | Corresponding source archive built from the exact release source tree at the release commit. Includes build files, documentation, top-level `LICENSE`, `NOTICE.md`, `CREDITS.md`, `THIRD-PARTY-NOTICES.md`, `docs/rc1-payload-manifest.txt`, `docs/BUILDING.md`, `docs/SOUND-PROVENANCE.md`, `docs/RC1-RELEASE-PACKAGE.md`, transitive license copies listed in `THIRD-PARTY-NOTICES.md`, and Purple Haze GPL source assets under `contrib/purple-haze/`. Does **not** include game files, third-party SDK binaries, optional-mod payload binaries, build outputs, or the user-supplied sound file. |
+| `Indica-Native-RC1-source.zip` | Corresponding source archive built from the exact release source tree at the release commit. Includes build files, documentation, top-level `LICENSE`, `NOTICE.md`, `CREDITS.md`, `THIRD-PARTY-NOTICES.md`, the 13 bundled-component license/notice files under `licenses/`, `docs/rc1-payload-manifest.txt`, `docs/BUILDING.md`, `docs/SOUND-PROVENANCE.md`, `docs/RC1-RELEASE-PACKAGE.md`, transitive license copies listed in `THIRD-PARTY-NOTICES.md`, and Purple Haze GPL source assets under `contrib/purple-haze/`. Does **not** include game files, third-party SDK binaries, optional-mod payload binaries, build outputs, or the user-supplied sound file. |
+| `Indica-Native-RC1-licenses.zip` | Zip archive containing the 13 exact license/notice files listed in Section 2 (92,470 bytes total) as `licenses/...` entries, matching the source tree `licenses/` and the payload byte-for-byte. GitHub/GTAHub release assets cannot represent nested paths individually, so this zip is the uploaded licenses asset; local staging may retain the extracted `licenses/` directory for verification only. |
 | `README.md` | Repository root release overview. |
 | `RELEASE-NOTES.md` | Repository root release notes for RC1 (29 December 2026). |
 | `LICENSE` | Repository root GPL-3.0-or-later license text (35,823 bytes; unchanged). |
 | `NOTICE.md` | Upstream attributions, bundled components and embedded sound notice. |
 | `CREDITS.md` | Contributor credits plus bundled component and sound credits. |
 | `THIRD-PARTY-NOTICES.md` | Third-party notices, transitive license copy references, bundled component details and 13-file license table. |
-| `SHA256SUMS.txt` | SHA-256 checksums for all staged assets and the 13 `licenses/` files. |
-| `licenses/` (13 files) | Exact copies of the 13 payload license/notice files listed below; must match payload SHA-256 and byte lengths exactly. |
+| `SHA256SUMS.txt` | SHA-256 checksums covering all uploaded assets: `Indica.exe`, `Indica-Native-RC1-source.zip`, `Indica-Native-RC1-licenses.zip`, `README.md`, `RELEASE-NOTES.md`, `LICENSE`, `NOTICE.md`, `CREDITS.md` and `THIRD-PARTY-NOTICES.md` (does not cover itself). |
 
 No other executables, old artifacts, debug symbols, build logs, local build scripts, or private files belong in the release staging directory.
 
 ## 2. Required `licenses/` files (13 files, 92,470 bytes)
 
-These are extracted/matched from the RC1 payload and staged under `licenses/` in the release package. Every staged copy must match the payload bytes and these SHA-256 values:
+The 13 exact files live in the source tree/source archive under `licenses/`, match the payload byte-for-byte, and are zipped into release asset `Indica-Native-RC1-licenses.zip` as `licenses/...` entries. Local staging may retain extracted `licenses/` for verification, but nested paths are not uploaded individually as GitHub/GTAHub release assets. Every copy must match the payload bytes and these SHA-256 values:
 
-| Staged path | Bytes | SHA-256 |
+| Path under `Indica-Native-RC1-licenses.zip` / `licenses/` | Bytes | SHA-256 |
 | --- | ---: | --- |
 | `licenses/FairRaces/LICENSE` | 1,314 | `0754ac292c3eb90b439e5b05159c50f66281ca249a35f5c0f68b413f1c630682` |
 | `licenses/FairRaces/README.md` | 6,762 | `87e0387582b6c0ab13d9d3d82d7a007363d4b9ca8b9ea47b03528c0d93e32d2a` |
@@ -51,15 +51,15 @@ These are extracted/matched from the RC1 payload and staged under `licenses/` in
 
 ## 4. Corresponding source and GPL compliance
 
-- `Indica-Native-RC1-source.zip` must be generated from the exact release commit/tree, with no uncommitted files and no local build outputs, and must include the Purple Haze GPL-3.0-or-later source assets under `contrib/purple-haze/` (exact files/hashes documented in `contrib/purple-haze/README.md`) and the exact payload manifest copy at `docs/rc1-payload-manifest.txt` (SHA-256 `49b8403f...`).
-- The source archive provides the corresponding source for the GPL-3.0-or-later project and the included Purple Haze theme; top-level `LICENSE` (GPL-3.0-or-later) must be included unchanged. MIT component notices ship in `licenses/` and are summarized in `NOTICE.md` / `THIRD-PARTY-NOTICES.md`.
+- `Indica-Native-RC1-source.zip` must be generated from the exact release commit/tree, with no uncommitted files and no local build outputs, and must include the 13 bundled-component license/notice files under `licenses/`, the Purple Haze GPL-3.0-or-later source assets under `contrib/purple-haze/` (exact files/hashes documented in `contrib/purple-haze/README.md`), and the exact payload manifest copy at `docs/rc1-payload-manifest.txt` (SHA-256 `49b8403f4ce0a389d3c90327fba5b6d49f0f5f7fd1c70849370c5b40fc6e3214`).
+- The source archive provides the corresponding source for the GPL-3.0-or-later project and the included Purple Haze theme; top-level `LICENSE` (GPL-3.0-or-later) must be included unchanged. MIT component notices are included in the source tree/source archive under `licenses/`, in the payload, and zipped in `Indica-Native-RC1-licenses.zip`; they are summarized in `NOTICE.md` / `THIRD-PARTY-NOTICES.md`.
 - The source archive does **not** include the user-supplied sound file (see `docs/SOUND-PROVENANCE.md` and `docs/BUILDING.md`).
 
 ## 5. Staging verification and `SHA256SUMS.txt`
 
 At staging:
 
-1. Verify every staged asset's SHA-256 against `SHA256SUMS.txt`; verify 13 `licenses/` copies match payload pins above; verify `Indica-Native-RC1-source.zip` extracts to the exact release source tree including `contrib/purple-haze/` and `docs/rc1-payload-manifest.txt`.
+1. Verify every uploaded asset's SHA-256 against `SHA256SUMS.txt` (confirm `SHA256SUMS.txt` does not list itself); verify `Indica-Native-RC1-licenses.zip` contains exactly the 13 `licenses/` entries with the bytes/checksums above matching the source tree `licenses/` and payload (local staging may retain extracted `licenses/` for verification); verify `Indica-Native-RC1-source.zip` extracts to the exact release source tree including `licenses/`, `contrib/purple-haze/` and `docs/rc1-payload-manifest.txt`.
 2. Verify embedded payload 262 blobs/261 pins, 878-B seed, exact 20,826-B sound parity, D3D12/native/pipeline blobs, and absence of machine-specific local paths in the executable/docs/source.
 3. Keep build logs, PDBs, staged private sound files, old artifacts, and local staging notes out of the release package.
 4. Do not publish until the release hold/rights/privacy/package review gates are cleared; no live game or audible playback verification is claimed by staging alone.
