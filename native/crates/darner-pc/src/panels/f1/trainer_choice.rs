@@ -189,8 +189,17 @@ mod tests {
     fn default_preference_is_kerosene_and_unavailable_stays_off_without_native_fallback() {
         let default_status = status(None);
         assert_eq!(default_status.preferred, TrainerChoice::Kerosene);
-        assert_eq!(default_status.active, TrainerChoice::Off);
-        assert!(!default_status.kerosene_available);
+        // Private preview builds pin the Kerosene test allowlist; public builds stay unavailable/Off.
+        #[cfg(indica_private_preview)]
+        {
+            assert_eq!(default_status.active, TrainerChoice::Kerosene);
+            assert!(default_status.kerosene_available);
+        }
+        #[cfg(not(indica_private_preview))]
+        {
+            assert_eq!(default_status.active, TrainerChoice::Off);
+            assert!(!default_status.kerosene_available);
+        }
         assert_eq!(status(Some("off")).active, TrainerChoice::Off);
         assert_eq!(status(Some("native")).active, TrainerChoice::Native);
         assert_eq!(TrainerChoice::ALL.map(TrainerChoice::as_str), ["kerosene", "native", "off"]);

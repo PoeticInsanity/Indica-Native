@@ -1696,7 +1696,13 @@ fn selection_button_and_state_colours_follow_indica_tokens() {
 #[test]
 fn trainer_choice_fresh_default_is_kerosene_off_and_explicit_legacy_native_is_preserved() {
     let status = trainer_choice::status(None);
-    assert_eq!((status.preferred.as_str(), status.active.as_str(), status.kerosene_available), ("kerosene", "off", false));
+    // Private preview builds pin the Kerosene test allowlist, so the default Kerosene
+    // preference is verified/active there; public builds remain honestly unavailable/Off.
+    #[cfg(indica_private_preview)]
+    let expected_default = ("kerosene", "kerosene", true);
+    #[cfg(not(indica_private_preview))]
+    let expected_default = ("kerosene", "off", false);
+    assert_eq!((status.preferred.as_str(), status.active.as_str(), status.kerosene_available), expected_default);
     let native = trainer_choice::status(Some("native"));
     assert_eq!((native.preferred, native.active), (trainer_choice::TrainerChoice::Native, trainer_choice::TrainerChoice::Native));
     let off = trainer_choice::status(Some("off"));
@@ -2308,10 +2314,25 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
             assert!(shown.notes.iter().any(|note| note == i18n::text(key)), "missing note {key}: {:?}", shown.notes);
         }
         assert!(shown.notes.iter().any(|note| note == i18n::text(note_key)));
-        // Truthful active backend: unavailable Kerosene and Off both stay Off (no stock Native fallback).
-        assert_eq!(trainer_choice::status(Some(pref)).active, trainer_choice::TrainerChoice::Off);
-        assert!(!trainer_choice::status(Some(pref)).kerosene_available);
-        assert_eq!(crate::optional_mods::active_trainer(), crate::optional_mods::ActiveTrainer::Off, "menu selection must update the active trainer");
+        // Truthful active backend: public builds have unavailable Kerosene and Off both Off
+        // (no stock Native fallback); private preview builds verify pinned Kerosene for Kerosene/Off.
+        #[cfg(indica_private_preview)]
+        let (want_active, want_available) = if pref == "kerosene" {
+            (trainer_choice::TrainerChoice::Kerosene, true)
+        } else {
+            (trainer_choice::TrainerChoice::Off, true)
+        };
+        #[cfg(not(indica_private_preview))]
+        let (want_active, want_available) = (trainer_choice::TrainerChoice::Off, false);
+        assert_eq!(trainer_choice::status(Some(pref)).active, want_active);
+        assert_eq!(trainer_choice::status(Some(pref)).kerosene_available, want_available);
+        // The menu boundary never loads a plugin: verified Kerosene selected here activates
+        // on restart, so the active trainer stays Off until then (same as Off choice).
+        assert_eq!(
+            crate::optional_mods::active_trainer(),
+            crate::optional_mods::ActiveTrainer::Off,
+            "menu selection must not load/activate Kerosene before restart; Off stays Off"
+        );
     }
     // The input path wraps with RIGHT, steps back with LEFT and resets to the default preference with RESET.
     look::act_on(state().as_mut().unwrap(), RIGHT);

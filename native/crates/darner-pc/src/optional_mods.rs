@@ -4859,7 +4859,7 @@ mod private_preview_tests {
             apply_startup_settings_with(&settings, crate::title::BUILD, &production_allowlist(), true, &mut io, &mut loader, &mut recovery)
                 .unwrap();
         assert!(matches!(out, GateOutcome::Disabled { .. }), "{out:?}");
-        assert_eq!(runtime.active, ActiveTrainer::Native);
+        assert_eq!(runtime.active, ActiveTrainer::Off, "disabled Kerosene leaves active Off (no stock Native fallback)");
         assert_eq!(io.reads, 0);
         assert_eq!(recovery.calls, 0);
         assert!(loader.requests.is_empty());
@@ -4895,7 +4895,7 @@ mod private_preview_tests {
             apply_startup_settings_with(&settings, crate::title::BUILD, &production_allowlist(), false, &mut io, &mut loader, &mut recovery)
                 .unwrap();
         assert!(matches!(out, GateOutcome::Unavailable { .. }), "{out:?}");
-        assert_eq!(runtime.active, ActiveTrainer::Native);
+        assert_eq!(runtime.active, ActiveTrainer::Off, "tampered Kerosene leaves active Off (no stock Native fallback)");
         assert!(loader.requests.is_empty());
 
         let _ = std::fs::remove_dir_all(&base);
@@ -5185,7 +5185,7 @@ mod private_preview_tests {
         )
         .unwrap();
         assert!(matches!(out, GateOutcome::Disabled { .. }), "{out:?}");
-        assert_eq!(runtime.active, ActiveTrainer::Native);
+        assert_eq!(runtime.active, ActiveTrainer::Off, "disabled Kerosene leaves active Off (no stock Native fallback)");
         assert_eq!(io.reads, 0);
         assert_eq!(recovery.calls, 0);
         assert!(loader.requests.is_empty());
@@ -5245,7 +5245,7 @@ mod private_preview_tests {
             }
             let (out, runtime, loader) = startup_with_fs(&settings, &allow);
             assert!(matches!(out, GateOutcome::Unavailable { .. }), "{scenario} must fail closed: {out:?}");
-            assert_eq!(runtime.active, ActiveTrainer::Native, "{scenario}");
+            assert_eq!(runtime.active, ActiveTrainer::Off, "{scenario}: unavailable Kerosene leaves active Off");
             assert!(loader.requests.is_empty(), "{scenario} reached loader: {:?}", loader.requests);
             let _ = std::fs::remove_dir_all(&base);
         }
@@ -5274,7 +5274,7 @@ mod private_preview_tests {
             }
             let (out, runtime, loader) = startup_with_fs(&settings, &allow);
             assert!(matches!(out, GateOutcome::Unavailable { .. }), "{rel} junction accepted: {out:?}");
-            assert_eq!(runtime.active, ActiveTrainer::Native);
+            assert_eq!(runtime.active, ActiveTrainer::Off, "rejected junction Kerosene leaves active Off");
             assert!(loader.requests.is_empty(), "{rel} junction reached loader: {:?}", loader.requests);
             let _ = std::fs::remove_dir(&link);
             let _ = std::fs::remove_dir_all(&base);
@@ -5302,7 +5302,7 @@ mod private_preview_tests {
         )
         .expect("settings under isolated root");
         assert!(matches!(out, GateOutcome::Unavailable { .. }), "host failure must fail closed: {out:?}");
-        assert_eq!(runtime.active, ActiveTrainer::Native);
+        assert_eq!(runtime.active, ActiveTrainer::Off, "host failure Kerosene leaves active Off (no stock Native fallback)");
         assert_eq!(loader.requests.len(), 1, "only the failing host is attempted; no ASI fallback");
         assert_eq!(loader.requests[0].file_name, "ViceHook.dll");
         assert!(loader.requests.iter().all(|request| request.file_name != "Kerosene.asi" && request.file_name != "FairRaces.asi"));
