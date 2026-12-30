@@ -2440,11 +2440,8 @@ fn presence_ui_row_persists_toggles_builtin_custom_and_re_enables_with_fake() {
     let folder = std::env::temp_dir().join(format!("indica-presence-ui-menu-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
-    // Absent key exercises the compiled build default: Off on public builds, On on personal
-    // builds. Pin explicit Off on a personal test build so the toggle sequence starts Off.
-    let personal = crate::presence::default_opt_in_enabled();
-    let initial_menu = if personal { "language = en\ndiscord_presence = off\n" } else { "language = en\n" };
-    std::fs::write(folder.join("menu_style.ini"), initial_menu).unwrap();
+    // Absent key exercises the compiled build default: On for public and personal RC1 builds.
+    std::fs::write(folder.join("menu_style.ini"), "language = en\n").unwrap();
     let file = folder.join("settings.ini");
     crate::settings::load(file.clone());
     load(file.clone());
@@ -2485,25 +2482,23 @@ fn presence_ui_row_persists_toggles_builtin_custom_and_re_enables_with_fake() {
     assert!(overlay::painted((output[0], output[1])).is_none());
     assert!(press(TOGGLE) && menu_open());
 
-    // Default is Off; the row is on the simple Advanced page (Tools sections merged), with
-    // the localized label/about/status, and is navigable with Up/Down like any row.
+    // Default is On; the row is on the simple Advanced page (Tools sections merged), with
+    // the localized label/about/status, shows the configured note, and writes no key.
     let first = probe();
     assert!(first.selected, "Discord Rich Presence row is present and selected");
     assert_eq!(first.row, 0, "presence row is the first row of the Integrations section");
     assert!(first.tab >= 1, "presence row sits on its real Advanced/Tools page");
-    assert_eq!(first.values, (2, 0));
+    assert_eq!(first.values, (2, 1));
     assert_eq!(first.label, localized("look.presence.label"));
-    assert_eq!(first.value, localized("menu.choice.off"));
+    assert_eq!(first.value, localized("menu.choice.on"));
     assert_eq!(first.choices, [localized("menu.choice.off"), localized("menu.choice.on")]);
     assert!(first.help_title.eq_ignore_ascii_case(&localized("look.presence.label")), "{:?}", first.help_title);
     assert!(first.help_text.contains(&localized("look.presence.about")), "{:?}", first.help_text);
-    assert!(first.notes.iter().any(|note| note == &localized("look.presence.note.off")), "{:?}", first.notes);
-    if !personal {
-        assert!(!kept().contains("discord_presence ="), "public default writes no opt-in key: {}", kept());
-    }
-    assert_eq!(fake.lock().unwrap().connects, 0, "default off never creates a transport/worker");
-    save_preview("presence-off-2560.png", output[0], output[1], false);
-    save_preview("presence-off-dock-1280.png", 1280, 720, true);
+    assert!(first.notes.iter().any(|note| note == &localized("look.presence.note.configured")), "{:?}", first.notes);
+    assert!(!kept().contains("discord_presence ="), "default On writes no opt-in key: {}", kept());
+    assert_eq!(fake.lock().unwrap().connects, 0, "default row display alone does not create a transport");
+    save_preview("presence-default-on-2560.png", output[0], output[1], false);
+    save_preview("presence-default-on-dock-1280.png", 1280, 720, true);
 
     // Navigation through the real input action path: Down leaves the row, Up returns to it.
     look::act_on(state().as_mut().unwrap(), DOWN);
@@ -2511,9 +2506,21 @@ fn presence_ui_row_persists_toggles_builtin_custom_and_re_enables_with_fake() {
     look::act_on(state().as_mut().unwrap(), UP);
     assert!(snapshot().selected, "Up returns to the presence row");
 
-    // Enter toggles On: with no custom app ID, the built-in Grand Theft Auto VI Discord app
-    // ID is used. It persists on, starts the real process-wide controller through the fake
-    // transport, and sends only the minimal In game + elapsed-time activity.
+    // Enter from default On persists explicit Off, shows Off, and sends nothing (no session yet).
+    look::act_on(state().as_mut().unwrap(), CONFIRM);
+    let off = probe();
+    assert_eq!(off.values, (2, 0));
+    assert_eq!(off.value, localized("menu.choice.off"));
+    assert!(kept().contains("discord_presence = off"), "{}", kept());
+    assert_eq!(state().as_ref().unwrap().menu.note.as_deref(), Some(localized("look.presence.note.off").as_str()));
+    assert!(off.notes.iter().any(|note| note == &localized("look.presence.note.off")), "{:?}", off.notes);
+    assert_eq!(fake.lock().unwrap().connects, 0, "explicit Off creates no transport/worker");
+    save_preview("presence-off-2560.png", output[0], output[1], false);
+    save_preview("presence-off-dock-1280.png", 1280, 720, true);
+
+    // Enter toggles On: with no custom app ID, the built-in Discord app ID is used. It persists
+    // on, starts the real process-wide controller through the fake transport, and sends only the
+    // minimal In game + elapsed-time activity.
     look::act_on(state().as_mut().unwrap(), CONFIRM);
     let builtin = probe();
     assert_eq!(builtin.values, (2, 1));
@@ -2525,7 +2532,7 @@ fn presence_ui_row_persists_toggles_builtin_custom_and_re_enables_with_fake() {
     {
         let log = fake.lock().unwrap();
         assert_eq!(log.connects, 1);
-        assert_eq!(log.connect_ids, vec![crate::presence::GTA_VI_APP_ID.to_owned()], "built-in GTA VI app ID handshake");
+        assert_eq!(log.connect_ids, vec![crate::presence::BUILT_IN_DISCORD_APP_ID.to_owned()], "built-in Discord app ID handshake");
         assert!(log.activities[0].contains("\"details\":\"In game\"") && log.activities[0].contains("\"timestamps\":{\"start\":"));
         assert!(!log.activities[0].contains("assets") && !log.activities[0].contains("state") && !log.activities[0].contains("buttons"));
     }
@@ -2551,7 +2558,7 @@ fn presence_ui_row_persists_toggles_builtin_custom_and_re_enables_with_fake() {
     {
         let log = fake.lock().unwrap();
         assert_eq!(log.connects, 2);
-        assert_eq!(log.connect_ids, vec![crate::presence::GTA_VI_APP_ID.to_owned(); 2]);
+        assert_eq!(log.connect_ids, vec![crate::presence::BUILT_IN_DISCORD_APP_ID.to_owned(); 2]);
         assert_eq!(log.clears, 1);
     }
     look::act_on(state().as_mut().unwrap(), LEFT);
@@ -2653,10 +2660,10 @@ fn presence_locales_are_complete_and_keep_save_keys() {
             assert!(!lower.contains("darner"), "{tag}: Darner branded {key}: {value}");
         }
         let about = found["look.presence.about"].to_lowercase();
-        for phrase in ["discord_app_id", "indica_discord_app_id", "in game", "grand theft auto vi"] {
+        for phrase in ["discord_app_id", "indica_discord_app_id", "in game", "discord_presence = off", "indica_discord_presence=off"] {
             assert!(about.contains(phrase), "{tag}: about missing {phrase:?}: {}", found["look.presence.about"]);
         }
-        assert!(found["look.presence.note.configured"].contains("GTA VI"), "{tag}: configured note must name the built-in GTA VI ID");
+        assert!(found["look.presence.note.configured"].to_lowercase().contains("discord"), "{tag}: configured note must mention Discord");
         let missing = found["look.presence.note.missing_id"].to_lowercase();
         for phrase in ["discord_app_id", "indica_discord_app_id"] {
             assert!(missing.contains(phrase), "{tag}: missing-ID note lost {phrase:?}");
@@ -2665,12 +2672,13 @@ fn presence_locales_are_complete_and_keep_save_keys() {
         if tag == "en" {
             let about = &found["look.presence.about"];
             for phrase in [
-                "built-in Grand Theft Auto VI Discord app ID",
-                "Personal builds default On",
-                "public builds default Off",
+                "Optional local Discord Rich Presence, On by default",
+                "built-in Discord app ID by default",
+                "discord_presence = off or INDICA_DISCORD_PRESENCE=off",
                 "Only In game and elapsed time are sent",
                 "no character, account, state or other private data",
                 "with no helper process",
+                "Discord may display the associated game title externally",
                 "Live Discord compatibility has not been verified.",
                 "clears when turned off or when the game exits",
             ] {
@@ -2680,6 +2688,34 @@ fn presence_locales_are_complete_and_keep_save_keys() {
             assert!(found["look.presence.about"].chars().any(|c| !c.is_ascii()), "{tag}: about must be translated");
         }
     }
+}
+
+#[test]
+fn achievement_identities_are_preserved_in_all_locales() {
+    const EXPECTED: [(&str, &str, &str); 12] = [
+        ("cs", "Vice City, zlato!", "Král Leonidy"),
+        ("de", "Vice City, Baby!", "König von Leonida"),
+        ("en", "Vice City, baby!", "King of Leonida"),
+        ("es", "¡Vice City, nena!", "Rey de Leonida"),
+        ("fr", "Vice City, bébé !", "Roi de Leonida"),
+        ("it", "Vice City, baby!", "Re di Leonida"),
+        ("pl", "Vice City, bejbi!", "Król Leonidy"),
+        ("pt-BR", "Vice City, meu bem!", "Rei de Leonida"),
+        ("ru", "Вайс-Сити, детка!", "Король Леониды"),
+        ("tr", "Vice City, bebeğim!", "Leonida Kralı"),
+        ("zh-CN", "罪恶都市，宝贝！", "莱奥尼达之王"),
+        ("zh-TW", "罪惡都市，寶貝！", "里歐尼達之王"),
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../locales");
+    for (tag, fourth, trophy) in EXPECTED {
+        let text = std::fs::read_to_string(root.join(format!("{tag}.json"))).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        for (key, want) in [("achievements.04.name", fourth), ("achievements.hub.trophy_name", trophy)] {
+            let needle = format!("\"{key}\": \"{want}\"");
+            assert!(text.contains(&needle), "{tag}: {key} identity changed; expected {want:?}");
+        }
+    }
+    let awards = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/panels/awards.rs")).unwrap();
+    assert!(awards.contains("name: \"King of Leonida\".into()"), "completion trophy fallback identity must be preserved");
 }
 
 #[test]

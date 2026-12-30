@@ -1,46 +1,45 @@
-//! Discord Rich Presence core for Indica Native (in-process; public builds default OFF,
-//! deliberately marked personal builds default ON).
+//! Discord Rich Presence core for Indica Native (in-process; on by default for public and
+//! personal RC1 builds, with an explicit opt-out).
 //!
 //! # App ID and default policy
 //!
-//! The built-in Discord application ID is Grand Theft Auto VI's `1445160676522856458`
-//! ([`GTA_VI_APP_ID`], [`BUILT_IN_APP_ID`]), per user decision superseding the earlier
-//! neutral-ID/custom-only gate. A compile-time build marker, `INDICA_PERSONAL_BUILD=1`
-//! (exact value only, read with `option_env!`), identifies the user's personal build: only
-//! that deliberately marked build defaults Rich Presence ON. Public/unmarked builds remain
-//! OFF by default; any other marker value (empty, `0`, `true`, whitespace, etc.) fails closed
-//! to the public default.
+//! The built-in Discord application ID is `1445160676522856458`
+//! ([`BUILT_IN_DISCORD_APP_ID`], [`BUILT_IN_APP_ID`]). Rich Presence defaults ON when no
+//! explicit setting or environment value exists. Explicit settings/environment `Off` always
+//! wins; invalid opt-in or app-ID values never enable or connect. A valid custom 17-20 digit
+//! app ID (`INDICA_DISCORD_APP_ID` or `discord_app_id` in `menu_style.ini`) overrides the
+//! built-in ID; an invalid non-empty override stays dormant and never falls back. The
+//! built-in app ID may display the associated game title externally in Discord; live Discord
+//! compatibility has not been verified.
 //!
-//! Explicit settings/environment `Off` always wins over the personal default. Invalid
-//! opt-in or app-ID values never enable or connect. A valid custom 17-20 digit app ID
-//! (`INDICA_DISCORD_APP_ID` or `discord_app_id` in `menu_style.ini`) overrides the built-in
-//! ID in both policies; an invalid non-empty override stays dormant and never falls back.
+//! The compile-time `INDICA_PERSONAL_BUILD` marker still identifies the user's personal build
+//! (exact value `1`); it is left unset in public release builds and does not change the Rich
+//! Presence default, which is ON for both public and personal RC1 builds.
 //!
 //! Nothing is sent unless presence is enabled and a valid app ID (custom override or
 //! built-in) is available. The only payload is the minimal activity
 //! `{"details":"In game","timestamps":{"start":<unix-seconds>}}` (no character, account,
-//! assets, state or other private data; the built-in app's public name is GTA VI's). The
-//! start timestamp is captured once when the session starts and reused across
-//! reconnects/refreshes.
+//! assets, state or other private data). The start timestamp is captured once when the
+//! session starts and reused across reconnects/refreshes.
 //!
 //! # Configuration (read-only for this module; no files are written)
 //!
 //! Beside `settings.ini` (the existing Native menu preferences file):
 //! - `menu_style.ini`: `discord_presence = on` (or `1`, `true`, `yes`) or `off` (or `0`,
-//!   `false`, `no`). Absent: public builds default OFF, personal builds default ON.
+//!   `false`, `no`). Absent: ON by default; explicit Off opts out.
 //! - `menu_style.ini`: `discord_app_id = <17-20 ASCII digits, no leading zero>` (optional
-//!   custom override of the built-in GTA VI app ID).
+//!   custom override of the built-in Discord app ID).
 //!
 //! Environment overrides (win over the file):
 //! - `INDICA_DISCORD_PRESENCE` (`on`/`off`, `1`/`0`, `true`/`false`, `yes`/`no`)
 //! - `INDICA_DISCORD_APP_ID` (a valid 17-20 digit ID; an invalid non-empty value keeps
 //!   presence dormant instead of falling back to a file ID or the built-in ID)
-//! - `INDICA_PERSONAL_BUILD` (build-time only; exact `1` marks the personal default-ON build;
-//!   public/unmarked builds default OFF)
+//! - `INDICA_PERSONAL_BUILD` (build-time only; exact `1` marks the personal build; public
+//!   release builds leave it unset; it does not change the Rich Presence default)
 //!
-//! Invalid values never enable presence. An explicit opt-in with a missing/invalid app ID
-//! stays dormant and logs one non-fatal warning; a disabled/unopted configuration creates
-//! no worker thread and makes no transport call.
+//! Invalid opt-in values never enable presence and never fall through to the default. A
+//! missing/invalid app ID stays dormant and logs one non-fatal warning; a disabled
+//! configuration creates no worker thread and makes no transport call.
 //!
 //! # Transport and lifecycle
 //!
@@ -48,8 +47,8 @@
 //! Discord `discord-ipc-0..9` named pipes, handshake op 0, `SET_ACTIVITY` op 1 with a unique
 //! per-request string nonce, clear/close op 2). All tests use a fake transport and simulated
 //! frames; no live pipe or network is touched in tests. Only a single in-process worker thread
-//! is spawned, only after valid opt-in; it warns once when Discord is unavailable, backs off
-//! with bounded retries, and stops/clears with bounded waits. `crate::start` starts it at
+//! is spawned, only when enabled; it warns once when Discord is unavailable, backs off with
+//! bounded retries, and stops/clears with bounded waits. `crate::start` starts it at
 //! game-session start; `crate::system::ending` clears it on a clean exit/session ending.
 //! [`enable`] and [`opt_out`] are the hooks the F10 row uses for runtime enable/disable
 //! (enable re-reads config and reuses the reset/re-enable-safe controller; opt_out clears/stops
@@ -86,12 +85,13 @@ pub const APP_ID_KEY: &str = "discord_app_id";
 pub const OPT_IN_ENV: &str = "INDICA_DISCORD_PRESENCE";
 /// Environment override for the app ID.
 pub const APP_ID_ENV: &str = "INDICA_DISCORD_APP_ID";
-/// Built-in Discord application ID (Grand Theft Auto VI), per user decision.
-pub const GTA_VI_APP_ID: &str = "1445160676522856458";
+/// Built-in Discord application ID retained for public and personal RC1 builds.
+pub const BUILT_IN_DISCORD_APP_ID: &str = "1445160676522856458";
 /// Built-in app ID used when no valid custom override is configured.
-pub const BUILT_IN_APP_ID: Option<&str> = Some(GTA_VI_APP_ID);
-/// Build-time marker env for the user's personal build: only the exact value `"1"` selects
-/// the personal default-ON policy; unset/empty/any other value keeps the public OFF default.
+pub const BUILT_IN_APP_ID: Option<&str> = Some(BUILT_IN_DISCORD_APP_ID);
+/// Build-time marker env for the user's personal build (exact value `"1"`); retained as a
+/// build-identity marker. Public release builds leave it unset, and Rich Presence defaults ON
+/// for both public and personal RC1 builds.
 pub const PERSONAL_BUILD_ENV: &str = "INDICA_PERSONAL_BUILD";
 /// Default Windows named-pipe prefix for Discord local IPC (`discord-ipc-N`, N = 0..9).
 pub const PIPE_PREFIX: &str = r"\\.\pipe\discord-ipc-";
@@ -102,17 +102,18 @@ fn personal_build_marker(marker: Option<&str>) -> bool {
 }
 
 /// Whether this binary was deliberately built as the user's personal build. Compile-time only;
-/// public/unmarked builds are `false` and therefore default Rich Presence OFF.
+/// public/unmarked builds are `false`. Retained as a build-identity marker; it does not change
+/// the Rich Presence default (public and personal RC1 builds both default ON).
 pub fn personal_build_default() -> bool {
     personal_build_marker(option_env!("INDICA_PERSONAL_BUILD"))
 }
 
-/// Whether Rich Presence defaults ON for this build when no explicit setting/env exists.
-/// Public builds return `false`; only a build compiled with `INDICA_PERSONAL_BUILD=1` returns
-/// `true`. The F10 row can use this (plus the persisted `discord_presence` key) to show the
-/// effective default before the user makes an explicit On/Off choice.
+/// Whether Rich Presence defaults ON when no explicit setting/env exists. Public and personal
+/// RC1 builds both return `true`; an explicit Off (F10 row, `discord_presence = off`, or
+/// `INDICA_DISCORD_PRESENCE=off`) opts out. The F10 row uses this (plus the persisted
+/// `discord_presence` key) to show the effective default before an explicit On/Off choice.
 pub fn default_opt_in_enabled() -> bool {
-    personal_build_default()
+    true
 }
 
 const PIPE_INSTANCES: u8 = 10;
@@ -131,7 +132,7 @@ pub struct PresenceConfig {
     pub app_id: String,
 }
 
-/// Why an explicit opt-in is dormant (no thread, no transport call).
+/// Why presence is dormant despite an enabled/default-on configuration (no thread, no transport call).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DormantReason {
     InvalidOptIn,
@@ -142,11 +143,11 @@ pub enum DormantReason {
 /// Result of resolving the read-only configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PresenceGate {
-    /// Default/unopted or explicitly off: no thread, no transport, no activity.
+    /// Explicitly off (or a default-OFF policy): no thread, no transport, no activity.
     Disabled,
-    /// Opted in but unusable configuration: no thread, no transport, no activity.
+    /// Enabled/default-on but unusable configuration: no thread, no transport, no activity.
     Dormant(DormantReason),
-    /// Explicit opt-in plus a valid configured app ID.
+    /// Enabled with a valid configured or built-in app ID.
     Ready(PresenceConfig),
 }
 
@@ -204,14 +205,14 @@ fn env_text(env: &impl Fn(&str) -> Option<String>, name: &str) -> Option<String>
     env(name).map(|value| value.trim().to_owned()).filter(|value| !value.is_empty())
 }
 
-/// Pure configuration resolution for an explicit build default (no I/O, no environment
-/// mutation). `personal_default` is [`personal_build_default`] in production; tests pass both
-/// values to cover public (OFF default) and personal (ON default) builds explicitly.
+/// Pure configuration resolution for an explicit default policy (no I/O, no environment
+/// mutation). `default_on` is `true` for production (public and personal RC1 default ON);
+/// tests pass both values to cover default-OFF/opt-in and default-ON policies explicitly.
 ///
-/// Precedence: env opt-in > file opt-in > build default; explicit Off always wins; invalid
-/// opt-in values never fall through to the default. For a valid/implied opt-in: env app ID >
-/// file app ID > built-in GTA VI app ID; an invalid non-empty override stays dormant.
-pub fn resolve_gate_for_build(settings_text: Option<&str>, env: &impl Fn(&str) -> Option<String>, personal_default: bool) -> PresenceGate {
+/// Precedence: env opt-in > file opt-in > default; explicit Off always wins; invalid opt-in
+/// values never fall through to the default. For a valid/implied opt-in: env app ID > file app
+/// ID > built-in Discord app ID; an invalid non-empty override stays dormant.
+pub fn resolve_gate_for_build(settings_text: Option<&str>, env: &impl Fn(&str) -> Option<String>, default_on: bool) -> PresenceGate {
     let file_value = |key: &str| settings_text.and_then(|text| setting_from_text(text, key));
     let file_opt = file_value(OPT_IN_KEY).map(|value| value.trim().to_owned());
     match env_text(env, OPT_IN_ENV).or(file_opt) {
@@ -220,8 +221,8 @@ pub fn resolve_gate_for_build(settings_text: Option<&str>, env: &impl Fn(&str) -
             Some(false) => return PresenceGate::Disabled,
             None => return PresenceGate::Dormant(DormantReason::InvalidOptIn),
         },
-        // (No explicit choice: only the deliberately marked personal build defaults ON.)
-        None if personal_default => {}
+        // No explicit choice: follow the build's default policy (ON for Indica Native RC1).
+        None if default_on => {}
         None => return PresenceGate::Disabled,
     }
 
@@ -235,9 +236,9 @@ pub fn resolve_gate_for_build(settings_text: Option<&str>, env: &impl Fn(&str) -
     }
 }
 
-/// Pure configuration resolution for the compiled build ([`personal_build_default`]).
+/// Pure configuration resolution for the compiled build (default ON; explicit Off opts out).
 pub fn resolve_gate(settings_text: Option<&str>, env: &impl Fn(&str) -> Option<String>) -> PresenceGate {
-    resolve_gate_for_build(settings_text, env, personal_build_default())
+    resolve_gate_for_build(settings_text, env, default_opt_in_enabled())
 }
 
 fn read_settings_text(settings_path: &Path) -> Option<String> {
@@ -2140,7 +2141,7 @@ mod tests {
     fn assert_activity_command(command: &str, pid: u32, start: u64) -> String {
         let nonce = activity_nonce(command).unwrap_or_else(|| panic!("missing string nonce in {command}"));
         assert_eq!(command, set_activity_json(pid, start, &nonce), "canonical SET_ACTIVITY body with nonce");
-        for absent in ["assets", "state", "buttons", "Grand Theft", "character", "account", "token", "secret"] {
+        for absent in ["assets", "state", "buttons", "game title", "character", "account", "token", "secret"] {
             assert!(!command.to_ascii_lowercase().contains(&absent.to_ascii_lowercase()), "activity leaked {absent}: {command}");
         }
         nonce
@@ -2160,74 +2161,67 @@ mod tests {
     }
 
     #[test]
-    fn built_in_gta_vi_app_id_public_default_off_and_strict_personal_marker() {
-        assert_eq!(GTA_VI_APP_ID, "1445160676522856458");
-        assert!(valid_app_id(GTA_VI_APP_ID), "the built-in GTA VI app ID is a valid Discord ID");
-        assert_eq!(BUILT_IN_APP_ID, Some(GTA_VI_APP_ID));
+    fn built_in_discord_app_id_defaults_on_and_strict_personal_marker() {
+        assert_eq!(BUILT_IN_DISCORD_APP_ID, "1445160676522856458");
+        assert!(valid_app_id(BUILT_IN_DISCORD_APP_ID), "the built-in Discord app ID is a valid Discord ID");
+        assert_eq!(BUILT_IN_APP_ID, Some(BUILT_IN_DISCORD_APP_ID));
         for public in [None, Some(""), Some("0"), Some("false"), Some("true"), Some("personal"), Some(" 1"), Some("1 "), Some("PERSONAL"), Some("yes")] {
             assert!(!personal_build_marker(public), "marker {public:?} must not identify a personal build");
         }
         assert!(personal_build_marker(Some("1")), "only the exact value 1 marks a personal build");
         let compiled_personal = personal_build_default();
         assert_eq!(compiled_personal, personal_build_marker(option_env!("INDICA_PERSONAL_BUILD")));
-        assert_eq!(default_opt_in_enabled(), compiled_personal);
-        // The compiled build follows its build marker; unmarked/public (`false`) is OFF.
-        let builtin = || PresenceGate::Ready(PresenceConfig { app_id: GTA_VI_APP_ID.to_owned() });
+        assert!(default_opt_in_enabled(), "Rich Presence defaults ON for public and personal RC1 builds");
+        let builtin = || PresenceGate::Ready(PresenceConfig { app_id: BUILT_IN_DISCORD_APP_ID.to_owned() });
+        // The pure helper still supports an explicit default-OFF policy for tests/comparison.
         assert_eq!(resolve_gate_for_build(None, &none_env, false), PresenceGate::Disabled);
         assert_eq!(resolve_gate_for_build(None, &none_env, true), builtin());
-        assert_eq!(resolve_gate(None, &none_env), resolve_gate_for_build(None, &none_env, compiled_personal));
-        if !compiled_personal {
-            assert_eq!(resolve_gate(None, &none_env), PresenceGate::Disabled, "public default is OFF");
+        // Compiled production default is ON with the built-in app ID; absent/empty keeps ON.
+        assert_eq!(resolve_gate(None, &none_env), builtin(), "compiled default is ON");
+        assert_eq!(resolve_gate(Some(""), &none_env), builtin(), "empty file keeps default ON");
+        assert_eq!(resolve_gate(Some("# comment only\n"), &none_env), builtin());
+        // Explicit Off (file or environment) opts out despite default ON.
+        for off in ["off", "OFF", " 0 ", "false", "No"] {
+            assert_eq!(resolve_gate(Some(&format!("discord_presence = {off}\n")), &none_env), PresenceGate::Disabled, "{off}");
         }
-        // Public default: OFF even though the built-in ID exists; an app ID alone never opts in.
-        assert_eq!(resolve_gate_for_build(Some(""), &none_env, false), PresenceGate::Disabled);
-        assert_eq!(resolve_gate_for_build(Some("# comment only\n"), &none_env, false), PresenceGate::Disabled);
-        assert_eq!(resolve_gate_for_build(Some(&format!("discord_app_id = {TEST_ID}\n")), &none_env, false), PresenceGate::Disabled, "an app ID alone does not opt in");
-        assert_eq!(resolve_gate_for_build(None, &env_of(&[(APP_ID_ENV, TEST_ID)]), false), PresenceGate::Disabled, "an app ID env alone does not opt in");
-        // Explicit opt-in uses the built-in GTA VI app ID when no custom override exists.
-        assert_eq!(
-            resolve_gate(Some("discord_presence = on\n"), &none_env),
-            builtin()
-        );
-        assert_eq!(
-            resolve_gate(None, &env_of(&[(OPT_IN_ENV, "1")])),
-            builtin()
-        );
+        assert_eq!(resolve_gate(None, &env_of(&[(OPT_IN_ENV, "off")])), PresenceGate::Disabled, "env opt-out wins over default ON");
+        assert_eq!(resolve_gate(Some("discord_presence = on\n"), &env_of(&[(OPT_IN_ENV, "off")])), PresenceGate::Disabled, "env opt-out wins over file on");
+        // Under a default-OFF policy, an app ID alone never opts in; under default ON it overrides the ID.
+        assert_eq!(resolve_gate_for_build(Some(&format!("discord_app_id = {TEST_ID}\n")), &none_env, false), PresenceGate::Disabled, "an app ID alone does not opt in to a default-OFF policy");
+        assert_eq!(resolve_gate_for_build(Some(&format!("discord_app_id = {TEST_ID}\n")), &none_env, true), ready_gate(TEST_ID), "default-ON honors a custom file override");
+        assert_eq!(resolve_gate(None, &env_of(&[(APP_ID_ENV, TEST_ID)])), ready_gate(TEST_ID), "default-ON honors a custom env override");
+        // Explicit On also uses the built-in Discord app ID when no custom override exists.
+        assert_eq!(resolve_gate(Some("discord_presence = on\n"), &none_env), builtin());
+        assert_eq!(resolve_gate(None, &env_of(&[(OPT_IN_ENV, "1")])), builtin());
     }
 
     #[test]
-    fn personal_build_defaults_on_with_builtin_id_and_explicit_off_wins() {
-        let builtin = || PresenceGate::Ready(PresenceConfig { app_id: GTA_VI_APP_ID.to_owned() });
-        // Unset/empty/no key: personal default is ON using the built-in ID, public stays OFF.
+    fn default_on_with_builtin_id_and_explicit_off_wins() {
+        let builtin = || PresenceGate::Ready(PresenceConfig { app_id: BUILT_IN_DISCORD_APP_ID.to_owned() });
+        // Default-ON policy: unset/empty/no key resolves to the built-in ID; default-OFF stays Off.
         assert_eq!(resolve_gate_for_build(None, &none_env, true), builtin());
         assert_eq!(resolve_gate_for_build(Some(""), &none_env, true), builtin());
         assert_eq!(resolve_gate_for_build(Some("# comment only\n"), &none_env, true), builtin());
         assert_eq!(resolve_gate_for_build(None, &none_env, false), PresenceGate::Disabled);
-        assert_eq!(resolve_gate_for_build(None, &env_of(&[(OPT_IN_ENV, "   ")]), true), builtin(), "empty env opt-in is unset, so the personal default applies");
+        assert_eq!(resolve_gate_for_build(None, &env_of(&[(OPT_IN_ENV, "   ")]), true), builtin(), "empty env opt-in is unset, so the default applies");
         assert_eq!(
             resolve_gate_for_build(Some("discord_presence =\n"), &env_of(&[(OPT_IN_ENV, "   ")]), true),
             PresenceGate::Dormant(DormantReason::InvalidOptIn),
-            "a present but empty file opt-in is invalid and never falls through to the personal default"
+            "a present but empty file opt-in is invalid and never falls through to the default"
         );
-
-        // Explicit Off in the file or environment wins over the personal default.
+        // Explicit Off in the file or environment wins over default ON.
         for off in ["off", "OFF", " 0 ", "false", "No"] {
             assert_eq!(
                 resolve_gate_for_build(Some(&format!("discord_presence = {off}\n")), &none_env, true),
                 PresenceGate::Disabled,
-                "file opt-out {off:?} must win over personal default"
-            );
-            assert_eq!(
-                resolve_gate_for_build(Some(&format!("discord_presence = {off}\n")), &none_env, false),
-                PresenceGate::Disabled,
-                "file opt-out {off:?}"
+                "file opt-out {off:?} must win over default ON"
             );
         }
-        assert_eq!(resolve_gate_for_build(Some("discord_presence = on\n"), &env_of(&[(OPT_IN_ENV, "off")]), true), PresenceGate::Disabled, "env off wins over file on and personal default");
+        assert_eq!(resolve_gate_for_build(Some("discord_presence = on\n"), &env_of(&[(OPT_IN_ENV, "off")]), true), PresenceGate::Disabled, "env off wins over file on and default ON");
         assert_eq!(resolve_gate_for_build(Some("discord_presence = off\n"), &env_of(&[(OPT_IN_ENV, "on")]), true), builtin(), "explicit env on wins over file off");
         assert_eq!(resolve_gate_for_build(Some("discord_presence = off\n"), &env_of(&[(OPT_IN_ENV, "  ")]), true), PresenceGate::Disabled, "empty env opt-in is unset, file off wins");
 
-        // Invalid opt-in values never enable (or fall through to the personal default).
+        // Invalid opt-in values never enable (or fall through to the default).
         assert_eq!(resolve_gate_for_build(Some("discord_presence = maybe\n"), &none_env, true), PresenceGate::Dormant(DormantReason::InvalidOptIn));
         assert_eq!(resolve_gate_for_build(Some("discord_presence =\n"), &none_env, true), PresenceGate::Dormant(DormantReason::InvalidOptIn));
         assert_eq!(
@@ -2244,45 +2238,45 @@ mod tests {
 
     #[test]
     fn custom_app_id_overrides_builtin_with_env_precedence_and_fail_closed() {
-        for personal in [false, true] {
-            let opt_file = if personal { String::new() } else { "discord_presence = on\n".to_owned() };
+        for default_on in [false, true] {
+            let opt_file = if default_on { String::new() } else { "discord_presence = on\n".to_owned() };
             let with_opt = |extra: &str| format!("{opt_file}{extra}");
             let none = |_: &str| None;
-            // No custom override: built-in GTA VI ID.
-            assert_eq!(resolve_gate_for_build((!opt_file.is_empty()).then_some(opt_file.as_str()), &none, personal), PresenceGate::Ready(PresenceConfig { app_id: GTA_VI_APP_ID.to_owned() }));
-            // Valid file override wins over built-in (with or without an explicit opt-in line on personal).
+            // No custom override: built-in Discord app ID.
+            assert_eq!(resolve_gate_for_build((!opt_file.is_empty()).then_some(opt_file.as_str()), &none, default_on), PresenceGate::Ready(PresenceConfig { app_id: BUILT_IN_DISCORD_APP_ID.to_owned() }));
+            // Valid file override wins over built-in (with or without an explicit opt-in line under default ON).
             let custom_file = format!("discord_app_id = {TEST_ID}\n");
-            assert_eq!(resolve_gate_for_build(Some(&with_opt(&custom_file)), &none, personal), PresenceGate::Ready(PresenceConfig { app_id: TEST_ID.to_owned() }));
+            assert_eq!(resolve_gate_for_build(Some(&with_opt(&custom_file)), &none, default_on), PresenceGate::Ready(PresenceConfig { app_id: TEST_ID.to_owned() }));
             // Valid env override wins over file and built-in.
             assert_eq!(
-                resolve_gate_for_build(Some(&with_opt(&custom_file)), &env_of(&[(APP_ID_ENV, OTHER_ID)]), personal),
+                resolve_gate_for_build(Some(&with_opt(&custom_file)), &env_of(&[(APP_ID_ENV, OTHER_ID)]), default_on),
                 PresenceGate::Ready(PresenceConfig { app_id: OTHER_ID.to_owned() })
             );
             // Invalid non-empty env override fails closed (no fallback to file or built-in).
             assert_eq!(
-                resolve_gate_for_build(Some(&with_opt(&custom_file)), &env_of(&[(APP_ID_ENV, "bad")]), personal),
+                resolve_gate_for_build(Some(&with_opt(&custom_file)), &env_of(&[(APP_ID_ENV, "bad")]), default_on),
                 PresenceGate::Dormant(DormantReason::InvalidAppId)
             );
             assert_eq!(
-                resolve_gate_for_build(Some(&with_opt("")), &env_of(&[(APP_ID_ENV, "bad")]), personal),
+                resolve_gate_for_build(Some(&with_opt("")), &env_of(&[(APP_ID_ENV, "bad")]), default_on),
                 PresenceGate::Dormant(DormantReason::InvalidAppId)
             );
             // Invalid file override fails closed (no fallback to built-in).
             assert_eq!(
-                resolve_gate_for_build(Some(&with_opt("discord_app_id = bad\n")), &none, personal),
+                resolve_gate_for_build(Some(&with_opt("discord_app_id = bad\n")), &none, default_on),
                 PresenceGate::Dormant(DormantReason::InvalidAppId)
             );
             // Empty env override is unset and falls back to file, then built-in.
             assert_eq!(
-                resolve_gate_for_build(Some(&with_opt(&custom_file)), &env_of(&[(APP_ID_ENV, "   ")]), personal),
+                resolve_gate_for_build(Some(&with_opt(&custom_file)), &env_of(&[(APP_ID_ENV, "   ")]), default_on),
                 PresenceGate::Ready(PresenceConfig { app_id: TEST_ID.to_owned() })
             );
             assert_eq!(
-                resolve_gate_for_build((!opt_file.is_empty()).then_some(opt_file.as_str()), &env_of(&[(APP_ID_ENV, "   ")]), personal),
-                PresenceGate::Ready(PresenceConfig { app_id: GTA_VI_APP_ID.to_owned() })
+                resolve_gate_for_build((!opt_file.is_empty()).then_some(opt_file.as_str()), &env_of(&[(APP_ID_ENV, "   ")]), default_on),
+                PresenceGate::Ready(PresenceConfig { app_id: BUILT_IN_DISCORD_APP_ID.to_owned() })
             );
         }
-        // Personal default ON with an invalid custom file ID stays dormant, not built-in.
+        // Default ON with an invalid custom file ID stays dormant, not built-in.
         assert_eq!(
             resolve_gate_for_build(Some("discord_app_id = bad\n"), &none_env, true),
             PresenceGate::Dormant(DormantReason::InvalidAppId)
@@ -2290,15 +2284,16 @@ mod tests {
     }
 
     #[test]
-    fn personal_default_resolves_builtin_id_in_worker_payload() {
-        let gate = resolve_gate_for_build(None, &none_env, true);
+    fn default_on_resolves_builtin_id_in_worker_payload() {
+        let gate = resolve_gate(None, &none_env);
+        assert_eq!(gate, PresenceGate::Ready(PresenceConfig { app_id: BUILT_IN_DISCORD_APP_ID.to_owned() }));
         let (log, transport) = new_fake();
         let mut controller = PresenceController::new();
         assert_eq!(controller.start(gate, move || transport, START, PID, test_timing()).unwrap(), LaunchOutcome::Started);
         assert!(wait_for(&log, |log| log.activities.len() == 1, Duration::from_secs(2)));
         {
             let state = log.0.lock().unwrap();
-            assert_eq!(state.connects, vec![GTA_VI_APP_ID.to_owned()], "handshake uses the built-in GTA VI app ID");
+            assert_eq!(state.connects, vec![BUILT_IN_DISCORD_APP_ID.to_owned()], "handshake uses the built-in Discord app ID");
             assert_eq!(state.activities.len(), 1);
             assert_activity_command(&state.activities[0], PID, START);
         }
@@ -2334,7 +2329,7 @@ mod tests {
     }
 
     #[test]
-    fn gate_requires_opt_in_and_valid_app_id_with_env_precedence() {
+    fn gate_defaults_on_and_requires_valid_app_id_with_env_precedence() {
         let file = format!("\u{feff}# saved menu preferences\r\ndiscord_presence = on # opt in\r\ndiscord_app_id = {TEST_ID}\r\nother = kept\r\n");
         assert_eq!(resolve_gate(Some(&file), &none_env), ready_gate(TEST_ID));
         assert_eq!(resolve_gate(None, &env_of(&[(OPT_IN_ENV, "1"), (APP_ID_ENV, OTHER_ID)])), ready_gate(OTHER_ID));
@@ -2352,8 +2347,8 @@ mod tests {
         );
         assert_eq!(
             resolve_gate(Some("discord_presence = on\n"), &none_env),
-            PresenceGate::Ready(PresenceConfig { app_id: GTA_VI_APP_ID.to_owned() }),
-            "explicit opt-in uses the built-in GTA VI app ID when no custom ID is configured"
+            PresenceGate::Ready(PresenceConfig { app_id: BUILT_IN_DISCORD_APP_ID.to_owned() }),
+            "explicit opt-in uses the built-in Discord app ID when no custom ID is configured"
         );
         assert_eq!(
             resolve_gate(Some(&format!("discord_presence = on\ndiscord_app_id = bad\n")), &none_env),
@@ -2461,7 +2456,7 @@ mod tests {
             command,
             r#"{"cmd":"SET_ACTIVITY","nonce":"nonce-test-1","args":{"pid":4242,"activity":{"details":"In game","timestamps":{"start":1767323045}}}}"#
         );
-        for absent in ["assets", "state", "buttons", "Grand Theft", "character", "account", "token", "secret"] {
+        for absent in ["assets", "state", "buttons", "game title", "character", "account", "token", "secret"] {
             assert!(!command.to_ascii_lowercase().contains(&absent.to_ascii_lowercase()), "{absent}");
         }
         // Canonical payload is stable for fixed inputs; the nonce changes per request, and the
@@ -2662,20 +2657,29 @@ mod tests {
     }
 
     #[test]
-    fn config_file_is_read_only_and_missing_file_is_off() {
+    fn config_file_is_read_only_and_missing_file_defaults_on() {
         let folder = std::env::temp_dir().join(format!("indica-presence-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let settings = folder.join("settings.ini");
         let menu = folder.join("menu_style.ini");
         std::fs::write(&settings, "resolution = default\n").unwrap();
+        let builtin = PresenceGate::Ready(PresenceConfig { app_id: BUILT_IN_DISCORD_APP_ID.to_owned() });
+        // Missing menu_style.ini uses the default-ON policy; resolution never creates the file.
+        assert_eq!(resolve_gate_from_path_with(&settings, &none_env), builtin);
+        assert!(!menu.exists(), "resolution does not create menu_style.ini");
         let menu_text = format!("discord_presence = on\ndiscord_app_id = {TEST_ID}\n");
         std::fs::write(&menu, &menu_text).unwrap();
         assert_eq!(resolve_gate_from_path_with(&settings, &none_env), ready_gate(TEST_ID));
         assert_eq!(std::fs::read_to_string(&menu).unwrap(), menu_text, "configuration is never rewritten");
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), "resolution = default\n");
-        std::fs::remove_file(&menu).unwrap();
+        // Explicit Off in the file opts out and remains read-only.
+        let off_text = "discord_presence = off\n";
+        std::fs::write(&menu, off_text).unwrap();
         assert_eq!(resolve_gate_from_path_with(&settings, &none_env), PresenceGate::Disabled);
+        assert_eq!(std::fs::read_to_string(&menu).unwrap(), off_text);
+        std::fs::remove_file(&menu).unwrap();
+        assert_eq!(resolve_gate_from_path_with(&settings, &none_env), builtin);
         assert!(!menu.exists(), "resolution does not create menu_style.ini");
         let _ = std::fs::remove_dir_all(&folder);
     }
